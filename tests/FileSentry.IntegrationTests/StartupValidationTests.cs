@@ -140,6 +140,29 @@ public sealed class StartupValidationTests(AuthenticationApiFactory factory)
             StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("StorageQuota:OwnerOverrides:5d0c2a3e-7b4f-4f0e-9a51-3c2d1e0f9a8b", "100MiB")]
+    [InlineData("StorageQuota:OwnerOverrides:5d0c2a3e-7b4f-4f0e-9a51-3c2d1e0f9a8b", "")]
+    [InlineData(
+        "StorageQuota:OwnerOverrides:5d0c2a3e-7b4f-4f0e-9a51-3c2d1e0f9a8b",
+        "9223372036854775808")]
+    [InlineData("StorageQuota:DefaultOwnerQuotaBytes", "1GiB")]
+    [InlineData("StorageQuota:DefaultOwnerQuota", "1073741824")]
+    public void UnbindableStorageQuota_FailsStartupInsteadOfFallingBackToDefault(
+        string key,
+        string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(key, value);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.True(
+            exception.Message.Contains(key.Split(':')[^1], StringComparison.Ordinal)
+                || exception.Message.Contains("ErrorOnUnknownConfiguration", StringComparison.Ordinal),
+            exception.Message);
+    }
+
     [Fact]
     public void StuckJobTimeoutNotLongerThanScanTimeout_FailsStartupClearly()
     {

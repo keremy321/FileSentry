@@ -213,7 +213,10 @@ builder.Services
 
 builder.Services
     .AddOptions<StorageQuotaOptions>()
-    .Bind(builder.Configuration.GetSection(StorageQuotaOptions.SectionName))
+    .Bind(
+        builder.Configuration.GetSection(StorageQuotaOptions.SectionName),
+        // Fail startup instead of silently dropping malformed or overflowing override values.
+        binder => binder.ErrorOnUnknownConfiguration = true)
     .ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<StorageQuotaOptions>, StorageQuotaOptionsValidator>();
 

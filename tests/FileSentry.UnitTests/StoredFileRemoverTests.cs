@@ -1,0 +1,86 @@
+using FileSentry.Api.Infrastructure.Storage;
+
+namespace FileSentry.UnitTests;
+
+public sealed class StoredFileRemoverTests : IDisposable
+{
+    private readonly string _root = Path.Combine(
+        Path.GetTempPath(),
+        "filesentry-remover-tests",
+        Guid.NewGuid().ToString("N"));
+
+    public StoredFileRemoverTests()
+    {
+        Directory.CreateDirectory(_root);
+    }
+
+    [Fact]
+    public void DeleteAndConfirmAbsent_RemovesExistingFiles()
+    {
+        string first = CreateFile("first.bin");
+        string second = CreateFile("second.bin");
+
+        StoredFileRemover.DeleteAndConfirmAbsent(first, second);
+
+        Assert.False(File.Exists(first));
+        Assert.False(File.Exists(second));
+    }
+
+    [Fact]
+    public void DeleteAndConfirmAbsent_AcceptsMissingFileAndMissingDirectory()
+    {
+        StoredFileRemover.DeleteAndConfirmAbsent(
+            Path.Combine(_root, "missing.bin"),
+            Path.Combine(_root, "missing-directory", "missing.bin"));
+    }
+
+    [Fact]
+    public void DeleteAndConfirmAbsent_ThrowsWhenDirectoryAccessIsDenied()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            // POSIX permission bits do not restrict Windows ACLs or the root user.
+            return;
+        }
+
+        string directory = Path.Combine(_root, "locked");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "retained.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        File.SetUnixFileMode(directory, UnixFileMode.None);
+
+        try
+        {
+            // File.Exists reports false here, which previously let retained bytes be
+            // recorded as deleted and released from the owner's storage quota.
+            Assert.False(File.Exists(path));
+            Exception? exception = Record.Exception(
+                () => StoredFileRemover.DeleteAndConfirmAbsent(path));
+            // Both callers treat exactly these exception types as "bytes still retained".
+            Assert.True(exception is IOException or UnauthorizedAccessException);
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                directory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        Assert.True(File.Exists(path));
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private string CreateFile(string name)
+    {
+        string path = Path.Combine(_root, name);
+        File.WriteAllBytes(path, [1]);
+        return path;
+    }
+}

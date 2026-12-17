@@ -510,6 +510,97 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ingestion_SumsUsageOnlyAfterLockIsGranted(bool lockHolderCommits)
+    {
+        const long quotaBytes = 1000;
+        const long competingBytes = 800;
+        const int uploadBytes = 300;
+        Guid ownerId = await CreateOwnerAsync();
+        using WebApplicationFactory<Program> quotaFactory = WithOverrides((ownerId, quotaBytes));
+        HashSet<string> quarantineBefore = ExistingFiles(factory.QuarantineRootPath);
+
+        try
+        {
+            using IServiceScope lockScope = factory.Services.CreateScope();
+            var lockContext = lockScope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
+            await using IDbContextTransaction lockTransaction =
+                await lockContext.Database.BeginTransactionAsync();
+            await HoldOwnerLockAsync(lockContext, ownerId);
+
+            Task<FileUploadResponse> waiting = IngestDirectlyAsync(
+                quotaFactory,
+                ownerId,
+                SizedPdf(uploadBytes),
+                CancellationToken.None);
+            await WaitUntilOwnerLockIsAwaitedAsync(ownerId);
+
+            // Usage is changed only after the competing upload is provably blocked on the lock, so
+            // a usage read taken before the lock was granted would miss these bytes.
+            lockContext.FileRecords.Add(CreateRecord(
+                ownerId,
+                FileRecordStatus.Clean,
+                FileStorageState.Clean,
+                competingBytes));
+            await lockContext.SaveChangesAsync();
+
+            if (lockHolderCommits)
+            {
+                await lockTransaction.CommitAsync();
+                FileIngestionException exception = await Assert.ThrowsAsync<FileIngestionException>(
+                    () => waiting.WaitAsync(TimeSpan.FromSeconds(30)));
+                Assert.Equal(QuotaExceededCode, exception.Code);
+                Assert.Equal(competingBytes, await GetChargedBytesAsync(ownerId));
+                Assert.Single(await LoadOwnerRecordsAsync(ownerId));
+                Assert.Equal(quarantineBefore, ExistingFiles(factory.QuarantineRootPath));
+            }
+            else
+            {
+                await lockTransaction.RollbackAsync();
+                FileUploadResponse accepted = await waiting.WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.Equal(uploadBytes, accepted.SizeBytes);
+                Assert.Equal(uploadBytes, await GetChargedBytesAsync(ownerId));
+            }
+        }
+        finally
+        {
+            await DeleteOwnerFilesAsync(ownerId);
+        }
+    }
+
+    private async Task WaitUntilOwnerLockIsAwaitedAsync(Guid ownerId)
+    {
+        ulong key = unchecked((ulong)StorageQuotaPolicy.GetOwnerLockKey(ownerId));
+        long classId = (long)(key >> 32);
+        long objectId = (long)(key & 0xFFFFFFFF);
+        using IServiceScope scope = factory.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        while (true)
+        {
+            long waiters = await dbContext.Database
+                .SqlQuery<long>($"""
+                    SELECT count(*) AS "Value"
+                    FROM pg_locks
+                    WHERE locktype = 'advisory'
+                      AND NOT granted
+                      AND classid::bigint = {classId}
+                      AND objid::bigint = {objectId}
+                      AND objsubid = 1
+                    """)
+                .SingleAsync(timeout.Token);
+            if (waiters > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(25), timeout.Token);
+        }
+    }
+
     private static async Task HoldOwnerLockAsync(FileSentryDbContext dbContext, Guid ownerId)
     {
         long lockKey = StorageQuotaPolicy.GetOwnerLockKey(ownerId);

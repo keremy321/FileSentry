@@ -36,7 +36,13 @@ public sealed class StorageQuotaService(
         long chargedBytes = await GetChargedBytesAsync(ownerId, cancellationToken);
         if (!StorageQuotaPolicy.Allows(chargedBytes, 1, quotaBytes))
         {
-            throw QuotaExceeded(ownerId, chargedBytes, 1, quotaBytes, correlationId);
+            logger.LogInformation(
+                "Upload for owner {ActorUserId} was rejected before streaming because {ChargedBytes} charged bytes leave no capacity in the {QuotaBytes}-byte storage quota. CorrelationId={CorrelationId}",
+                ownerId,
+                chargedBytes,
+                quotaBytes,
+                correlationId);
+            throw QuotaExceeded();
         }
     }
 
@@ -68,28 +74,20 @@ public sealed class StorageQuotaService(
         long chargedBytes = await GetChargedBytesAsync(ownerId, cancellationToken);
         if (!StorageQuotaPolicy.Allows(chargedBytes, additionalBytes, quotaBytes))
         {
-            throw QuotaExceeded(ownerId, chargedBytes, additionalBytes, quotaBytes, correlationId);
+            logger.LogInformation(
+                "Upload for owner {ActorUserId} was rejected because {ChargedBytes} charged bytes plus {UploadBytes} bytes exceed the {QuotaBytes}-byte storage quota. CorrelationId={CorrelationId}",
+                ownerId,
+                chargedBytes,
+                additionalBytes,
+                quotaBytes,
+                correlationId);
+            throw QuotaExceeded();
         }
     }
 
-    private FileIngestionException QuotaExceeded(
-        Guid ownerId,
-        long chargedBytes,
-        long additionalBytes,
-        long quotaBytes,
-        string correlationId)
-    {
-        logger.LogInformation(
-            "Upload for owner {ActorUserId} was rejected because {ChargedBytes} charged bytes plus {UploadBytes} bytes exceed the {QuotaBytes}-byte storage quota. CorrelationId={CorrelationId}",
-            ownerId,
-            chargedBytes,
-            additionalBytes,
-            quotaBytes,
-            correlationId);
-        return new FileIngestionException(
-            StatusCodes.Status409Conflict,
-            QuotaExceededCode,
-            "Storage quota exceeded",
-            "The upload would exceed the storage quota for this account.");
-    }
+    private static FileIngestionException QuotaExceeded() => new(
+        StatusCodes.Status409Conflict,
+        QuotaExceededCode,
+        "Storage quota exceeded",
+        "The upload would exceed the storage quota for this account.");
 }

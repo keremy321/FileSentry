@@ -258,22 +258,9 @@ public sealed class FileAccessService(
 
     private void DeleteStoredBytes(string storageName)
     {
-        string quarantinePath = storagePaths.GetQuarantinePath(storageName);
-        string cleanPath = storagePaths.GetCleanPath(storageName);
-        if (File.Exists(quarantinePath))
-        {
-            File.Delete(quarantinePath);
-        }
-
-        if (File.Exists(cleanPath))
-        {
-            File.Delete(cleanPath);
-        }
-
-        if (File.Exists(quarantinePath) || File.Exists(cleanPath))
-        {
-            throw new IOException("Stored file deletion did not complete.");
-        }
+        StoredFileRemover.DeleteAndConfirmAbsent(
+            storagePaths.GetQuarantinePath(storageName),
+            storagePaths.GetCleanPath(storageName));
     }
 
     private FileAccessException ContentUnavailable(Guid fileId)
