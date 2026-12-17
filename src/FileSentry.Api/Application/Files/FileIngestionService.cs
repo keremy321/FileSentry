@@ -1,8 +1,10 @@
 using System.Buffers;
 using System.Data;
+using System.Data.Common;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
@@ -12,6 +14,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Net.Http.Headers;
+using Microsoft.Win32.SafeHandles;
 
 namespace FileSentry.Api.Application.Files;
 
@@ -21,6 +24,8 @@ public sealed class FileIngestionService(
     FileFormatValidator formatValidator,
     AuditEventWriter auditWriter,
     StorageQuotaService quotaService,
+    ActiveUploadRegistry activeUploads,
+    IngestionCommitResolver commitResolver,
     TimeProvider timeProvider,
     ILogger<FileIngestionService> logger)
 {
@@ -39,18 +44,24 @@ public sealed class FileIngestionService(
         string correlationId,
         CancellationToken cancellationToken)
     {
-        UploadedTempFile? uploadedFile = null;
+        // The temp name is registered before its file exists and released only after the file
+        // has been moved or deleted, so temp retention never treats this upload as abandoned.
+        var tempUpload = new TempUpload(storagePaths.CreateTempPath());
+        using ActiveUploadRegistry.Lease activeUpload =
+            activeUploads.Register(Path.GetFileName(tempUpload.Path));
         string? quarantinePath = null;
-        bool movedToQuarantine = false;
-        bool committed = false;
+        Guid fileId = Guid.Empty;
+        bool quarantineMoveAttempted = false;
+        IngestionCommitOutcome commitOutcome = IngestionCommitOutcome.NotCommitted;
 
         try
         {
             await quotaService.RejectIfNoCapacityAsync(ownerId, correlationId, cancellationToken);
 
-            uploadedFile = await ReadMultipartFileAsync(
+            UploadedTempFile uploadedFile = await ReadMultipartFileAsync(
                 requestBody,
                 requestContentType,
+                tempUpload,
                 cancellationToken);
 
             FileFormatValidationResult validation = await formatValidator.ValidateAsync(
@@ -59,7 +70,7 @@ public sealed class FileIngestionService(
             ValidateDetectedFormat(uploadedFile.ExpectedFormat, validation);
 
             SupportedFileFormat detectedFormat = validation.DetectedFormat!.Value;
-            Guid fileId = Guid.NewGuid();
+            fileId = Guid.NewGuid();
             DateTimeOffset now = timeProvider.GetUtcNow();
             string storageName = storagePaths.CreateStorageName(fileId);
             quarantinePath = storagePaths.GetQuarantinePath(storageName);
@@ -89,12 +100,24 @@ public sealed class FileIngestionService(
                 record.SizeBytes,
                 correlationId,
                 cancellationToken);
+            // Held until commit, rollback, or disconnect; it is the authoritative "upload in
+            // flight" signal for storage maintenance. Lock order is always owner, then file.
+            await dbContext.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_xact_lock({StorageLockKeys.GetFileKey(fileId)})",
+                cancellationToken);
             dbContext.FileRecords.Add(record);
             await dbContext.SaveChangesAsync(cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(uploadedFile.TempPath, quarantinePath);
-            movedToQuarantine = true;
+            // Cleanup must never touch bytes this request did not create.
+            if (StorageInspector.Probe(quarantinePath).Status != StorageProbeStatus.Absent)
+            {
+                throw new IOException("The generated quarantine path is unexpectedly occupied.");
+            }
+
+            // Set before the move: a cross-device move can copy and then fail.
+            quarantineMoveAttempted = true;
+            File.Move(uploadedFile.TempPath, quarantinePath, overwrite: false);
             auditWriter.Add(
                 AuditEventType.UploadAccepted,
                 correlationId,
@@ -102,8 +125,35 @@ public sealed class FileIngestionService(
                 record.Id,
                 newStatus: FileRecordStatus.PendingScan);
             await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(CancellationToken.None);
-            committed = true;
+
+            // From here on COMMIT may reach the server, so until an outcome is proven the
+            // quarantined bytes must be treated as possibly committed and never removed.
+            commitOutcome = IngestionCommitOutcome.Unknown;
+            try
+            {
+                await transaction.CommitAsync(CancellationToken.None);
+                commitOutcome = IngestionCommitOutcome.Committed;
+            }
+            catch (Exception commitException)
+            {
+                await TryRollbackAsync(transaction);
+                commitOutcome = await commitResolver.ResolveAsync(fileId);
+                if (commitOutcome != IngestionCommitOutcome.Committed)
+                {
+                    LogUnresolvedCommit(
+                        commitOutcome,
+                        fileId,
+                        correlationId,
+                        commitException.GetType().Name);
+                    throw;
+                }
+
+                logger.LogWarning(
+                    "Upload {FileRecordId} was committed although its commit acknowledgement failed ({ExceptionType}). CorrelationId={CorrelationId}",
+                    fileId,
+                    commitException.GetType().Name,
+                    correlationId);
+            }
 
             logger.LogInformation(
                 "File {FileRecordId} was accepted for owner {ActorUserId} in state {NewStatus}. CorrelationId={CorrelationId}",
@@ -123,21 +173,27 @@ public sealed class FileIngestionService(
         }
         finally
         {
-            if (uploadedFile is not null)
+            TryDeleteTempFile(tempUpload.Path, correlationId);
+
+            // Only a definite NotCommitted outcome allows removing quarantined bytes. Committed
+            // bytes belong to a charged record; Unknown bytes are left for reconciliation,
+            // which removes them only once the file lock proves no committed row exists.
+            if (quarantineMoveAttempted
+                && commitOutcome == IngestionCommitOutcome.NotCommitted
+                && quarantinePath is not null)
             {
-                DeleteIfPresent(uploadedFile.TempPath);
+                TryRemoveUncommittedQuarantineBytes(fileId, quarantinePath, correlationId);
             }
 
-            if (!committed && movedToQuarantine && quarantinePath is not null)
-            {
-                DeleteIfPresent(quarantinePath);
-            }
+            // Released after the temp file was moved or deleted.
+            tempUpload.Dispose();
         }
     }
 
     private async Task<UploadedTempFile> ReadMultipartFileAsync(
         Stream requestBody,
         string? requestContentType,
+        TempUpload tempUpload,
         CancellationToken cancellationToken)
     {
         if (!MediaTypeHeaderValue.TryParse(requestContentType, out MediaTypeHeaderValue? mediaType)
@@ -226,6 +282,7 @@ public sealed class FileIngestionService(
                 SupportedFileFormat expectedFormat = GetExpectedFormat(originalFileName);
                 uploadedFile = await StreamToTempAsync(
                     section.Body,
+                    tempUpload,
                     originalFileName,
                     expectedFormat,
                     NormalizeClientMediaType(section.ContentType),
@@ -260,26 +317,30 @@ public sealed class FileIngestionService(
 
     private async Task<UploadedTempFile> StreamToTempAsync(
         Stream source,
+        TempUpload tempUpload,
         string originalFileName,
         SupportedFileFormat expectedFormat,
         string? clientMediaType,
         CancellationToken cancellationToken)
     {
-        string tempPath = storagePaths.CreateTempPath();
+        string tempPath = tempUpload.Path;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
 
         try
         {
+            // Exclusive creation as before; FileShare.Read lets this process keep a shared
+            // lease handle that maintenance's exclusive probe cannot acquire.
             await using var destination = new FileStream(
                 tempPath,
                 new FileStreamOptions
                 {
                     Mode = FileMode.CreateNew,
                     Access = FileAccess.Write,
-                    Share = FileShare.None,
+                    Share = FileShare.Read,
                     BufferSize = StreamBufferSize,
                     Options = FileOptions.Asynchronous | FileOptions.SequentialScan
                 });
+            tempUpload.OpenLease();
             using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long totalBytes = 0;
 
@@ -472,6 +533,111 @@ public sealed class FileIngestionService(
         if (File.Exists(path))
         {
             File.Delete(path);
+        }
+    }
+
+    private void TryDeleteTempFile(string tempPath, string correlationId)
+    {
+        try
+        {
+            DeleteIfPresent(tempPath);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            // Expired temp files are removed by storage maintenance once unregistered and old.
+            logger.LogError(
+                "A temporary upload file could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
+                exception.GetType().Name,
+                correlationId);
+        }
+    }
+
+    private void TryRemoveUncommittedQuarantineBytes(
+        Guid storageObjectId,
+        string quarantinePath,
+        string correlationId)
+    {
+        try
+        {
+            StoredFileRemover.DeleteAndConfirmAbsent(quarantinePath);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            logger.LogError(
+                "Quarantined bytes of uncommitted upload {StorageObjectId} could not be removed ({ExceptionType}); storage reconciliation will remove them. CorrelationId={CorrelationId}",
+                storageObjectId,
+                exception.GetType().Name,
+                correlationId);
+        }
+    }
+
+    private async Task TryRollbackAsync(IDbContextTransaction transaction)
+    {
+        try
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+        catch (Exception exception) when (
+            exception is DbException or InvalidOperationException or IOException
+                or TimeoutException or OperationCanceledException)
+        {
+            // The transaction may already be completed or its connection broken.
+            logger.LogDebug(
+                "Rollback after a failed upload commit did not complete ({ExceptionType}).",
+                exception.GetType().Name);
+        }
+    }
+
+    private void LogUnresolvedCommit(
+        IngestionCommitOutcome outcome,
+        Guid fileId,
+        string correlationId,
+        string exceptionType)
+    {
+        if (outcome == IngestionCommitOutcome.NotCommitted)
+        {
+            logger.LogWarning(
+                "Upload {FileRecordId} was not committed after its commit failed ({ExceptionType}). CorrelationId={CorrelationId}",
+                fileId,
+                exceptionType,
+                correlationId);
+        }
+        else
+        {
+            logger.LogError(
+                "Commit outcome of upload {FileRecordId} is unknown after its commit failed ({ExceptionType}); its bytes were retained for storage reconciliation. CorrelationId={CorrelationId}",
+                fileId,
+                exceptionType,
+                correlationId);
+        }
+    }
+
+    // Owns a generated temp path for one upload and the shared lease handle that proves to
+    // other processes that the upload is still alive. A crash releases the lease with the
+    // process.
+    private sealed class TempUpload(string path) : IDisposable
+    {
+        private SafeFileHandle? _lease;
+
+        public string Path { get; } = path;
+
+        // Read-only with shared access: on Unix .NET takes a shared flock that blocks an
+        // exclusive probe, and the sharing flags keep validation and the move working.
+        public void OpenLease()
+        {
+            _lease ??= File.OpenHandle(
+                Path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+        }
+
+        public void Dispose()
+        {
+            _lease?.Dispose();
+            _lease = null;
         }
     }
 

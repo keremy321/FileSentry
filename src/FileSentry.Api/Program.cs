@@ -333,6 +333,8 @@ builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
 builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
+builder.Services.AddSingleton<ActiveUploadRegistry>();
+builder.Services.AddSingleton<IngestionCommitResolver>();
 builder.Services.AddScoped<AuditEventWriter>();
 builder.Services.AddScoped<StorageQuotaService>();
 builder.Services.AddScoped<FileIngestionService>();
