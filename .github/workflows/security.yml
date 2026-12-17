@@ -1,0 +1,170 @@
+name: Security scans
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    # Weekly, Monday 05:17 UTC, so newly published image CVEs are detected on main.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Scanner images pinned by exact tag and digest; they run as plain containers so no
+  # third-party action code executes with the job token.
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gitleaks:
+    name: Gitleaks (full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Policy: any finding fails the job; findings are redacted in the log. Gitleaks
+      # exits 0 with "no leaks found" when Git itself fails (for example a "dubious
+      # ownership" refusal scans 0 commits), so logged errors or a missing/zero scanned
+      # commit count also fail the job. Gitleaks counts only commits that add content,
+      # so the count is not expected to equal the total commit count.
+      - name: Scan Git history for secrets
+        run: |
+          total="$(git rev-list --all --no-merges --count)"
+          log="$RUNNER_TEMP/gitleaks.log"
+          set +e
+          docker run --rm --network none \
+            --env GIT_CONFIG_COUNT=1 \
+            --env GIT_CONFIG_KEY_0=safe.directory \
+            --env GIT_CONFIG_VALUE_0=/repo \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            "$GITLEAKS_IMAGE" git --redact --verbose --no-banner --no-color --exit-code 1 /repo 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Gitleaks::Gitleaks exited with status $status (findings or scan error)."
+            exit "$status"
+          fi
+          if grep -Eq '^[^ ]+ (ERR|FTL) ' "$log"; then
+            echo "::error title=Gitleaks::Gitleaks logged errors; the scan is not trustworthy."
+            exit 1
+          fi
+          scanned="$(sed -n 's/.* \([0-9][0-9]*\) commits scanned\..*/\1/p' "$log" | tail -n 1)"
+          if [ -z "$scanned" ] || [ "$scanned" -lt 1 ] || [ "$scanned" -gt "$total" ]; then
+            echo "::error title=Gitleaks::Unexpected scanned commit count '${scanned:-unknown}' (repository has $total non-merge commits)."
+            exit 1
+          fi
+          echo "Gitleaks scanned $scanned content-adding commits of $total non-merge commits without findings."
+
+  trivy-config:
+    name: Trivy (configuration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write # upload Trivy SARIF to code scanning
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # --skip-check-update uses the misconfiguration checks embedded in the pinned
+      # Trivy release instead of downloading an unpinned checks bundle at run time.
+      # Trivy logs one "Falling back to embedded checks" line as a consequence.
+      - name: Scan configuration (SARIF)
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
+            "$TRIVY_IMAGE" config --skip-check-update --format sarif --exit-code 0 . \
+            > "$RUNNER_TEMP/trivy-config.sarif"
+
+      - name: Upload configuration results to code scanning
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/trivy-config.sarif
+          category: trivy-config
+
+      # Policy: misconfigurations are fully under project control, so any failed check
+      # of any severity fails the job. Accepted exceptions go in .trivyignore with a
+      # justification and an expiry date.
+      - name: Enforce configuration policy
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
+            "$TRIVY_IMAGE" config --skip-check-update --exit-code 1 .
+
+  trivy-image:
+    name: Trivy (API container image)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload Trivy SARIF to code scanning
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build API container image
+        run: docker build --file src/FileSentry.Api/Dockerfile --tag filesentry-api:scan .
+
+      # The image is scanned from an exported archive so the Docker socket is never
+      # mounted into the scanner container.
+      - name: Export image archive
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-input"
+          docker save filesentry-api:scan --output "$RUNNER_TEMP/trivy-input/filesentry-api.tar"
+
+      - name: Scan image (SARIF)
+        run: |
+          docker run --rm \
+            --env TRIVY_CACHE_DIR=/cache --volume trivy-cache:/cache \
+            --volume "$RUNNER_TEMP/trivy-input:/input:ro" \
+            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
+            "$TRIVY_IMAGE" image --input /input/filesentry-api.tar \
+            --scanners vuln,secret --ignore-unfixed --no-progress \
+            --format sarif --exit-code 0 \
+            > "$RUNNER_TEMP/trivy-image.sarif"
+
+      - name: Upload image results to code scanning
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/trivy-image.sarif
+          category: trivy-image
+
+      # Policy: fail on CRITICAL or HIGH findings, meaning vulnerabilities that have a
+      # fixed version available, or embedded secrets. Unfixed vulnerabilities are not
+      # reported; fixed lower-severity findings go to code scanning without blocking.
+      - name: Enforce image policy
+        run: |
+          docker run --rm \
+            --env TRIVY_CACHE_DIR=/cache --volume trivy-cache:/cache \
+            --volume "$RUNNER_TEMP/trivy-input:/input:ro" \
+            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
+            "$TRIVY_IMAGE" image --input /input/filesentry-api.tar \
+            --scanners vuln,secret --ignore-unfixed --no-progress \
+            --skip-db-update --severity HIGH,CRITICAL --exit-code 1
