@@ -117,6 +117,29 @@ public sealed class StartupValidationTests(AuthenticationApiFactory factory)
         Assert.Contains("UploadRateLimit", exception.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("StorageQuota:DefaultOwnerQuotaBytes", "1024", "DefaultOwnerQuotaBytes")]
+    [InlineData("StorageQuota:OwnerOverrides:not-a-guid", "1024", "OwnerOverrides")]
+    [InlineData(
+        "StorageQuota:OwnerOverrides:5d0c2a3e-7b4f-4f0e-9a51-3c2d1e0f9a8b",
+        "0",
+        "OwnerOverrides")]
+    public void InvalidStorageQuota_FailsStartupClearly(
+        string key,
+        string value,
+        string expectedSetting)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(key, value);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.Contains(
+            $"StorageQuota:{expectedSetting}",
+            exception.Message,
+            StringComparison.Ordinal);
+    }
+
     [Fact]
     public void StuckJobTimeoutNotLongerThanScanTimeout_FailsStartupClearly()
     {

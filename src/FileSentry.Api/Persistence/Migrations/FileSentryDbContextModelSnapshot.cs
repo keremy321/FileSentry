@@ -168,10 +168,12 @@ namespace FileSentry.Api.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("OwnerId");
-
                     b.HasIndex("StorageName")
                         .IsUnique();
+
+                    b.HasIndex("OwnerId", "StorageState");
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("OwnerId", "StorageState"), new[] { "SizeBytes" });
 
                     b.HasIndex("Status", "NextScanAttemptAtUtc");
 

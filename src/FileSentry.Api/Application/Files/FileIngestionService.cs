@@ -1,12 +1,15 @@
 using System.Buffers;
+using System.Data;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Net.Http.Headers;
 
@@ -17,6 +20,7 @@ public sealed class FileIngestionService(
     StoragePathProvider storagePaths,
     FileFormatValidator formatValidator,
     AuditEventWriter auditWriter,
+    StorageQuotaService quotaService,
     TimeProvider timeProvider,
     ILogger<FileIngestionService> logger)
 {
@@ -42,6 +46,8 @@ public sealed class FileIngestionService(
 
         try
         {
+            await quotaService.RejectIfNoCapacityAsync(ownerId, correlationId, cancellationToken);
+
             uploadedFile = await ReadMultipartFileAsync(
                 requestBody,
                 requestContentType,
@@ -75,7 +81,14 @@ public sealed class FileIngestionService(
             };
 
             await using IDbContextTransaction transaction =
-                await dbContext.Database.BeginTransactionAsync(cancellationToken);
+                await dbContext.Database.BeginTransactionAsync(
+                    IsolationLevel.ReadCommitted,
+                    cancellationToken);
+            await quotaService.EnforceWithinTransactionAsync(
+                ownerId,
+                record.SizeBytes,
+                correlationId,
+                cancellationToken);
             dbContext.FileRecords.Add(record);
             await dbContext.SaveChangesAsync(cancellationToken);
 
