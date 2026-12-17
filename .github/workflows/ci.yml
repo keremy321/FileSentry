@@ -7,8 +7,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
+# Deny everything by default; each job requests only what it needs.
+permissions: {}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -18,21 +18,34 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_NOLOGO: true
   NUGET_XMLDOC_MODE: skip
+  # Integration-test images pinned by exact tag and digest. The prepare step re-tags
+  # them to the floating tags referenced by the test fixtures so Testcontainers uses
+  # these exact images instead of whatever the floating tag points to at run time.
+  POSTGRES_IMAGE: postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+  POSTGRES_TEST_TAG: postgres:17
+  CLAMAV_IMAGE: clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7
+  CLAMAV_TEST_TAG: clamav/clamav:1.4_base
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   verify:
     name: Build and test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up .NET SDK
-        uses: actions/setup-dotnet@v6.0.0
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
 
@@ -55,8 +68,10 @@ jobs:
 
       - name: Prepare integration test images
         run: |
-          docker pull postgres:17
-          docker pull clamav/clamav:1.4_base
+          docker pull "$POSTGRES_IMAGE"
+          docker tag "$POSTGRES_IMAGE" "$POSTGRES_TEST_TAG"
+          docker pull "$CLAMAV_IMAGE"
+          docker tag "$CLAMAV_IMAGE" "$CLAMAV_TEST_TAG"
 
       - name: Build solution
         run: dotnet build FileSentry.slnx --configuration Release --no-restore
@@ -73,5 +88,32 @@ jobs:
       - name: Verify formatting
         run: dotnet format FileSentry.slnx --verify-no-changes --no-restore
 
+  dependency-audit:
+    name: Audit NuGet packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+
+      - name: Restore dependencies
+        run: dotnet restore FileSentry.slnx
+
+      # `dotnet package list --vulnerable` exits 0 even when it reports advisories, so
+      # the JSON report is evaluated explicitly. Any vulnerable direct or transitive
+      # package, any reported problem, or an unreadable report fails the job.
       - name: Audit NuGet packages
-        run: dotnet package list --project FileSentry.slnx --vulnerable --include-transitive
+        run: |
+          report="$RUNNER_TEMP/nuget-vulnerabilities.json"
+          dotnet package list --project FileSentry.slnx --vulnerable --include-transitive --no-restore --format json > "$report"
+          python3 -I .github/scripts/check-nuget-vulnerabilities.py "$report"
