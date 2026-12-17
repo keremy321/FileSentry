@@ -1,0 +1,36 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+
+namespace FileSentry.Api.Application.Storage;
+
+// Domain-separated 64-bit PostgreSQL advisory-lock keys for storage coordination, derived
+// like StorageQuotaPolicy.GetOwnerLockKey. A collision can only make maintenance skip an item
+// or make an upload wait briefly; it can never allow a deletion.
+public static class StorageLockKeys
+{
+    private static readonly byte[] FileKeyDomain = "FileSentry.FileStorage.v1"u8.ToArray();
+
+    // Held by a maintenance run for its whole duration so only one run is active at a time.
+    public static long MaintenanceRunKey { get; } =
+        ReadKey(SHA256.HashData("FileSentry.StorageMaintenance.v1"u8));
+
+    // Ingestion holds this transaction-scoped lock from before a file's bytes enter quarantine
+    // until its record commits or rolls back. Maintenance only acts on bytes of a file
+    // identifier after acquiring it.
+    public static long GetFileKey(Guid fileId)
+    {
+        Span<byte> input = stackalloc byte[FileKeyDomain.Length + 16];
+        FileKeyDomain.CopyTo(input);
+        if (!fileId.TryWriteBytes(input[FileKeyDomain.Length..], bigEndian: true, out _))
+        {
+            throw new InvalidOperationException("The file identifier could not be encoded.");
+        }
+
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(input, digest);
+        return ReadKey(digest);
+    }
+
+    private static long ReadKey(ReadOnlySpan<byte> digest) =>
+        BinaryPrimitives.ReadInt64BigEndian(digest);
+}
