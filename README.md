@@ -29,6 +29,8 @@ storage, a durable background scanner, Docker Compose, and GitHub Actions.
 - Every metadata, download, and delete query includes the authenticated owner ID.
   Cross-owner identifiers return the same `404` behavior as missing files.
 - Only a file in `Clean` state with matching clean storage can be downloaded.
+- Each owner has a configurable storage quota, enforced under a per-owner PostgreSQL
+  advisory lock so concurrent uploads cannot exceed it.
 
 See [architecture](docs/architecture.md) and the [threat model](docs/threat-model.md)
 for the trust boundaries and residual risks.
@@ -59,7 +61,7 @@ internal.
 ## Prerequisites
 
 - Git
-- .NET SDK 10.0.302 (pinned by `global.json`)
+- .NET SDK 10.0.405 (pinned exactly by `global.json`; roll-forward is disabled)
 - Docker Engine with Docker Compose v2
 - PowerShell 7 for the examples below, or equivalent shell commands
 
@@ -143,9 +145,10 @@ Other validated defaults are in `src/FileSentry.Api/appsettings.json`, including
 - ClamAV host, ports, timeouts, and stream limit;
 - three bounded scan attempts with exponential backoff and stale-job recovery;
 - authentication and upload fixed-window limits;
-- the storage root, resolved outside the API web root.
+- the storage root, resolved outside the API web root;
+- the per-owner storage quota (1 GiB by default).
 
-Invalid database, JWT, service-authentication, scanner, storage, or rate-limit
+Invalid database, JWT, service-authentication, scanner, storage, quota, or rate-limit
 configuration causes startup to fail clearly. Service authentication is disabled
 by default outside Compose and requires a non-empty GUID, a controlled service
 name, and a key of at least 32 bytes when enabled.
@@ -242,6 +245,29 @@ Clean bytes move from quarantine to clean storage. Infected bytes are deleted wh
 safe database metadata remains. Retryable failures remain quarantined; exhausted or
 non-retryable failures remain unavailable. Stale `Scanning` claims are recovered
 after a restart.
+
+### Storage quotas
+
+Every owner, including the service API-key identity, has a storage quota. Charged
+usage is the sum of `sizeBytes` for the owner's files whose bytes are still retained:
+`PendingScan`, `Scanning`, `Clean`, and `ScanFailed` files, plus `Infected` files
+whose bytes could not yet be removed. Deleted files and removed infected bytes stop
+counting. An upload that would exceed the quota returns `409` ProblemDetails with
+`STORAGE_QUOTA_EXCEEDED`; nothing is written to the database or quarantine. Owners
+that are already full are rejected before the request body is streamed.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `StorageQuota:DefaultOwnerQuotaBytes` | `1073741824` (1 GiB) | Must be at least the 10 MiB maximum file size |
+| `StorageQuota:OwnerOverrides:<owner-guid>` | none | Positive byte limit for one user or the service identity |
+
+Compose forwards only `FILESENTRY_DEFAULT_OWNER_QUOTA_BYTES`. Per-owner overrides
+are environment variables such as `StorageQuota__OwnerOverrides__<owner-guid>`, so
+add them to the API service with a Compose override file and confirm the running
+configuration with `docker compose ... config`. Malformed, empty, overflowing, or
+misspelled quota settings fail startup instead of falling back to the default.
+Lowering a quota keeps existing files; new uploads are rejected until usage falls.
+There is no usage endpoint yet.
 
 Poll the metadata endpoint with the returned ID:
 
@@ -340,8 +366,13 @@ dotnet test FileSentry.slnx --configuration Release
 dotnet format FileSentry.slnx --verify-no-changes
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml config --quiet
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm migrate
-dotnet package list --project FileSentry.slnx --vulnerable --include-transitive
+dotnet package list --project FileSentry.slnx --vulnerable --include-transitive `
+    --source https://api.nuget.org/v3/index.json --format json > nuget-audit.json
+python3 -I .github/scripts/check-nuget-vulnerabilities.py nuget-audit.json FileSentry.slnx
 ```
+
+`dotnet package list --vulnerable` exits successfully even when it reports
+advisories; the script is the fail-closed gate CI uses.
 
 Unit tests cover deterministic validation and protocol behavior. Integration tests
 use Testcontainers with real PostgreSQL and, for real scanner paths, ClamAV. The
@@ -350,15 +381,25 @@ sample.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Its
-least-privilege Ubuntu job installs the exact SDK, restores, validates Compose,
-pre-pulls the existing Testcontainers images, builds in Release, builds the API
-container image, runs the complete test suite, validates the unpublished client
-package, verifies formatting, and audits direct and transitive NuGet packages.
+All workflows start from `permissions: {}` and grant each job only what it needs.
+Every action is pinned to a full commit SHA, scanner and test images are pinned by
+digest, checkouts do not persist credentials, and every job has a timeout. No
+workflow uses `pull_request_target` or repository secrets.
 
-CI uses runtime-generated Testcontainers credentials and step-scoped Compose
-placeholders. It requires no repository secrets or developer User Secrets. The
-hosted workflow has been observed passing.
+| Workflow | What it enforces |
+|---|---|
+| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on pre-pulled digest-pinned images, client pack, and formatting. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
+| `security.yml` | Gitleaks over full history including merge diffs (any finding fails, and a scan that covers no commits fails); Trivy configuration scan (any misconfiguration fails, and the Dockerfile must be covered); Trivy API-image scan (fixable HIGH/CRITICAL vulnerabilities or any embedded secret fails, and OS and application dependency coverage is required). Runs weekly as well. |
+| `codeql.yml` | CodeQL C# `security-extended` analysis built with the pinned SDK, on pushes, pull requests, and weekly. |
+
+Dependabot (`.github/dependabot.yml`) proposes weekly grouped updates for NuGet, the
+.NET SDK, GitHub Actions, and the Dockerfile base images. Test and scanner image
+digests in workflow files, and Compose images, are updated manually.
+
+CodeQL alerts are reported to code scanning but do not fail the workflow; making
+CI, security, and CodeQL checks required on `main` is a repository-settings
+decision. The hosted runs of the previous single-job workflow were observed passing;
+the hardened workflows still need their first hosted run.
 
 ## Limitations and residual risk
 
@@ -372,7 +413,7 @@ Additional MVP limitations:
 - local named-volume storage and the in-process worker target one Compose host;
 - ClamAV TCP has no transport security and is safe here only because it has no host
   port mapping and remains on the private Compose network;
-- there is no content disarm, sandbox execution, document preview, storage quota,
+- there is no content disarm, sandbox execution, document preview, usage endpoint,
   retention worker, public sharing, admin UI/API, or multi-engine scanning;
 - there is no distributed rate limiter, message broker, cloud storage, or
   horizontally scaled worker coordination;
