@@ -480,19 +480,10 @@ public sealed class FileScanWorkflowService(
     {
         try
         {
-            string quarantinePath = storagePaths.GetQuarantinePath(record.StorageName);
-            string cleanPath = storagePaths.GetCleanPath(record.StorageName);
-            if (File.Exists(quarantinePath))
-            {
-                File.Delete(quarantinePath);
-            }
-
-            if (File.Exists(cleanPath))
-            {
-                File.Delete(cleanPath);
-            }
-
-            return !File.Exists(quarantinePath) && !File.Exists(cleanPath);
+            StoredFileRemover.DeleteAndConfirmAbsent(
+                storagePaths.GetQuarantinePath(record.StorageName),
+                storagePaths.GetCleanPath(record.StorageName));
+            return true;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)

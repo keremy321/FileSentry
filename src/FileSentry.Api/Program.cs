@@ -2,6 +2,7 @@ using System.Text;
 using System.Threading.RateLimiting;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Files;
+using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Correlation;
@@ -211,6 +212,15 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<StorageQuotaOptions>()
+    .Bind(
+        builder.Configuration.GetSection(StorageQuotaOptions.SectionName),
+        // Fail startup instead of silently dropping malformed or overflowing override values.
+        binder => binder.ErrorOnUnknownConfiguration = true)
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<StorageQuotaOptions>, StorageQuotaOptionsValidator>();
+
+builder.Services
     .AddAuthentication(options =>
     {
         options.DefaultAuthenticateScheme = FileSentryAuthenticationDefaults.Scheme;
@@ -321,8 +331,10 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
+builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddScoped<AuditEventWriter>();
+builder.Services.AddScoped<StorageQuotaService>();
 builder.Services.AddScoped<FileIngestionService>();
 builder.Services.AddScoped<FileAccessService>();
 builder.Services.AddScoped<FileScanWorkflowService>();
@@ -346,6 +358,7 @@ _ = app.Services.GetRequiredService<IOptions<ServiceAuthenticationOptions>>().Va
 _ = app.Services.GetRequiredService<IOptions<AuthenticationRateLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<UploadRateLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
+_ = app.Services.GetRequiredService<IOptions<StorageQuotaOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
 _ = app.Services.GetRequiredService<StoragePathProvider>();
 

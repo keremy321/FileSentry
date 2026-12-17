@@ -3,8 +3,10 @@
 FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NET
 Core, PostgreSQL, ClamAV, and Docker.
 
-**Status:** The v1.0 MVP and release verification are complete. The first v1.1
-deployment/integration milestone is recorded in `docs/ai/CURRENT_TASK.md`.
+**Status:** The v1.0 MVP, release verification, and the v1.1 deployment, client
+SDK, integration-example, and SDK release-preparation milestones are complete. The
+current milestone (per-owner storage quotas and CI supply-chain hardening) is
+recorded in `docs/ai/CURRENT_TASK.md`.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -78,6 +80,20 @@ through owner-protected endpoints.
   and direct/transitive NuGet vulnerability audit;
 - no CI dependency on repository secrets or developer User Secrets.
 
+### Storage quotas and supply-chain hardening (current milestone)
+
+- per-owner storage quotas over retained bytes with a startup-validated default and
+  per-owner overrides, applying equally to JWT users and the service identity;
+- concurrency-safe enforcement through a per-owner transaction-scoped PostgreSQL
+  advisory lock and a post-lock usage sum, with `409 STORAGE_QUOTA_EXCEEDED`;
+- covering `(OwnerId, StorageState) INCLUDE (SizeBytes)` index migration;
+- confirmed stored-byte removal before deletion or infected cleanup releases quota;
+- patched ASP.NET Core Identity and `Microsoft.Bcl.Cryptography` advisories, SDK
+  10.0.405, and digest-pinned 10.0.16 runtime images;
+- SHA-pinned actions, default-deny workflow permissions, and a fail-closed NuGet
+  audit gate;
+- CodeQL, Gitleaks, Trivy configuration and image scanning, and Dependabot.
+
 ## Architecture and trust boundaries
 
 The API and background worker are one deployable process. PostgreSQL is authoritative
@@ -134,10 +150,11 @@ PendingScan / Scanning / Clean / Infected / ScanFailed -> Deleted
 ## Verification strategy
 
 - Unit tests cover deterministic file validation, filename sanitization, multipart
-  limits, ClamAV protocol parsing, and health behavior.
+  limits, ClamAV protocol parsing, health behavior, quota policy, and confirmed
+  stored-byte removal.
 - PostgreSQL-backed HTTP integration tests cover authentication, ingestion,
-  authorization, file lifecycle, auditing, rate limits, retry/recovery, and failure
-  cleanup.
+  authorization, file lifecycle, auditing, rate limits, retry/recovery, failure
+  cleanup, and quota enforcement including concurrent and lock-ordering races.
 - Real ClamAV integration classifies clean and safely assembled EICAR test content.
 - GitHub Actions runs the complete suite from a clean Ubuntu checkout using the
   existing Testcontainers architecture.
@@ -154,19 +171,15 @@ grows.
 3. Durable ClamAV scanner worker, retries, and crash recovery.
 4. Owner-authorized metadata, download, and delete operations.
 5. Audit, correlation, rate limiting, operational hardening, and CI.
+6. v1.1: containerized API and service authentication, C# client SDK, integration
+   examples, and SDK `1.1.0-preview.1` release preparation (unpublished).
 
-### Current v1.1 phase: C# client SDK release preparation
+### Current phase: storage quotas and CI supply-chain hardening
 
-- review the complete exported API before its first public compatibility boundary;
-- keep the first release at `1.1.0-preview.1` while external feedback is pending;
-- ship a complete package README, XML API documentation, portable symbols, and
-  Source Link metadata without runtime dependencies;
-- validate package contents and CI packing without publication credentials;
-- keep actual NuGet publication, stable `1.1.0`, other SDKs, webhooks, quotas,
-  retention, cloud storage, and messaging in later milestones.
-
-Local verification results and release blockers are recorded in
-`docs/ai/CURRENT_TASK.md`. No tag or release is created by this milestone.
+See the milestone summary above. Local verification results and remaining risks are
+recorded in `docs/ai/CURRENT_TASK.md`. NuGet publication, stable `1.1.0`, other
+SDKs, webhooks, retention, cloud storage, and messaging remain later milestones.
+No tag or release is created by this milestone.
 
 ## Release acceptance criteria
 
@@ -199,7 +212,7 @@ merely because an implementation or document claims it is.
 - [x] Threat model reflects the implemented behavior.
 - [x] README includes architecture, setup, API examples, security controls, and
   limitations.
-- [ ] Repository has a license, description, and relevant GitHub topics.
+- [x] Repository has a license, description, and relevant GitHub topics.
 - [ ] Tagged release is created.
 
 A recorded demo video is intentionally outside the release scope. The written
@@ -211,7 +224,9 @@ A recorded demo video is intentionally outside the release scope. The written
 - Local storage and the in-process worker target a single application host.
 - ClamAV TCP has no TLS/authentication and is internal-only in the Compose topology.
 - Rate limits are in-process, not distributed.
-- There is no user storage quota, retention worker, public sharing, admin API/UI,
+- Storage quotas cover committed logical file sizes; there is no orphan/missing-byte
+  reconciler or usage endpoint.
+- There is no retention worker, public sharing, admin API/UI,
   sandbox execution, content disarm, preview, cloud storage, or message broker.
 - Production operations such as TLS termination, managed secrets, backup/restore,
   monitoring, and host hardening are deployment responsibilities.
@@ -220,7 +235,12 @@ A recorded demo video is intentionally outside the release scope. The written
 
 Only after final MVP verification:
 
-- retention and quota policies;
+- retention policies, a quota usage endpoint, and an ingestion reconciler for
+  orphaned or missing stored bytes;
+- required status checks and code-scanning merge protection on `main`;
+- digest-pinned Compose runtime images;
+- removal of the `Microsoft.Bcl.Cryptography` pin once IdentityModel requires a
+  patched version;
 - managed object storage and encryption/key management;
 - independent/distributed worker architecture where scale requires it;
 - multiple engines, YARA, sandboxing, or content disarm;

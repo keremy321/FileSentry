@@ -38,6 +38,9 @@ startup. Only the API port is published; PostgreSQL and ClamAV stay internal.
   10 MiB limit and calculating SHA-256;
 - verifies allowed extensions against server-detected PDF, PNG, JPEG, or valid Word
   Open XML DOCX content;
+- enforces the owner's storage quota inside the ingestion transaction: a
+  transaction-scoped advisory lock keyed by owner serializes that owner's quota
+  decisions, then retained usage is summed before the record is inserted;
 - creates a durable `PendingScan` record only when bytes and metadata can be
   committed safely;
 - returns only owner-scoped metadata and streams only owner-scoped `Clean` bytes;

@@ -16,7 +16,7 @@ The primary design rule is:
 
 | Area | Decision |
 |---|---|
-| Runtime | .NET 10, exact SDK pinned in `global.json` |
+| Runtime | .NET 10, exact SDK 10.0.405 pinned in `global.json`; ASP.NET Core 10.0.16 runtime image |
 | API | ASP.NET Core controllers with development OpenAPI |
 | C# client | Pack-ready .NET 10 `FileSentry.Client` library using service API-key authentication |
 | Architecture | Modular monolith |
@@ -29,13 +29,16 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu |
+| CI | GitHub Actions on Ubuntu: build/test, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; Dependabot |
 
 ## Repository layout
 
 ```text
 FileSentry/
-|-- .github/workflows/ci.yml
+|-- .github/
+|   |-- dependabot.yml
+|   |-- scripts/          (NuGet audit and Trivy policy gates)
+|   `-- workflows/        (ci.yml, codeql.yml, security.yml)
 |-- deploy/
 |   |-- .env.example
 |   `-- docker-compose.yml
@@ -66,7 +69,7 @@ FileSentry/
 
 The API registers/authenticates JWT users and authenticates a configured service
 identity, accepts bounded upload streams under generated storage names, performs
-format validation, and returns safe metadata. It lists owner records, retrieves
+format validation, enforces the owner's storage quota, and returns safe metadata. It lists owner records, retrieves
 owner metadata, streams only owner-controlled clean content, and coordinates
 durable deletion. Service callers have file-owner scope only; they cannot use
 registration, login, `/auth/me`, foreign-file, or administrative behavior.
@@ -184,7 +187,8 @@ The checked-in migrations are:
 2. `AddSecureFileIngestion`;
 3. `AddDurableClamAvScanning`;
 4. `AddFileAuthorizationLifecycle`;
-5. `AddSecurityAuditEvents`.
+5. `AddSecurityAuditEvents`;
+6. `AddOwnerStorageQuotaIndex`.
 
 The API does not opportunistically auto-migrate. Compose runs the same application
 image once with `--migrate`, applies checked-in migrations, and provisions the
@@ -203,15 +207,23 @@ configured stable passwordless service owner before starting the API.
 8. Security-critical options validate at startup.
 9. A supplied Bearer header takes precedence over an API key, and service-key
    comparison uses fixed-time digest comparison with generic failures.
+10. Storage quotas are charged from retained-byte records (`StorageState != Deleted`),
+    never from a separate counter, and enforced after a per-owner transaction-scoped
+    advisory lock under READ COMMITTED. Bytes are released from quota only after
+    removal is confirmed; ambiguous storage state keeps the file charged.
+11. CI actions are SHA-pinned, images are digest-pinned, workflow tokens default to
+    no permissions, and security scanners must prove coverage, not only exit 0.
 
 ## Current verified state
 
-The v1.0 MVP plus the first four v1.1 milestones implement infrastructure health,
+The v1.0 MVP, the v1.1 milestones, and the storage-quota/supply-chain milestone
+implement infrastructure health,
 Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,
 an all-container Compose topology, a pack-ready .NET client SDK, runnable console
 and ASP.NET integration examples, release-ready preview package metadata and docs,
-adversarial tests, and GitHub Actions CI.
+per-owner storage quotas, adversarial tests, and hardened GitHub Actions CI with
+CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit, and Dependabot.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The
 final v1.0 local gate passed from an isolated clone with a zero-warning Release
@@ -227,8 +239,9 @@ publishes only the API on loopback by default; PostgreSQL, ClamAV, and named upl
 volumes remain private to the stack. Secrets are supplied externally through the
 ignored `deploy/.env` for local use or an operational secret provider. GitHub
 Actions validates Compose and builds the API image in addition to the existing
-solution gates. The v1.1 workflow change is locally validated but has not yet run on
-a hosted runner because this task does not commit or push.
+solution gates; hosted runs of that workflow passed on `main` through PR #15. The
+hardened and new security workflows are locally validated but have not yet run on a
+hosted runner.
 
 The SDK is versioned `1.1.0-preview.1` and intentionally remains unpublished. Its
 safe consumer workflow is upload, wait for a terminal scan status, continue only on
@@ -250,8 +263,10 @@ caller-owned, while downloaded streams own and release their HTTP responses.
 - There is no frontend, public sharing, admin API/UI, cloud storage, message broker,
   multi-engine scanning, sandbox execution, content disarm, OCR, document preview,
   Kubernetes, or distributed rate limiting.
-- Production TLS, managed secrets, backup/restore, monitoring, host permissions, and
-  retention/quota policy remain operational responsibilities.
+- Production TLS, managed secrets, backup/restore, monitoring, host permissions,
+  retention policy, and quota sizing remain operational responsibilities.
+- Quotas cover committed logical file sizes. There is no usage endpoint and no
+  reconciler for orphaned or missing stored bytes after a crash during ingestion.
 
 ## Trustworthy completion criteria
 

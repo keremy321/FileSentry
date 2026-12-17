@@ -1,7 +1,11 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0.302 AS build
+# Base images are pinned by tag and digest. Keep the SDK tag aligned with global.json
+# and the runtime tag aligned with that SDK's bundled ASP.NET Core runtime.
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:1c547a334138af68cb39bc40ac7cb312d805818994691ac7bd4548340947a0fa AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /source
 
+# global.json enforces the exact SDK (rollForward disabled) inside the build stage too.
+COPY global.json ./
 COPY src/FileSentry.Api/FileSentry.Api.csproj src/FileSentry.Api/
 RUN dotnet restore src/FileSentry.Api/FileSentry.Api.csproj
 
@@ -12,7 +16,7 @@ RUN dotnet publish src/FileSentry.Api/FileSentry.Api.csproj \
     --output /app/publish \
     /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16-noble@sha256:a84a78a01d38f9fe54058562a507c0fc24f9193625a4d3df124755a985d14d72 AS final
 WORKDIR /app
 
 RUN apt-get update \

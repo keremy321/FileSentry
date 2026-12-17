@@ -53,7 +53,10 @@ public sealed class FileRecordConfiguration : IEntityTypeConfiguration<FileRecor
             .HasDefaultValueSql("CURRENT_TIMESTAMP")
             .IsRequired();
 
-        builder.HasIndex(record => record.OwnerId);
+        // Owner-scoped lookups use the leading OwnerId column; storage quota usage sums are
+        // served as index-only scans through the included SizeBytes column.
+        builder.HasIndex(record => new { record.OwnerId, record.StorageState })
+            .IncludeProperties(record => record.SizeBytes);
         builder.HasIndex(record => new { record.Status, record.NextScanAttemptAtUtc });
         builder.HasIndex(record => new { record.Status, record.ScanningStartedAtUtc });
         builder.HasIndex(record => record.StorageName)

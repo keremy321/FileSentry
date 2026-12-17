@@ -16,6 +16,7 @@ x-filesentry-environment: &filesentry-environment
   ClamAV__Host: clamav
   ClamAV__Port: 3310
   Storage__RootPath: /var/lib/filesentry
+  StorageQuota__DefaultOwnerQuotaBytes: ${FILESENTRY_DEFAULT_OWNER_QUOTA_BYTES:-1073741824}
 
 services:
   postgresql:

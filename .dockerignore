@@ -12,3 +12,5 @@ secrets.json
 *.user
 *.suo
 *.log
+**/.env
+**/secrets.json
