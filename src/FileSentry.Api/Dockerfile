@@ -4,6 +4,8 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:1c547a334138af68cb39bc40ac7cb3
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /source
 
+# global.json enforces the exact SDK (rollForward disabled) inside the build stage too.
+COPY global.json ./
 COPY src/FileSentry.Api/FileSentry.Api.csproj src/FileSentry.Api/
 RUN dotnet restore src/FileSentry.Api/FileSentry.Api.csproj
 

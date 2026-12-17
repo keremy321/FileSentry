@@ -13,7 +13,8 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
 {
     private const int ClamAvPort = 3310;
 
-    private readonly IContainer _container = new ContainerBuilder("clamav/clamav:1.4_base")
+    private readonly IContainer _container = new ContainerBuilder(TestContainerImages.ClamAv)
+        .WithImagePullPolicy(TestContainerImages.PullPolicy)
         .WithEnvironment("CLAMD_STARTUP_TIMEOUT", "180")
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithWaitStrategy(Wait.ForUnixContainer()

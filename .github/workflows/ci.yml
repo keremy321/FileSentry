@@ -19,8 +19,8 @@ env:
   DOTNET_NOLOGO: true
   NUGET_XMLDOC_MODE: skip
   # Integration-test images pinned by exact tag and digest. The prepare step re-tags
-  # them to the floating tags referenced by the test fixtures so Testcontainers uses
-  # these exact images instead of whatever the floating tag points to at run time.
+  # them to the tags referenced by the test fixtures, and the test step forbids
+  # Testcontainers from pulling, so a floating tag can never be used instead.
   POSTGRES_IMAGE: postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
   POSTGRES_TEST_TAG: postgres:17
   CLAMAV_IMAGE: clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7
@@ -52,6 +52,18 @@ jobs:
       - name: Show .NET information
         run: dotnet --info
 
+      # Dependabot updates global.json and the Dockerfile independently; the container
+      # build must use exactly the SDK that CI uses.
+      - name: Verify SDK alignment
+        run: |
+          sdk="$(python3 -I -c 'import json; print(json.load(open("global.json"))["sdk"]["version"])')"
+          docker_sdk="$(sed -n 's|^FROM mcr.microsoft.com/dotnet/sdk:\([^@ ]*\)@.*|\1|p' src/FileSentry.Api/Dockerfile)"
+          if [ -z "$sdk" ] || [ "$sdk" != "$docker_sdk" ]; then
+            echo "::error title=SDK alignment::global.json SDK '${sdk}' does not match Dockerfile SDK '${docker_sdk}'."
+            exit 1
+          fi
+          echo "global.json and Dockerfile both use SDK $sdk."
+
       - name: Restore dependencies
         run: dotnet restore FileSentry.slnx
 
@@ -80,6 +92,8 @@ jobs:
         run: docker build --file src/FileSentry.Api/Dockerfile --tag filesentry-api:ci .
 
       - name: Run automated tests
+        env:
+          FILESENTRY_TEST_REQUIRE_PREPULLED_IMAGES: "true"
         run: dotnet test FileSentry.slnx --configuration Release --no-build --no-restore
 
       - name: Validate client package
@@ -111,9 +125,11 @@ jobs:
 
       # `dotnet package list --vulnerable` exits 0 even when it reports advisories, so
       # the JSON report is evaluated explicitly. Any vulnerable direct or transitive
-      # package, any reported problem, or an unreadable report fails the job.
+      # package, any reported problem, an unreadable report, a vulnerability source other
+      # than nuget.org, or a missing solution project fails the job.
       - name: Audit NuGet packages
         run: |
           report="$RUNNER_TEMP/nuget-vulnerabilities.json"
-          dotnet package list --project FileSentry.slnx --vulnerable --include-transitive --no-restore --format json > "$report"
-          python3 -I .github/scripts/check-nuget-vulnerabilities.py "$report"
+          dotnet package list --project FileSentry.slnx --vulnerable --include-transitive --no-restore \
+            --source https://api.nuget.org/v3/index.json --format json > "$report"
+          python3 -I .github/scripts/check-nuget-vulnerabilities.py "$report" FileSentry.slnx

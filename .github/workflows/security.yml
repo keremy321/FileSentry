@@ -45,10 +45,12 @@ jobs:
       # exits 0 with "no leaks found" when Git itself fails (for example a "dubious
       # ownership" refusal scans 0 commits), so logged errors or a missing/zero scanned
       # commit count also fail the job. Gitleaks counts only commits that add content,
-      # so the count is not expected to equal the total commit count.
+      # so the count is not expected to equal the total commit count. Merge commits are
+      # diffed against their first parent so content introduced only while resolving a
+      # merge is scanned too (Gitleaks' default git log options omit merge diffs).
       - name: Scan Git history for secrets
         run: |
-          total="$(git rev-list --all --no-merges --count)"
+          total="$(git rev-list --all --count)"
           log="$RUNNER_TEMP/gitleaks.log"
           set +e
           docker run --rm --network none \
@@ -56,7 +58,9 @@ jobs:
             --env GIT_CONFIG_KEY_0=safe.directory \
             --env GIT_CONFIG_VALUE_0=/repo \
             --volume "$GITHUB_WORKSPACE:/repo:ro" \
-            "$GITLEAKS_IMAGE" git --redact --verbose --no-banner --no-color --exit-code 1 /repo 2>&1 | tee "$log"
+            "$GITLEAKS_IMAGE" git --redact --verbose --no-banner --no-color --exit-code 1 \
+            --log-opts="--all --full-history --diff-merges=first-parent --diff-filter=tuxdb" \
+            /repo 2>&1 | tee "$log"
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
@@ -69,10 +73,10 @@ jobs:
           fi
           scanned="$(sed -n 's/.* \([0-9][0-9]*\) commits scanned\..*/\1/p' "$log" | tail -n 1)"
           if [ -z "$scanned" ] || [ "$scanned" -lt 1 ] || [ "$scanned" -gt "$total" ]; then
-            echo "::error title=Gitleaks::Unexpected scanned commit count '${scanned:-unknown}' (repository has $total non-merge commits)."
+            echo "::error title=Gitleaks::Unexpected scanned commit count '${scanned:-unknown}' (repository has $total commits)."
             exit 1
           fi
-          echo "Gitleaks scanned $scanned content-adding commits of $total non-merge commits without findings."
+          echo "Gitleaks scanned $scanned content-adding commits of $total commits without findings."
 
   trivy-config:
     name: Trivy (configuration)
@@ -91,11 +95,18 @@ jobs:
       # --skip-check-update uses the misconfiguration checks embedded in the pinned
       # Trivy release instead of downloading an unpinned checks bundle at run time.
       # Trivy logs one "Falling back to embedded checks" line as a consequence.
-      - name: Scan configuration (SARIF)
+      # --config "" stops Trivy from loading a repository-controlled trivy.yaml, which
+      # could otherwise exclude targets or redirect database downloads.
+      - name: Scan configuration
         run: |
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
-            "$TRIVY_IMAGE" config --skip-check-update --format sarif --exit-code 0 . \
+            "$TRIVY_IMAGE" config --config "" --skip-check-update --include-non-failures \
+            --format json --exit-code 0 . \
+            > "$RUNNER_TEMP/trivy-config.json"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
+            "$TRIVY_IMAGE" config --config "" --skip-check-update --format sarif --exit-code 0 . \
             > "$RUNNER_TEMP/trivy-config.sarif"
 
       - name: Upload configuration results to code scanning
@@ -106,13 +117,11 @@ jobs:
           category: trivy-config
 
       # Policy: misconfigurations are fully under project control, so any failed check
-      # of any severity fails the job. Accepted exceptions go in .trivyignore with a
-      # justification and an expiry date.
+      # of any severity fails the job. The Dockerfile must actually have been checked,
+      # so an excluded or empty scan cannot pass. Accepted exceptions go in .trivyignore
+      # with a justification and an expiry date.
       - name: Enforce configuration policy
-        run: |
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
-            "$TRIVY_IMAGE" config --skip-check-update --exit-code 1 .
+        run: python3 -I .github/scripts/check-trivy-report.py config "$RUNNER_TEMP/trivy-config.json" src/FileSentry.Api/Dockerfile
 
   trivy-image:
     name: Trivy (API container image)
@@ -138,16 +147,24 @@ jobs:
           mkdir -p "$RUNNER_TEMP/trivy-input"
           docker save filesentry-api:scan --output "$RUNNER_TEMP/trivy-input/filesentry-api.tar"
 
-      - name: Scan image (SARIF)
+      # One scan produces the JSON evaluated by the policy gate; SARIF is converted from
+      # it. --config "" ignores any repository trivy.yaml and the database repositories
+      # are explicit. A failed database download makes Trivy exit non-zero.
+      - name: Scan image
         run: |
           docker run --rm \
             --env TRIVY_CACHE_DIR=/cache --volume trivy-cache:/cache \
             --volume "$RUNNER_TEMP/trivy-input:/input:ro" \
             --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
-            "$TRIVY_IMAGE" image --input /input/filesentry-api.tar \
+            "$TRIVY_IMAGE" image --config "" --input /input/filesentry-api.tar \
             --scanners vuln,secret --ignore-unfixed --no-progress \
-            --format sarif --exit-code 0 \
-            > "$RUNNER_TEMP/trivy-image.sarif"
+            --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
+            --format json --exit-code 0 \
+            > "$RUNNER_TEMP/trivy-input/trivy-image.json"
+          docker run --rm \
+            --volume "$RUNNER_TEMP/trivy-input:/work" \
+            "$TRIVY_IMAGE" convert --format sarif --output /work/trivy-image.sarif /work/trivy-image.json
+          cp "$RUNNER_TEMP/trivy-input/trivy-image.sarif" "$RUNNER_TEMP/trivy-image.sarif"
 
       - name: Upload image results to code scanning
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -156,15 +173,9 @@ jobs:
           sarif_file: ${{ runner.temp }}/trivy-image.sarif
           category: trivy-image
 
-      # Policy: fail on CRITICAL or HIGH findings, meaning vulnerabilities that have a
-      # fixed version available, or embedded secrets. Unfixed vulnerabilities are not
-      # reported; fixed lower-severity findings go to code scanning without blocking.
+      # Policy: fail on CRITICAL or HIGH vulnerabilities that have a fixed version, and
+      # on embedded secrets of any severity. Unfixed vulnerabilities are not reported;
+      # fixed lower-severity findings go to code scanning without blocking. The gate also
+      # requires OS-package and FileSentry.Api dependency coverage in the report.
       - name: Enforce image policy
-        run: |
-          docker run --rm \
-            --env TRIVY_CACHE_DIR=/cache --volume trivy-cache:/cache \
-            --volume "$RUNNER_TEMP/trivy-input:/input:ro" \
-            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
-            "$TRIVY_IMAGE" image --input /input/filesentry-api.tar \
-            --scanners vuln,secret --ignore-unfixed --no-progress \
-            --skip-db-update --severity HIGH,CRITICAL --exit-code 1
+        run: python3 -I .github/scripts/check-trivy-report.py image "$RUNNER_TEMP/trivy-input/trivy-image.json"

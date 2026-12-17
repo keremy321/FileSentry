@@ -19,7 +19,8 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
     private static readonly byte[] ExpectedClamAvPing = Encoding.ASCII.GetBytes("zPING\0");
     private static readonly byte[] ClamAvPong = Encoding.ASCII.GetBytes("PONG\0");
 
-    private readonly PostgreSqlContainer _postgreSqlContainer = new PostgreSqlBuilder("postgres:17")
+    private readonly PostgreSqlContainer _postgreSqlContainer = new PostgreSqlBuilder(TestContainerImages.PostgreSql)
+        .WithImagePullPolicy(TestContainerImages.PullPolicy)
         .WithDatabase("filesentry_tests")
         .WithUsername("filesentry_tests")
         .WithPassword($"test-{Guid.NewGuid():N}")
