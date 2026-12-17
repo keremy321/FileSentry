@@ -1,0 +1,83 @@
+using System.Text;
+using FileSentry.Api.Infrastructure.Options;
+
+namespace FileSentry.Api.Application.Storage;
+
+// Per-run counts of detected and resolved findings. Counters are 64-bit because the number of
+// entries in a storage area is not bounded by per-owner quotas.
+public sealed class StorageMaintenanceReport
+{
+    private static readonly int FindingCount = Enum.GetValues<StorageFinding>().Length;
+
+    private readonly long[] _detected = new long[FindingCount];
+    private readonly long[] _resolved = new long[FindingCount];
+
+    public required string CorrelationId { get; init; }
+
+    public required StorageMaintenanceMode Mode { get; init; }
+
+    public bool LockAcquired { get; internal set; }
+
+    public long TotalResolved => _resolved.Sum();
+
+    internal long TotalDetected => _detected.Sum();
+
+    public long Detected(StorageFinding finding) => _detected[Index(finding)];
+
+    public long Resolved(StorageFinding finding) => _resolved[Index(finding)];
+
+    internal void Detect(StorageFinding finding, long count = 1)
+    {
+        if (finding != StorageFinding.Consistent && count > 0)
+        {
+            _detected[Index(finding)] += count;
+        }
+    }
+
+    internal void Resolve(StorageFinding finding)
+    {
+        if (finding != StorageFinding.Consistent)
+        {
+            _resolved[Index(finding)]++;
+        }
+    }
+
+    // Controlled summary built only from enum names and integers, e.g. "OrphanedFile=2/1".
+    internal string FormatFindings()
+    {
+        var builder = new StringBuilder();
+        foreach (StorageFinding finding in Enum.GetValues<StorageFinding>())
+        {
+            long detected = Detected(finding);
+            if (detected == 0)
+            {
+                continue;
+            }
+
+            if (builder.Length > 0)
+            {
+                builder.Append(',');
+            }
+
+            builder.Append(finding).Append('=').Append(detected);
+            long resolved = Resolved(finding);
+            if (resolved > 0)
+            {
+                builder.Append('/').Append(resolved);
+            }
+        }
+
+        return builder.Length == 0 ? "none" : builder.ToString();
+    }
+
+    private static int Index(StorageFinding finding)
+    {
+        int index = (int)finding;
+        if (index < 0 || index >= FindingCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(finding));
+        }
+
+        return index;
+    }
+}

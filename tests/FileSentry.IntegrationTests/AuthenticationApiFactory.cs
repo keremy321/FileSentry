@@ -85,6 +85,7 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
                 ["UploadRateLimit:PermitLimit"] = "1000",
                 ["UploadRateLimit:WindowSeconds"] = "60",
                 ["ScannerWorker:Enabled"] = "false",
+                ["StorageMaintenance:Enabled"] = "false",
                 ["Storage:RootPath"] = _storageRootPath
             });
         });

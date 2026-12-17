@@ -4,6 +4,7 @@ using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Files;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Scanning;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Correlation;
 using FileSentry.Api.Infrastructure.Options;
@@ -221,6 +222,17 @@ builder.Services
 builder.Services.AddSingleton<IValidateOptions<StorageQuotaOptions>, StorageQuotaOptionsValidator>();
 
 builder.Services
+    .AddOptions<StorageMaintenanceOptions>()
+    .Bind(
+        builder.Configuration.GetSection(StorageMaintenanceOptions.SectionName),
+        // Fail startup on unknown keys instead of silently running with defaults.
+        binder => binder.ErrorOnUnknownConfiguration = true)
+    .ValidateOnStart();
+builder.Services.AddSingleton<
+    IValidateOptions<StorageMaintenanceOptions>,
+    StorageMaintenanceOptionsValidator>();
+
+builder.Services
     .AddAuthentication(options =>
     {
         options.DefaultAuthenticateScheme = FileSentryAuthenticationDefaults.Scheme;
@@ -343,7 +355,11 @@ builder.Services.AddScoped<FileScanWorkflowService>();
 builder.Services.AddScoped<FileScanProcessor>();
 builder.Services.AddScoped<ServiceIdentityProvisioner>();
 builder.Services.AddScoped<DatabaseMigrationRunner>();
+builder.Services.AddScoped<StorageReconciler>();
+builder.Services.AddScoped<StorageRetentionService>();
+builder.Services.AddScoped<StorageMaintenanceRunner>();
 builder.Services.AddHostedService<FileScannerBackgroundService>();
+builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
 
 builder.Services
     .AddHealthChecks()
@@ -361,6 +377,7 @@ _ = app.Services.GetRequiredService<IOptions<AuthenticationRateLimitOptions>>().
 _ = app.Services.GetRequiredService<IOptions<UploadRateLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageQuotaOptions>>().Value;
+_ = app.Services.GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
 _ = app.Services.GetRequiredService<StoragePathProvider>();
 
