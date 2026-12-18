@@ -195,7 +195,7 @@ public static class StorageInspector
             if (!file.Exists
                 || IsLinkOrDirectory(file.Attributes)
                 || file.LinkTarget is not null
-                || !IsRegularFileEntry(path))
+                || !IsSingleLinkRegularFile(path))
             {
                 return StorageProbe.Unverifiable;
             }
@@ -230,10 +230,11 @@ public static class StorageInspector
                 return new StorageEntry(name, StorageEntryKind.Directory, 0, default);
             }
 
-            if (!IsRegularFileEntry(info.FullName))
+            if (!IsSingleLinkRegularFile(info.FullName))
             {
                 // FIFOs, sockets, and device nodes look like zero-length files through the
-                // framework attributes; they are reported and never acted on.
+                // framework attributes, and hard-linked files share their bytes with another
+                // name; they are reported and never acted on.
                 return Unverifiable(name);
             }
 
@@ -262,12 +263,13 @@ public static class StorageInspector
         }
     }
 
-    // True when the entry itself (not a link target) is a regular file. On Linux this reads
-    // the file type with statx(AT_SYMLINK_NOFOLLOW), whose structure layout is identical on
-    // every architecture. Any failure, including a vanished entry, returns false so the entry
-    // is treated as unverifiable. Other platforms have no FIFOs or device nodes in storage
-    // that the framework does not already classify, and are not deployment targets.
-    internal static bool IsRegularFileEntry(string path)
+    // True when the entry itself (not a link target) is a regular file with exactly one hard
+    // link. On Linux this reads the type and link count with statx(AT_SYMLINK_NOFOLLOW), whose
+    // structure layout is identical on every architecture. A hard-linked file is excluded
+    // because removing one name would not remove its bytes. Any failure, including a vanished
+    // entry, returns false so the entry is treated as unverifiable. Other platforms are not
+    // deployment targets and get no equivalent guarantee.
+    internal static bool IsSingleLinkRegularFile(string path)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -277,7 +279,7 @@ public static class StorageInspector
         byte[] buffer = new byte[StatxBufferSize];
         try
         {
-            if (Statx(AtFdCwd, path, AtSymlinkNoFollow, StatxType, buffer) != 0)
+            if (Statx(AtFdCwd, path, AtSymlinkNoFollow, StatxType | StatxNlink, buffer) != 0)
             {
                 return false;
             }
@@ -290,13 +292,18 @@ public static class StorageInspector
 
         // statx fields are in native byte order.
         uint returnedMask = BitConverter.ToUInt32(buffer, StatxMaskOffset);
+        uint linkCount = BitConverter.ToUInt32(buffer, StatxNlinkOffset);
         ushort mode = BitConverter.ToUInt16(buffer, StatxModeOffset);
-        return (returnedMask & StatxType) != 0 && (mode & FileTypeMask) == RegularFileType;
+        return (returnedMask & (StatxType | StatxNlink)) == (StatxType | StatxNlink)
+            && (mode & FileTypeMask) == RegularFileType
+            && linkCount == 1;
     }
 
     private const int AtFdCwd = -100;
     private const int AtSymlinkNoFollow = 0x100;
     private const uint StatxType = 0x1;
+    private const uint StatxNlink = 0x4;
+    private const int StatxNlinkOffset = 16;
     private const int StatxBufferSize = 256;
     private const int StatxMaskOffset = 0;
     private const int StatxModeOffset = 28;

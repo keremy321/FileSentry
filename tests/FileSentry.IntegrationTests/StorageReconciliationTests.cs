@@ -528,8 +528,8 @@ public sealed class StorageReconciliationTests(AuthenticationApiFactory factory)
             WriteFile(Path.Combine(factory.TempRootPath, "evil-name.tmp"), 4, Old),
             WriteFile(Path.Combine(factory.TempRootPath, $"{Guid.NewGuid():N}".ToUpperInvariant() + ".tmp"), 4, Old)
         };
-        // A hard link with a generated name is an ordinary orphan: unlinking it removes only
-        // this directory entry, never the shared inode's other name.
+        // A hard link with a generated name shares its bytes with another name, so removing
+        // it would not free them: it is reported as unverifiable and kept.
         Guid hardLinkId = Guid.NewGuid();
         CreateHardLink(hardTarget, _context.QuarantinePath(hardLinkId));
         File.SetLastWriteTimeUtc(hardTarget, DateTime.UtcNow - Old);
@@ -537,13 +537,13 @@ public sealed class StorageReconciliationTests(AuthenticationApiFactory factory)
         StorageMaintenanceReport report = await _context.EnforceAsync();
 
         Assert.Equal(unexpected.Count, report.Detected(StorageFinding.UnexpectedEntry));
-        Assert.Equal(1, report.Resolved(StorageFinding.OrphanedFile));
-        Assert.Equal(0, report.Detected(StorageFinding.UnverifiableEntry));
+        Assert.Equal(0, report.TotalResolved);
+        Assert.Equal(1, report.Detected(StorageFinding.UnverifiableEntry));
         // Every unexpected entry is still there, and links are still links.
         Assert.All(unexpected, path => Assert.True(Path.Exists(path), path));
         Assert.Equal(4, unexpected.Count(path => new FileInfo(path).LinkTarget is not null));
 
-        Assert.False(File.Exists(_context.QuarantinePath(hardLinkId)));
+        Assert.True(File.Exists(_context.QuarantinePath(hardLinkId)));
         Assert.Equal(secret, await File.ReadAllBytesAsync(outsideFile));
         Assert.Equal(secret, await File.ReadAllBytesAsync(hardTarget));
         Assert.Equal(secret, await File.ReadAllBytesAsync(Path.Combine(outsideDirectory, "inner.bin")));

@@ -311,6 +311,26 @@ public sealed class StorageInspectorTests : IDisposable
     }
 
     [Fact]
+    public void HardLinkedFiles_AreUnverifiable()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        // Removing one name of a hard-linked file would not remove its bytes.
+        string original = CreateFile("original.quarantine", 3);
+        string linked = Path.Combine(_root, "linked.quarantine");
+        Assert.Equal(0, MakeHardLink(original, linked));
+
+        Assert.Equal(StorageProbeStatus.Unverifiable, StorageInspector.Probe(original).Status);
+        Assert.Equal(StorageProbeStatus.Unverifiable, StorageInspector.Probe(linked).Status);
+
+        File.Delete(linked);
+        Assert.Equal(StorageProbeStatus.Present, StorageInspector.Probe(original).Status);
+    }
+
+    [Fact]
     public void TryOpenExclusive_MissingFile_IsAbsent()
     {
         Assert.Equal(
@@ -354,4 +374,11 @@ public sealed class StorageInspectorTests : IDisposable
         SetLastError = true,
         CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
     private static extern int MakeFifo(string path, uint mode);
+
+    [System.Runtime.InteropServices.DllImport(
+        "libc",
+        EntryPoint = "link",
+        SetLastError = true,
+        CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
+    private static extern int MakeHardLink(string existingPath, string newPath);
 }
