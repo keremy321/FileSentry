@@ -3,12 +3,20 @@ using Microsoft.Extensions.Options;
 
 namespace FileSentry.Api.Infrastructure.Storage;
 
+// Supplies the random identifier of each generated temp name. Production uses
+// Guid.NewGuid; tests register a fixed source to force name collisions deterministically.
+public delegate Guid TempIdentifierSource();
+
 public sealed class StoragePathProvider
 {
+    private readonly TempIdentifierSource _newTempIdentifier;
+
     public StoragePathProvider(
         IOptions<StorageOptions> options,
-        IHostEnvironment hostEnvironment)
+        IHostEnvironment hostEnvironment,
+        TempIdentifierSource? tempIdentifierSource = null)
     {
+        _newTempIdentifier = tempIdentifierSource ?? Guid.NewGuid;
         string configuredRoot = options.Value.RootPath;
         string candidateRoot = Path.IsPathRooted(configuredRoot)
             ? configuredRoot
@@ -52,7 +60,7 @@ public sealed class StoragePathProvider
 
     public string CreateTempPath() => Path.Combine(
         TempRootPath,
-        $"{Guid.NewGuid():N}{TempNameSuffix}");
+        $"{_newTempIdentifier():N}{TempNameSuffix}");
 
     public string CreateStorageName(Guid fileId) => $"{fileId:N}{StorageNameSuffix}";
 

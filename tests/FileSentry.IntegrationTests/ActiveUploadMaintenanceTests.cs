@@ -7,6 +7,7 @@ using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Infrastructure.Storage;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using static FileSentry.IntegrationTests.StorageMaintenanceTestContext;
@@ -277,6 +278,37 @@ public sealed class ActiveUploadMaintenanceTests(AuthenticationApiFactory factor
     }
 
     [Fact]
+    public async Task TempNameCollision_FailsTheUpload_AndNeverTouchesTheExistingFile()
+    {
+        // Force the generated temp name onto a file this request did not create. CreateNew
+        // must fail, and no cleanup path may delete or modify the existing file.
+        Guid collidingId = Guid.NewGuid();
+        string existingPath = Path.Combine(
+            factory.TempRootPath,
+            $"{collidingId:N}{StoragePathProvider.TempNameSuffix}");
+        byte[] existingBytes = RandomNumberGenerator.GetBytes(64);
+        File.WriteAllBytes(existingPath, existingBytes);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        using WebApplicationFactory<Program> host = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+                services.AddSingleton<TempIdentifierSource>(() => collidingId)));
+        using HttpClient client = _context.CreateClient(host);
+
+        HttpResponseMessage response = await _context.UploadAsync(client, ownerId, SizedPdf(4096));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("UPLOAD_FAILED", await ReadProblemCodeAsync(response));
+        Assert.Equal(existingBytes, File.ReadAllBytes(existingPath));
+        Assert.Equal(Path.GetFileName(existingPath), Assert.Single(ListNames(factory.TempRootPath)));
+        Assert.Empty(ListNames(factory.QuarantineRootPath));
+        Assert.Equal(0, await _context.GetChargedBytesAsync(ownerId));
+        Assert.Contains(factory.LogMessages, message => message.StartsWith(
+            "Secure file ingestion failed (IOException). ErrorCode=UPLOAD_FAILED",
+            StringComparison.Ordinal));
+        File.Delete(existingPath);
+    }
+
+    [Fact]
     public async Task ExpiredTempFifo_IsKeptAsUnverifiable_AndDoesNotStallTheRun()
     {
         if (!OperatingSystem.IsLinux())
@@ -299,6 +331,41 @@ public sealed class ActiveUploadMaintenanceTests(AuthenticationApiFactory factor
         Assert.Equal(1, report.Detected(StorageFinding.UnverifiableEntry));
         Assert.True(File.Exists(fifoPath));
         File.Delete(fifoPath);
+    }
+
+    [Fact]
+    public async Task SpecialFilesWithGeneratedNames_AreReported_AndNeverRemoved()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        // FIFOs carrying valid generated names in every area, old enough to act on and with
+        // no record: they are reported as unverifiable, never unlinked or opened.
+        string[] fifos =
+        [
+            _context.NewTempPath(),
+            _context.QuarantinePath(Guid.NewGuid()),
+            _context.CleanPath(Guid.NewGuid())
+        ];
+        foreach (string fifo in fifos)
+        {
+            CreateFifo(fifo);
+            SetAge(fifo, Old);
+        }
+
+        StorageMaintenanceReport report = await _context.EnforceAsync();
+
+        Assert.Equal(0, report.TotalResolved);
+        Assert.Equal(3, report.Detected(StorageFinding.UnverifiableEntry));
+        Assert.Equal(0, report.Detected(StorageFinding.OrphanedFile));
+        Assert.All(fifos, fifo => Assert.True(File.Exists(fifo)));
+        Assert.Empty(await _context.LoadAuditsAsync());
+        foreach (string fifo in fifos)
+        {
+            File.Delete(fifo);
+        }
     }
 
     [Theory]
