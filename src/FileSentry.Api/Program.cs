@@ -26,6 +26,16 @@ using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Live temporary uploads are protected from storage maintenance in other processes by advisory
+// file locks. A process with locking disabled would accept uploads that another process's
+// maintenance could not see, so every FileSentry process must run with locking enabled.
+if (StorageInspector.IsFileLockingDisabled())
+{
+    throw new InvalidOperationException(
+        "FileSentry requires .NET file locking. Unset DOTNET_SYSTEM_IO_DISABLEFILELOCKING and the "
+        + "System.IO.DisableFileLocking runtime switch.");
+}
+
 builder.Services.AddControllers();
 builder.Services.AddOpenApi(options =>
 {

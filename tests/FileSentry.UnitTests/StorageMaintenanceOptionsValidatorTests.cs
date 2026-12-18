@@ -127,4 +127,19 @@ public sealed class StorageMaintenanceOptionsValidatorTests
 
     private static ValidateOptionsResult Validate(StorageMaintenanceOptions options) =>
         new StorageMaintenanceOptionsValidator().Validate(Options.DefaultName, options);
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("ReportOnly", true)]
+    [InlineData("enforce", true)]
+    [InlineData("ReportOnly, Enforce", false)]
+    [InlineData("Enforce,ReportOnly", false)]
+    [InlineData("1", false)]
+    [InlineData("0", false)]
+    [InlineData(" Enforce ", false)]
+    [InlineData("", false)]
+    public void IsValidModeValue_AcceptsOnlyExactModeNames(string? rawValue, bool expected)
+    {
+        Assert.Equal(expected, StorageMaintenanceOptionsValidator.IsValidModeValue(rawValue));
+    }
 }

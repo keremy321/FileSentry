@@ -40,6 +40,73 @@ public sealed class StorageMaintenanceStartupTests(AuthenticationApiFactory fact
         Assert.Contains(expected, exception.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("ReportOnly, Enforce")]
+    [InlineData("Enforce,ReportOnly")]
+    [InlineData("ReportOnly|Enforce")]
+    [InlineData("0")]
+    [InlineData("1")]
+    [InlineData(" Enforce")]
+    [InlineData("")]
+    public void AmbiguousOrNumericModes_FailStartup(string value)
+    {
+        // The enum binder maps several of these to Enforce; destructive mode must be explicit.
+        using WebApplicationFactory<Program> host = WithSetting("StorageMaintenance:Mode", value);
+
+        Exception exception = Assert.ThrowsAny<Exception>(() => _ = host.Services);
+
+        Assert.Contains("StorageMaintenance:Mode", exception.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("ReportOnly", StorageMaintenanceMode.ReportOnly)]
+    [InlineData("reportonly", StorageMaintenanceMode.ReportOnly)]
+    [InlineData("Enforce", StorageMaintenanceMode.Enforce)]
+    public void ExactModeNames_AreAccepted(string value, StorageMaintenanceMode expected)
+    {
+        using WebApplicationFactory<Program> host = WithSetting("StorageMaintenance:Mode", value);
+
+        StorageMaintenanceOptions options = host.Services
+            .GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value;
+
+        Assert.Equal(expected, options.Mode);
+    }
+
+    [Theory]
+    [InlineData("switch", null)]
+    [InlineData("variable", "1")]
+    [InlineData("variable", "true")]
+    public void DisabledFileLocking_FailsStartup(string source, string? variableValue)
+    {
+        // Process-wide settings: safe because this collection never runs in parallel.
+        const string SwitchName = "System.IO.DisableFileLocking";
+        const string VariableName = "DOTNET_SYSTEM_IO_DISABLEFILELOCKING";
+        bool hadSwitch = AppContext.TryGetSwitch(SwitchName, out bool previousSwitch);
+        string? previousVariable = Environment.GetEnvironmentVariable(VariableName);
+        try
+        {
+            if (source == "switch")
+            {
+                AppContext.SetSwitch(SwitchName, true);
+            }
+            else
+            {
+                Environment.SetEnvironmentVariable(VariableName, variableValue);
+            }
+
+            using WebApplicationFactory<Program> host = WithSetting("StorageMaintenance:Enabled", "false");
+
+            Exception exception = Assert.ThrowsAny<Exception>(() => _ = host.Services);
+
+            Assert.Contains("FileSentry requires .NET file locking.", exception.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            AppContext.SetSwitch(SwitchName, hadSwitch && previousSwitch);
+            Environment.SetEnvironmentVariable(VariableName, previousVariable);
+        }
+    }
+
     [Fact]
     public void BoundaryValues_AreAccepted_AndDefaultsAreReportOnlyWithRetentionDisabled()
     {

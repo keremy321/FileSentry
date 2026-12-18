@@ -2,17 +2,24 @@ using Microsoft.Extensions.Options;
 
 namespace FileSentry.Api.Infrastructure.Options;
 
-public sealed class StorageMaintenanceOptionsValidator : IValidateOptions<StorageMaintenanceOptions>
+// configuration is the application configuration the options were bound from; it is null only
+// when validating options constructed directly (tests).
+public sealed class StorageMaintenanceOptionsValidator(IConfiguration? configuration = null)
+    : IValidateOptions<StorageMaintenanceOptions>
 {
     private const string Section = StorageMaintenanceOptions.SectionName;
+    private const string ModeKey = Section + ":Mode";
 
     public ValidateOptionsResult Validate(string? name, StorageMaintenanceOptions options)
     {
         var failures = new List<string>();
 
-        if (!Enum.IsDefined(options.Mode))
+        // The enum binder also accepts numeric values ("1") and comma-separated flag
+        // combinations ("ReportOnly, Enforce") that resolve to Enforce, so the raw value must
+        // name exactly one mode before the bound value is trusted.
+        if (!Enum.IsDefined(options.Mode) || !IsValidModeValue(configuration?[ModeKey]))
         {
-            failures.Add($"{Section}:Mode must be ReportOnly or Enforce.");
+            failures.Add($"{ModeKey} must be ReportOnly or Enforce.");
         }
 
         AddRangeFailure(
@@ -78,4 +85,11 @@ public sealed class StorageMaintenanceOptionsValidator : IValidateOptions<Storag
                 + $"{StorageMaintenanceOptions.MaximumRetentionDays}.");
         }
     }
+
+    // A missing value keeps the ReportOnly default; otherwise exactly one mode name is accepted
+    // (case-insensitive, no surrounding whitespace, no numbers or combinations).
+    public static bool IsValidModeValue(string? rawValue) =>
+        rawValue is null
+        || string.Equals(rawValue, nameof(StorageMaintenanceMode.ReportOnly), StringComparison.OrdinalIgnoreCase)
+        || string.Equals(rawValue, nameof(StorageMaintenanceMode.Enforce), StringComparison.OrdinalIgnoreCase);
 }
