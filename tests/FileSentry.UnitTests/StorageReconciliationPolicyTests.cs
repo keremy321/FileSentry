@@ -120,4 +120,30 @@ public sealed class StorageReconciliationPolicyTests
             Now.AddMinutes(5) + TimeSpan.FromTicks(1),
             Now));
     }
+
+    public static TheoryData<StorageProbe, StorageProbe, long, StorageFinding> RetainedBytesCases => new()
+    {
+        // Quota is released only for bytes that were positively observed with the record size.
+        { Present, Absent, Size, StorageFinding.ExpiredFailedScan },
+        { Absent, Present, Size, StorageFinding.ExpiredFailedScan },
+        { Present, Present, Size, StorageFinding.ExpiredFailedScan },
+        { Present, WrongSize, Size, StorageFinding.ExpiredFailedScan },
+        { Absent, Absent, Size, StorageFinding.MissingBytes },
+        { WrongSize, Absent, Size, StorageFinding.SizeMismatch },
+        { StorageProbe.Present(0, Now), Absent, 0, StorageFinding.SizeMismatch },
+        { Unverifiable, Present, Size, StorageFinding.UnverifiableEntry },
+        { Present, Unverifiable, Size, StorageFinding.UnverifiableEntry },
+        { Unverifiable, Absent, Size, StorageFinding.UnverifiableEntry }
+    };
+
+    [Theory]
+    [MemberData(nameof(RetainedBytesCases))]
+    public void DecideRetainedBytes_ReleasesOnlyObservedBytes(
+        StorageProbe quarantine,
+        StorageProbe clean,
+        long sizeBytes,
+        StorageFinding expected)
+    {
+        Assert.Equal(expected, StorageReconciliationPolicy.DecideRetainedBytes(quarantine, clean, sizeBytes));
+    }
 }

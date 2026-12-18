@@ -27,11 +27,33 @@ public sealed class StoredFileRemoverTests : IDisposable
     }
 
     [Fact]
-    public void DeleteAndConfirmAbsent_AcceptsMissingFileAndMissingDirectory()
+    public void DeleteAndConfirmAbsent_AcceptsMissingFileInExistingDirectory()
     {
-        StoredFileRemover.DeleteAndConfirmAbsent(
-            Path.Combine(_root, "missing.bin"),
-            Path.Combine(_root, "missing-directory", "missing.bin"));
+        StoredFileRemover.DeleteAndConfirmAbsent(Path.Combine(_root, "missing.bin"));
+    }
+
+    [Fact]
+    public void DeleteAndConfirmAbsent_ThrowsWhenTheParentDirectoryIsMissing()
+    {
+        // A renamed, unmounted, or replaced storage area proves nothing about where the bytes
+        // are, so it must never count as confirmed absence (which would release quota).
+        Exception? exception = Record.Exception(() => StoredFileRemover.DeleteAndConfirmAbsent(
+            Path.Combine(_root, "missing-directory", "missing.bin")));
+
+        Assert.IsAssignableFrom<IOException>(exception);
+    }
+
+    [Fact]
+    public void DeleteAndConfirmAbsent_ThrowsWhenTheParentDisappearsAfterAnEarlierPath()
+    {
+        string first = CreateFile("first.bin");
+
+        Exception? exception = Record.Exception(() => StoredFileRemover.DeleteAndConfirmAbsent(
+            first,
+            Path.Combine(_root, "renamed-area", "second.bin")));
+
+        Assert.IsAssignableFrom<IOException>(exception);
+        Assert.False(File.Exists(first));
     }
 
     [Fact]

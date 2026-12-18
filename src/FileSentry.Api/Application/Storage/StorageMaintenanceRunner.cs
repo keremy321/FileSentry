@@ -90,10 +90,9 @@ public sealed class StorageMaintenanceRunner(
             await retention.CleanTempAsync(run, cancellationToken);
         }
 
-        // Record checks and failed-scan retention need both roots, because a missing parent
-        // directory would otherwise read as confirmed absence.
-        bool bothRetainedRootsVerified = run.QuarantineRootVerified && run.CleanRootVerified;
-        if (bothRetainedRootsVerified)
+        // Record checks and failed-scan retention need both roots. The flags are re-read before
+        // each pass because an area whose enumeration fails is excluded for the rest of the run.
+        if (run.QuarantineRootVerified && run.CleanRootVerified)
         {
             await reconciler.CheckRecordsAsync(run, cancellationToken);
         }
@@ -108,12 +107,14 @@ public sealed class StorageMaintenanceRunner(
             await reconciler.CheckEntriesAsync(run, StorageArea.Clean, cancellationToken);
         }
 
-        if (bothRetainedRootsVerified)
+        // Retention re-verifies both roots again immediately before each removal.
+        if (run.QuarantineRootVerified && run.CleanRootVerified)
         {
             await retention.ApplyFailedScanRetentionAsync(run, cancellationToken);
         }
 
         // Runs after the entry passes so leftover bytes of deleted records are removed first.
+        // It touches no bytes, so it proceeds even when a storage area is unverifiable.
         await retention.PurgeDeletedRecordsAsync(run, cancellationToken);
 
         logger.LogInformation(

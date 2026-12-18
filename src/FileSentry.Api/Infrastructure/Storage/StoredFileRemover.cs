@@ -3,21 +3,16 @@ namespace FileSentry.Api.Infrastructure.Storage;
 public static class StoredFileRemover
 {
     // Deletes each path and confirms its absence without relying on File.Exists, which also
-    // returns false when access is denied. Any outcome other than a confirmed missing file
-    // throws, so callers keep the record charged and its bytes treated as retained.
+    // returns false when access is denied. Only a missing file inside an existing parent
+    // directory counts as absent: a missing parent (an unmounted, renamed, or replaced storage
+    // area) proves nothing about where the bytes are. Any other outcome throws, so callers keep
+    // the record charged and its bytes treated as retained.
     public static void DeleteAndConfirmAbsent(params ReadOnlySpan<string> paths)
     {
         foreach (string path in paths)
         {
-            try
-            {
-                File.Delete(path);
-            }
-            catch (DirectoryNotFoundException)
-            {
-                // A missing parent directory means the file cannot exist.
-            }
-
+            // DirectoryNotFoundException (an IOException) propagates as a failure.
+            File.Delete(path);
             ConfirmAbsent(path);
         }
     }
@@ -28,10 +23,19 @@ public static class StoredFileRemover
         {
             _ = File.GetAttributes(path);
         }
-        catch (Exception exception) when (
-            exception is FileNotFoundException or DirectoryNotFoundException)
+        catch (FileNotFoundException)
         {
-            return;
+            string? parent = Path.GetDirectoryName(path);
+            if (parent is not null && Directory.Exists(parent))
+            {
+                return;
+            }
+
+            throw new IOException("Stored file deletion could not be confirmed.");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            throw new IOException("Stored file deletion could not be confirmed.");
         }
 
         throw new IOException("Stored file deletion could not be confirmed.");

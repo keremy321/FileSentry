@@ -155,20 +155,161 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
     }
 
     [Fact]
-    public async Task FailedScanRetention_AfterCrashFollowingByteRemoval_Converges()
+    public async Task FailedScanRetention_WithAlreadyMissingBytes_KeepsTheRecordCharged()
+    {
+        // Absent bytes are indistinguishable from bytes on an unmounted or replaced volume, so
+        // retention never releases a charge it did not observe and remove itself. This also
+        // covers a crash after a previous run removed the bytes but before it committed: the
+        // record stays charged (fail-safe) until the owner deletes it.
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord missing = FailedScan(ownerId, 64, DateTimeOffset.UtcNow.AddDays(-3));
+        await _context.InsertAsync(missing);
+
+        for (int run = 0; run < 2; run++)
+        {
+            StorageMaintenanceReport report = await _context.EnforceAsync(FailedScanRetention);
+
+            Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+            Assert.True(report.Detected(StorageFinding.MissingBytes) >= 1);
+            Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(missing.Id))!.Status);
+            Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
+            Assert.Empty(await _context.LoadAuditsAsync(missing.Id));
+        }
+
+        using HttpClient client = _context.CreateClient();
+        HttpResponseMessage delete = await _context.SendAsync(
+            client, HttpMethod.Delete, $"/api/v1/files/{missing.Id}", ownerId);
+        Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
+        Assert.Equal(0, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedScanRetention_WithMissingOrReplacedQuarantineRoot_ReleasesNothing(
+        bool replaceWithEmptyDirectory)
     {
         Guid ownerId = await _context.CreateOwnerAsync();
-        // The previous run removed the bytes and died before committing the record change.
-        FileRecord crashed = FailedScan(ownerId, 64, DateTimeOffset.UtcNow.AddDays(-3));
-        await _context.InsertAsync(crashed);
+        FileRecord failed = FailedScan(ownerId, 64, DateTimeOffset.UtcNow.AddDays(-3));
+        await _context.InsertAsync(failed);
+        WriteFile(_context.QuarantinePath(failed.Id), 64, Old);
+        string root = factory.QuarantineRootPath;
+        string away = root + "-unmounted";
+        StorageMaintenanceReport report;
+
+        Directory.Move(root, away);
+        try
+        {
+            if (replaceWithEmptyDirectory)
+            {
+                // An empty volume mounted in place of the real one passes root verification.
+                Directory.CreateDirectory(root);
+            }
+
+            report = await _context.EnforceAsync(FailedScanRetention);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+
+            Directory.Move(away, root);
+        }
+
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(failed.Id))!.Status);
         Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
+        Assert.Empty(await _context.LoadAuditsAsync(failed.Id));
+        Assert.True(File.Exists(_context.QuarantinePath(failed.Id)));
+
+        // Once the real storage is back, retention observes and removes the bytes.
+        StorageMaintenanceReport restored = await _context.EnforceAsync(FailedScanRetention);
+        Assert.Equal(1, restored.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.False(File.Exists(_context.QuarantinePath(failed.Id)));
+        Assert.Equal(0, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Fact]
+    public async Task FailedScanRetention_WithSymlinkedRoot_TouchesNothing()
+    {
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord failed = FailedScan(ownerId, 64, DateTimeOffset.UtcNow.AddDays(-3));
+        await _context.InsertAsync(failed);
+        WriteFile(_context.QuarantinePath(failed.Id), 64, Old);
+        string root = factory.QuarantineRootPath;
+        string target = Path.Combine(_context.OutsideRootPath, "relocated-quarantine");
+        StorageMaintenanceReport report;
+
+        Directory.Move(root, target);
+        Directory.CreateSymbolicLink(root, target);
+        try
+        {
+            report = await _context.EnforceAsync(FailedScanRetention);
+        }
+        finally
+        {
+            Directory.Delete(root);
+            Directory.Move(target, root);
+        }
+
+        Assert.True(report.Detected(StorageFinding.UnverifiableRoot) >= 1);
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.True(File.Exists(_context.QuarantinePath(failed.Id)));
+        Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(failed.Id))!.Status);
+        Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Fact]
+    public async Task FailedScanRetention_WithLinkAtTheRecordPath_KeepsTheLinkAndItsTarget()
+    {
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord failed = FailedScan(ownerId, 64, DateTimeOffset.UtcNow.AddDays(-3));
+        await _context.InsertAsync(failed);
+        string outsideFile = WriteFile(Path.Combine(_context.OutsideRootPath, "victim.bin"), 64, Old);
+        File.CreateSymbolicLink(_context.QuarantinePath(failed.Id), outsideFile);
 
         StorageMaintenanceReport report = await _context.EnforceAsync(FailedScanRetention);
 
-        Assert.Equal(1, report.Resolved(StorageFinding.ExpiredFailedScan));
-        Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(crashed.Id))!.Status);
-        Assert.Equal(AuditEventType.FailedScanRetentionDeleted, Assert.Single(await _context.LoadAuditsAsync(crashed.Id)).EventType);
-        Assert.Equal(0, await _context.GetChargedBytesAsync(ownerId));
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.True(report.Detected(StorageFinding.UnverifiableEntry) >= 1);
+        Assert.NotNull(new FileInfo(_context.QuarantinePath(failed.Id)).LinkTarget);
+        Assert.True(File.Exists(outsideFile));
+        Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(failed.Id))!.Status);
+        Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Fact]
+    public async Task OwnerDelete_WithMissingStorageRoot_FailsClosedAndStaysCharged()
+    {
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord pending = NewRecord(ownerId, FileRecordStatus.PendingScan, FileStorageState.Quarantine, 32);
+        await _context.InsertAsync(pending);
+        WriteFile(_context.QuarantinePath(pending.Id), 32, Old);
+        string root = factory.QuarantineRootPath;
+        string away = root + "-unmounted";
+        HttpResponseMessage delete;
+
+        using HttpClient client = _context.CreateClient();
+        Directory.Move(root, away);
+        try
+        {
+            delete = await _context.SendAsync(
+                client, HttpMethod.Delete, $"/api/v1/files/{pending.Id}", ownerId);
+        }
+        finally
+        {
+            Directory.Move(away, root);
+        }
+
+        // A missing directory proves nothing about where the bytes are.
+        Assert.Equal(HttpStatusCode.InternalServerError, delete.StatusCode);
+        Assert.Equal(FileRecordStatus.PendingScan, (await _context.LoadRecordAsync(pending.Id))!.Status);
+        Assert.Equal(32, await _context.GetChargedBytesAsync(ownerId));
+        Assert.True(File.Exists(_context.QuarantinePath(pending.Id)));
+        Assert.DoesNotContain(factory.LoggedExceptions, entry =>
+            entry.Category.EndsWith(".FileAccessService", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -321,6 +462,8 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         Guid ownerId = await _context.CreateOwnerAsync();
         FileRecord failed = FailedScan(ownerId, 8, DateTimeOffset.UtcNow.AddDays(-30));
         await _context.InsertAsync(failed);
+        // Retention releases only bytes it observes and removes itself.
+        WriteFile(_context.QuarantinePath(failed.Id), 8, Old);
 
         StorageMaintenanceReport report = await _context.EnforceAsync(options =>
         {

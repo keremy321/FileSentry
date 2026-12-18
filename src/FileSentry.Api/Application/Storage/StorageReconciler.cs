@@ -124,7 +124,9 @@ public sealed class StorageReconciler(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            // The area could not be fully enumerated; abandon it without acting (fail closed).
+            // The area could not be fully enumerated; abandon it without acting and exclude it
+            // from every later pass of this run (fail closed).
+            run.MarkAreaUnverifiable(area);
             run.Count(StorageFinding.UnverifiableRoot);
             logger.LogError(
                 "Storage area {StorageArea} could not be verified ({ExceptionType}); dependent checks were skipped. CorrelationId={CorrelationId}",
@@ -384,12 +386,16 @@ public sealed class StorageReconciler(
                 area,
                 candidate.FileId,
                 StorageMaintenanceRun.ActionKept);
-            logger.LogError(
-                "Unreferenced bytes {StorageObjectId} in {StorageArea} could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
-                candidate.FileId,
-                area,
-                exception.GetType().Name,
-                run.CorrelationId);
+            if (run.ShouldLogFailure())
+            {
+                logger.LogError(
+                    "Unreferenced bytes {StorageObjectId} in {StorageArea} could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
+                    candidate.FileId,
+                    area,
+                    exception.GetType().Name,
+                    run.CorrelationId);
+            }
+
             return;
         }
 

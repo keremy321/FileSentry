@@ -60,6 +60,7 @@ public sealed class StorageRetentionService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
+            run.MarkAreaUnverifiable(StorageArea.Temp);
             run.Count(StorageFinding.UnverifiableRoot);
             logger.LogError(
                 "Storage area {StorageArea} could not be verified ({ExceptionType}); dependent checks were skipped. CorrelationId={CorrelationId}",
@@ -119,8 +120,9 @@ public sealed class StorageRetentionService(
         return Task.CompletedTask;
     }
 
-    // Terminal failed scans (no retry scheduled) older than the retention period are deleted
-    // like an owner delete: quota is released only after both copies are confirmed absent.
+    // Terminal failed scans (no retry scheduled) older than the retention period are deleted.
+    // Quota is released only for bytes this run positively observed and removed itself, under
+    // roots verified immediately before and after the removal; anything else stays charged.
     internal async Task ApplyFailedScanRetentionAsync(
         StorageMaintenanceRun run,
         CancellationToken cancellationToken)
@@ -147,6 +149,12 @@ public sealed class StorageRetentionService(
         foreach (Guid fileRecordId in candidateIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!run.QuarantineRootVerified || !run.CleanRootVerified)
+            {
+                // A root failed re-verification earlier in this pass.
+                return;
+            }
+
             await ApplyFailedScanRetentionAsync(run, fileRecordId, cutoff, cancellationToken);
         }
     }
@@ -367,6 +375,34 @@ public sealed class StorageRetentionService(
             return;
         }
 
+        if (!TryGetRetainedPaths(record, out string quarantinePath, out string cleanPath))
+        {
+            // Only the canonical generated name of this record identifies its bytes.
+            run.DetectRecord(StorageFinding.UnverifiableEntry, record.Id, StorageMaintenanceRun.ActionKept);
+            return;
+        }
+
+        // The roots were verified when the run started, possibly long ago; a renamed, unmounted,
+        // or replaced area must not be trusted now.
+        if (!ReverifyRetainedRoots(run))
+        {
+            return;
+        }
+
+        StorageProbe quarantine = StorageInspector.Probe(quarantinePath);
+        StorageProbe clean = StorageInspector.Probe(cleanPath);
+        StorageFinding observed = StorageReconciliationPolicy.DecideRetainedBytes(
+            quarantine,
+            clean,
+            record.SizeBytes);
+        if (observed != StorageFinding.ExpiredFailedScan)
+        {
+            // Missing, unverifiable, or mismatched bytes are never released: the record stays
+            // charged and is only reported (an empty replacement volume reads as MissingBytes).
+            run.DetectRecord(observed, record.Id, StorageMaintenanceRun.ActionKept);
+            return;
+        }
+
         run.DetectRecord(
             StorageFinding.ExpiredFailedScan,
             record.Id,
@@ -376,25 +412,10 @@ public sealed class StorageRetentionService(
             return;
         }
 
-        try
-        {
-            StoredFileRemover.DeleteAndConfirmAbsent(
-                storagePaths.GetQuarantinePath(record.StorageName),
-                storagePaths.GetCleanPath(record.StorageName));
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            // The bytes may still be retained, so the record stays charged.
-            run.DetectRecord(StorageFinding.UnverifiableEntry, record.Id, StorageMaintenanceRun.ActionKept);
-            logger.LogError(
-                "Stored bytes of expired failed scan {FileRecordId} could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
-                record.Id,
-                exception.GetType().Name,
-                run.CorrelationId);
-            return;
-        }
-
+        // The state change is written first under the row lock but committed only after the
+        // removal is confirmed. A database failure here leaves the bytes untouched; a crash
+        // after the removal and before the commit leaves the record charged with MissingBytes,
+        // which is the fail-safe direction and needs operator or owner action.
         ScanFailureCode? failureCode = record.LastScanFailureCode;
         record.Status = FileRecordStatus.Deleted;
         record.StorageState = FileStorageState.Deleted;
@@ -409,15 +430,22 @@ public sealed class StorageRetentionService(
             previousStatus: FileRecordStatus.ScanFailed,
             newStatus: FileRecordStatus.Deleted,
             failureCode: failureCode);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        if (!RemoveObservedBytes(run, record.Id, quarantinePath, cleanPath, quarantine, clean))
+        {
+            // Disposing the transaction rolls the state change back; the record stays charged.
+            return;
+        }
+
         try
         {
-            await dbContext.SaveChangesAsync(CancellationToken.None);
             await transaction.CommitAsync(CancellationToken.None);
         }
         catch (Exception exception)
         {
             logger.LogCritical(
-                "Persistence failed after stored bytes were removed for expired failed scan {FileRecordId} ({ExceptionType}). CorrelationId={CorrelationId}",
+                "Persistence failed after stored bytes were removed for expired failed scan {FileRecordId} ({ExceptionType}); the record stays charged. CorrelationId={CorrelationId}",
                 record.Id,
                 exception.GetType().Name,
                 run.CorrelationId);
@@ -425,5 +453,109 @@ public sealed class StorageRetentionService(
         }
 
         run.Resolve(StorageFinding.ExpiredFailedScan);
+    }
+
+    // Removes exactly the copies observed for the record. Both roots are re-verified right
+    // before the unlink, the copies must be unchanged since they were observed, and the roots
+    // must still verify after the removal; otherwise nothing is released.
+    private bool RemoveObservedBytes(
+        StorageMaintenanceRun run,
+        Guid fileRecordId,
+        string quarantinePath,
+        string cleanPath,
+        StorageProbe observedQuarantine,
+        StorageProbe observedClean)
+    {
+        if (!ReverifyRetainedRoots(run))
+        {
+            return false;
+        }
+
+        if (StorageInspector.Probe(quarantinePath) != observedQuarantine
+            || StorageInspector.Probe(cleanPath) != observedClean)
+        {
+            run.DetectRecord(StorageFinding.UnverifiableEntry, fileRecordId, StorageMaintenanceRun.ActionKept);
+            return false;
+        }
+
+        try
+        {
+            StoredFileRemover.DeleteAndConfirmAbsent(quarantinePath, cleanPath);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // The bytes may still be retained, so the record stays charged.
+            run.DetectRecord(StorageFinding.UnverifiableEntry, fileRecordId, StorageMaintenanceRun.ActionKept);
+            if (run.ShouldLogFailure())
+            {
+                logger.LogError(
+                    "Stored bytes of expired failed scan {FileRecordId} could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
+                    fileRecordId,
+                    exception.GetType().Name,
+                    run.CorrelationId);
+            }
+
+            return false;
+        }
+
+        if (!ReverifyRetainedRoots(run))
+        {
+            logger.LogError(
+                "Storage roots changed while bytes of expired failed scan {FileRecordId} were removed; the record stays charged. CorrelationId={CorrelationId}",
+                fileRecordId,
+                run.CorrelationId);
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool TryGetRetainedPaths(FileRecord record, out string quarantinePath, out string cleanPath)
+    {
+        quarantinePath = string.Empty;
+        cleanPath = string.Empty;
+        if (!StoragePathProvider.TryParseStorageName(record.StorageName, out Guid storageId)
+            || storageId != record.Id)
+        {
+            return false;
+        }
+
+        try
+        {
+            quarantinePath = storagePaths.GetQuarantinePath(record.StorageName);
+            cleanPath = storagePaths.GetCleanPath(record.StorageName);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private bool ReverifyRetainedRoots(StorageMaintenanceRun run) =>
+        ReverifyRoot(run, StorageArea.Quarantine, storagePaths.QuarantineRootPath)
+        && ReverifyRoot(run, StorageArea.Clean, storagePaths.CleanRootPath);
+
+    private bool ReverifyRoot(StorageMaintenanceRun run, StorageArea area, string path)
+    {
+        try
+        {
+            StorageInspector.VerifyRoot(path);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            run.MarkAreaUnverifiable(area);
+            run.Count(StorageFinding.UnverifiableRoot);
+            logger.LogError(
+                "Storage area {StorageArea} could not be verified ({ExceptionType}); dependent checks were skipped. CorrelationId={CorrelationId}",
+                area,
+                exception.GetType().Name,
+                run.CorrelationId);
+            return false;
+        }
     }
 }

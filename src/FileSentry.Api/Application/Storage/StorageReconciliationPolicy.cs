@@ -57,6 +57,35 @@ public static class StorageReconciliationPolicy
         return StorageFinding.MissingBytes;
     }
 
+    // Decides whether failed-scan retention may remove a record's bytes and release its charge.
+    // Release requires positive observation: no copy may be unverifiable (a link, a directory,
+    // a missing parent, access denied), and at least one copy must be present with exactly the
+    // record's size. Absent bytes are MissingBytes and stay charged, so an empty or replaced
+    // volume can never release quota. Matching the non-zero recorded size also rules out FIFOs
+    // and device nodes, which report a length of 0 on Linux.
+    public static StorageFinding DecideRetainedBytes(
+        StorageProbe quarantine,
+        StorageProbe clean,
+        long sizeBytes)
+    {
+        if (quarantine.Status == StorageProbeStatus.Unverifiable
+            || clean.Status == StorageProbeStatus.Unverifiable)
+        {
+            return StorageFinding.UnverifiableEntry;
+        }
+
+        if (quarantine.Status == StorageProbeStatus.Absent
+            && clean.Status == StorageProbeStatus.Absent)
+        {
+            return StorageFinding.MissingBytes;
+        }
+
+        bool observed = sizeBytes > 0
+            && ((quarantine.Status == StorageProbeStatus.Present && quarantine.Length == sizeBytes)
+                || (clean.Status == StorageProbeStatus.Present && clean.Length == sizeBytes));
+        return observed ? StorageFinding.ExpiredFailedScan : StorageFinding.SizeMismatch;
+    }
+
     // Classifies a quarantine or clean entry with a valid generated name. rowState is the
     // storage state of the record with the same storage name, or null when none exists.
     public static StorageFinding DecideUnreferencedEntry(

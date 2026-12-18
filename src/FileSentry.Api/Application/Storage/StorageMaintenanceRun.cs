@@ -17,6 +17,7 @@ internal sealed class StorageMaintenanceRun
 
     private readonly int[] _loggedLines = new int[Enum.GetValues<StorageFinding>().Length];
     private readonly ILogger _logger;
+    private int _loggedFailures;
 
     public StorageMaintenanceRun(
         StorageMaintenanceReport report,
@@ -54,6 +55,37 @@ internal sealed class StorageMaintenanceRun
     public bool QuarantineRootVerified { get; set; }
 
     public bool CleanRootVerified { get; set; }
+
+    // Once an area fails verification or enumeration, every later pass of this run that
+    // depends on it is skipped (fail closed).
+    public void MarkAreaUnverifiable(StorageArea area)
+    {
+        switch (area)
+        {
+            case StorageArea.Temp:
+                TempRootVerified = false;
+                break;
+            case StorageArea.Quarantine:
+                QuarantineRootVerified = false;
+                break;
+            case StorageArea.Clean:
+                CleanRootVerified = false;
+                break;
+        }
+    }
+
+    // Caps per-item failure log lines (for example repeated deletion failures) per run; the
+    // findings themselves are still counted and appear in the run summary.
+    public bool ShouldLogFailure()
+    {
+        if (_loggedFailures >= MaximumLogLinesPerFinding)
+        {
+            return false;
+        }
+
+        _loggedFailures++;
+        return true;
+    }
 
     // Counts without logging (bulk counts such as circuit-open candidates).
     public void Count(StorageFinding finding, long count = 1) => Report.Detect(finding, count);
