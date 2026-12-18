@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FileSentry.Api.Application.Quotas;
@@ -189,7 +190,8 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
             StorageName = $"{fileId:N}{StoragePathProvider.StorageNameSuffix}",
             StorageState = storageState,
             SizeBytes = sizeBytes,
-            Sha256 = new string('a', 64),
+            // Matches the zero-filled bytes WriteFile creates for the same size.
+            Sha256 = Convert.ToHexString(SHA256.HashData(new byte[sizeBytes])).ToLowerInvariant(),
             DetectedMediaType = "application/pdf",
             CorrelationId = Guid.NewGuid().ToString("N"),
             Status = status,

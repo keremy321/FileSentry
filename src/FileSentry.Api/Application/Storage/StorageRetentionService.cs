@@ -1,4 +1,5 @@
 using System.Data;
+using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Files;
 using FileSentry.Api.Domain.Auditing;
@@ -181,6 +182,16 @@ public sealed class StorageRetentionService(
                 {
                     return;
                 }
+            }
+
+            // A cursor that does not advance (possible only for anomalous timestamps that do
+            // not round-trip, such as 0001-01-01) would select the same page forever.
+            if (page[^1].ScanCompletedAtUtc == lastCompletedAt && page[^1].Id == lastId)
+            {
+                logger.LogWarning(
+                    "Failed-scan retention stopped because its keyset cursor did not advance. CorrelationId={CorrelationId}",
+                    run.CorrelationId);
+                return;
             }
 
             lastCompletedAt = page[^1].ScanCompletedAtUtc;
@@ -443,6 +454,21 @@ public sealed class StorageRetentionService(
             return false;
         }
 
+        // Size alone does not identify the bytes: every present copy must also have the
+        // recorded SHA-256, or a same-size foreign file could release the record's charge.
+        StorageFinding content = await VerifyRecordedContentAsync(
+            record,
+            quarantinePath,
+            quarantine,
+            cleanPath,
+            clean,
+            cancellationToken);
+        if (content != StorageFinding.ExpiredFailedScan)
+        {
+            run.DetectRecord(content, record.Id, StorageMaintenanceRun.ActionKept);
+            return false;
+        }
+
         run.DetectRecord(
             StorageFinding.ExpiredFailedScan,
             record.Id,
@@ -472,10 +498,20 @@ public sealed class StorageRetentionService(
             failureCode: failureCode);
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        if (!RemoveObservedBytes(run, record.Id, quarantinePath, cleanPath, quarantine, clean))
+        RemovalOutcome removal = RemoveObservedBytes(
+            run,
+            record.Id,
+            record.StorageState,
+            quarantinePath,
+            cleanPath,
+            quarantine,
+            clean);
+        if (removal != RemovalOutcome.Removed)
         {
             // Disposing the transaction rolls the state change back; the record stays charged.
-            return false;
+            // An attempted removal counts against the action limit even when it failed part
+            // way, so one pass can never change more than MaximumActionsPerPass records' bytes.
+            return removal == RemovalOutcome.Attempted;
         }
 
         try
@@ -500,10 +536,12 @@ public sealed class StorageRetentionService(
 
     // Removes exactly the copies observed for the record. Both roots are re-verified right
     // before the unlink, the copies must be unchanged since they were observed, and the roots
-    // must still verify after the removal; otherwise nothing is released.
-    private bool RemoveObservedBytes(
+    // must still verify after the removal; otherwise nothing is released. The copy in the other
+    // area is removed first, so a failure part way leaves the record's own copy in place.
+    private RemovalOutcome RemoveObservedBytes(
         StorageMaintenanceRun run,
         Guid fileRecordId,
+        FileStorageState state,
         string quarantinePath,
         string cleanPath,
         StorageProbe observedQuarantine,
@@ -511,19 +549,22 @@ public sealed class StorageRetentionService(
     {
         if (!ReverifyRetainedRoots(run))
         {
-            return false;
+            return RemovalOutcome.NotAttempted;
         }
 
         if (StorageInspector.Probe(quarantinePath) != observedQuarantine
             || StorageInspector.Probe(cleanPath) != observedClean)
         {
             run.DetectRecord(StorageFinding.UnverifiableEntry, fileRecordId, StorageMaintenanceRun.ActionKept);
-            return false;
+            return RemovalOutcome.NotAttempted;
         }
 
+        (string expectedPath, string otherPath) = state == FileStorageState.Clean
+            ? (cleanPath, quarantinePath)
+            : (quarantinePath, cleanPath);
         try
         {
-            StoredFileRemover.DeleteAndConfirmAbsent(quarantinePath, cleanPath);
+            StoredFileRemover.DeleteAndConfirmAbsent(otherPath, expectedPath);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -539,7 +580,7 @@ public sealed class StorageRetentionService(
                     run.CorrelationId);
             }
 
-            return false;
+            return RemovalOutcome.Attempted;
         }
 
         if (!ReverifyRetainedRoots(run))
@@ -548,10 +589,67 @@ public sealed class StorageRetentionService(
                 "Storage roots changed while bytes of expired failed scan {FileRecordId} were removed; the record stays charged. CorrelationId={CorrelationId}",
                 fileRecordId,
                 run.CorrelationId);
-            return false;
+            return RemovalOutcome.Attempted;
         }
 
-        return true;
+        return RemovalOutcome.Removed;
+    }
+
+    // Returns ExpiredFailedScan when every present copy has the recorded SHA-256,
+    // ContentMismatch when one differs, and UnverifiableEntry when one cannot be read.
+    private static async Task<StorageFinding> VerifyRecordedContentAsync(
+        FileRecord record,
+        string quarantinePath,
+        StorageProbe quarantine,
+        string cleanPath,
+        StorageProbe clean,
+        CancellationToken cancellationToken)
+    {
+        foreach ((string path, StorageProbe probe) in new[] { (quarantinePath, quarantine), (cleanPath, clean) })
+        {
+            if (probe.Status != StorageProbeStatus.Present)
+            {
+                continue;
+            }
+
+            string? hash = await TryHashAsync(path, cancellationToken);
+            if (hash is null)
+            {
+                return StorageFinding.UnverifiableEntry;
+            }
+
+            if (!string.Equals(hash, record.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return StorageFinding.ContentMismatch;
+            }
+        }
+
+        return StorageFinding.ExpiredFailedScan;
+    }
+
+    // Hashes a stored copy. The open is read-write so that an entry swapped for a FIFO after
+    // classification cannot block it, and non-seekable handles are rejected. Content is only
+    // hashed, never logged or interpreted.
+    private static async Task<string?> TryHashAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using SafeFileHandle handle = File.OpenHandle(
+                path,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.Read,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            _ = RandomAccess.GetLength(handle);
+            await using var stream = new FileStream(handle, FileAccess.ReadWrite, bufferSize: 0, isAsync: true);
+            byte[] hash = await SHA256.HashDataAsync(stream, cancellationToken);
+            return Convert.ToHexString(hash);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     private bool TryGetRetainedPaths(FileRecord record, out string quarantinePath, out string cleanPath)
@@ -603,4 +701,11 @@ public sealed class StorageRetentionService(
     }
 
     private sealed record RetentionCandidate(Guid Id, DateTimeOffset ScanCompletedAtUtc);
+
+    private enum RemovalOutcome
+    {
+        NotAttempted = 0,
+        Attempted = 1,
+        Removed = 2
+    }
 }

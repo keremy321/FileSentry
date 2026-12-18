@@ -32,5 +32,8 @@ public enum StorageFinding
     MisplacedCopy = 15,
     UnpromotedCopy = 16,
     ExpiredFailedScan = 17,
-    ExpiredDeletedRecord = 18
+    ExpiredDeletedRecord = 18,
+
+    // A retained copy has the recorded size but not the recorded SHA-256.
+    ContentMismatch = 19
 }

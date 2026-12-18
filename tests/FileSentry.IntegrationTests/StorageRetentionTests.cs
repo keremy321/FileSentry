@@ -290,6 +290,139 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
     }
 
     [Fact]
+    public async Task FailedScanRetention_WithSameSizeForeignContent_ReleasesNothing()
+    {
+        // A file of the recorded size but different content is not the record's bytes.
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord failed = FailedScan(ownerId, 64, DateTimeOffset.UtcNow.AddDays(-3));
+        await _context.InsertAsync(failed);
+        string foreign = _context.QuarantinePath(failed.Id);
+        File.WriteAllBytes(foreign, Enumerable.Repeat((byte)7, 64).ToArray());
+        SetAge(foreign, Old);
+
+        StorageMaintenanceReport report = await _context.EnforceAsync(FailedScanRetention);
+
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.Equal(1, report.Detected(StorageFinding.ContentMismatch));
+        Assert.True(File.Exists(foreign));
+        Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(failed.Id))!.Status);
+        Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Fact]
+    public async Task FailedScanRetention_RemovesTheOtherCopyFirst_SoAFailureKeepsTheRecordsOwnCopy()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord[] records = Enumerable.Range(0, 3)
+            .Select(index => FailedScan(ownerId, 32, DateTimeOffset.UtcNow.AddDays(-5 + index)))
+            .ToArray();
+        await _context.InsertAsync(records);
+        foreach (FileRecord record in records)
+        {
+            WriteFile(_context.QuarantinePath(record.Id), 32, Old);
+            WriteFile(_context.CleanPath(record.Id), 32, Old);
+        }
+
+        StorageMaintenanceReport report;
+        SetDirectoryMode(factory.CleanRootPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            report = await _context.EnforceAsync(options =>
+            {
+                options.ScanFailedRetentionDays = 1;
+                options.MaximumActionsPerPass = 1;
+            });
+        }
+        finally
+        {
+            RestoreDirectoryMode(factory.CleanRootPath);
+        }
+
+        // The clean duplicate could not be removed, so no quarantine copy was touched.
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.All(records, record => Assert.True(File.Exists(_context.QuarantinePath(record.Id))));
+        Assert.All(records, record => Assert.True(File.Exists(_context.CleanPath(record.Id))));
+        Assert.Equal(96, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Fact]
+    public async Task FailedScanRetention_PartialRemovals_CountAgainstTheActionLimit()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord[] records = Enumerable.Range(0, 3)
+            .Select(index => FailedScan(ownerId, 32, DateTimeOffset.UtcNow.AddDays(-5 + index)))
+            .ToArray();
+        await _context.InsertAsync(records);
+        foreach (FileRecord record in records)
+        {
+            WriteFile(_context.QuarantinePath(record.Id), 32, Old);
+            WriteFile(_context.CleanPath(record.Id), 32, Old);
+        }
+
+        StorageMaintenanceReport report;
+        SetDirectoryMode(factory.QuarantineRootPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            report = await _context.EnforceAsync(options =>
+            {
+                options.ScanFailedRetentionDays = 1;
+                options.MaximumActionsPerPass = 1;
+            });
+        }
+        finally
+        {
+            RestoreDirectoryMode(factory.QuarantineRootPath);
+        }
+
+        // Only the oldest record was attempted: its clean duplicate went first, then its own
+        // copy could not be removed. The other records' bytes were not touched.
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.False(File.Exists(_context.CleanPath(records[0].Id)));
+        Assert.True(File.Exists(_context.CleanPath(records[1].Id)));
+        Assert.True(File.Exists(_context.CleanPath(records[2].Id)));
+        Assert.All(records, record => Assert.True(File.Exists(_context.QuarantinePath(record.Id))));
+        Assert.Equal(96, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Fact]
+    public async Task FailedScanRetention_StopsWhenTheCursorCannotAdvance()
+    {
+        // A finite 0001-01-01 timestamp reads back as DateTimeOffset.MinValue, which Npgsql
+        // writes as -infinity, so a full page of such rows would otherwise repeat forever.
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord[] records = Enumerable.Range(0, 501)
+            .Select(_ => FailedScan(ownerId, 8, DateTimeOffset.UtcNow.AddDays(-3)))
+            .ToArray();
+        await _context.InsertAsync(records);
+        await using (DatabaseSession session = await _context.OpenSessionAsync())
+        {
+            await session.ExecuteAsync(
+                """UPDATE "FileRecords" SET "ScanCompletedAtUtc" = TIMESTAMPTZ '0001-01-01 00:00:00+00' WHERE "OwnerId" = @owner""",
+                ("owner", ownerId));
+        }
+
+        Task<StorageMaintenanceReport> run = _context.EnforceAsync(FailedScanRetention);
+        Task completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(60)));
+
+        Assert.Same(run, completed);
+        StorageMaintenanceReport report = await run;
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.Contains(factory.LogMessages, message => message.StartsWith(
+            "Failed-scan retention stopped because its keyset cursor did not advance.",
+            StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task FailedScanRetention_WithSymlinkedRoot_TouchesNothing()
     {
         Guid ownerId = await _context.CreateOwnerAsync();
