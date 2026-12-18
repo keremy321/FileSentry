@@ -120,6 +120,10 @@ public sealed class FileIngestionService(
             try
             {
                 File.Move(uploadedFile.TempPath, quarantinePath, overwrite: false);
+
+                // The temp name no longer holds this request's bytes; whatever appears there
+                // later is not ours to delete.
+                tempUpload.ReleaseOwnership();
             }
             catch (IOException exception) when (
                 IsDestinationExists(exception)
@@ -418,6 +422,7 @@ public sealed class FileIngestionService(
             if (tempUpload.Created)
             {
                 DeleteIfPresent(tempPath);
+                tempUpload.ReleaseOwnership();
             }
 
             throw;
@@ -656,6 +661,8 @@ public sealed class FileIngestionService(
         public bool Created { get; private set; }
 
         public void MarkCreated() => Created = true;
+
+        public void ReleaseOwnership() => Created = false;
 
         // Read-only with shared access: on Unix .NET takes a shared flock that blocks an
         // exclusive probe, and the sharing flags keep validation and the move working.
