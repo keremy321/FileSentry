@@ -263,6 +263,30 @@ public sealed class StorageInspectorTests : IDisposable
     }
 
     [Fact]
+    public async Task TryOpenExclusive_Fifo_IsUnverifiable_WithoutBlocking()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string path = Path.Combine(_root, "pipe.tmp");
+        Assert.Equal(0, MakeFifo(path, 0x180));
+
+        // A read-only open of a FIFO would block until a writer appears.
+        Task<ExclusiveOpenResult> open = Task.Run(() =>
+        {
+            ExclusiveOpenResult result = StorageInspector.TryOpenExclusive(path, out SafeFileHandle? handle);
+            handle?.Dispose();
+            return result;
+        });
+        Task completed = await Task.WhenAny(open, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        Assert.Same(open, completed);
+        Assert.Equal(ExclusiveOpenResult.Unverifiable, await open);
+    }
+
+    [Fact]
     public void TryOpenExclusive_MissingFile_IsAbsent()
     {
         Assert.Equal(
@@ -299,4 +323,11 @@ public sealed class StorageInspectorTests : IDisposable
             directory,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
+
+    [System.Runtime.InteropServices.DllImport(
+        "libc",
+        EntryPoint = "mkfifo",
+        SetLastError = true,
+        CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
+    private static extern int MakeFifo(string path, uint mode);
 }

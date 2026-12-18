@@ -475,6 +475,17 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
     [DllImport("libc", SetLastError = true, CharSet = CharSet.Ansi)]
     private static extern int link(string oldPath, string newPath);
 
+    [DllImport("libc", SetLastError = true, CharSet = CharSet.Ansi)]
+    private static extern int mkfifo(string path, uint mode);
+
+    public static void CreateFifo(string path)
+    {
+        if (mkfifo(path, 0x180) != 0)
+        {
+            throw new IOException($"mkfifo failed with errno {Marshal.GetLastPInvokeError()}.");
+        }
+    }
+
     public static void CreateHardLink(string target, string linkPath)
     {
         if (link(target, linkPath) != 0)

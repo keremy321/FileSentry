@@ -116,15 +116,31 @@ public static class StorageInspector
                 || string.Equals(environmentValue.Trim(), "true", StringComparison.OrdinalIgnoreCase));
     }
 
-    // Opens the file for reading with FileShare.None and returns the handle without reading
-    // any content. On Unix .NET takes a non-blocking exclusive flock, which fails while any
-    // other handle opened with sharing (such as an active upload's lease) is held.
+    // Opens the file with FileShare.None and returns the handle without reading or writing any
+    // content. On Unix .NET takes a non-blocking exclusive flock, which fails while any other
+    // handle opened with sharing (such as an active upload's lease) is held.
+    //
+    // The open is read-write because a read-only open of a FIFO blocks until a writer appears,
+    // which would stall the whole maintenance run; a read-write open of a FIFO returns at once
+    // on Linux. Anything that is not seekable (FIFOs, sockets, terminals) is then rejected, so
+    // only regular files are ever reported as acquired.
     public static ExclusiveOpenResult TryOpenExclusive(string path, out SafeFileHandle? handle)
     {
         handle = null;
         try
         {
-            handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            SafeFileHandle opened = File.OpenHandle(
+                path,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.None);
+            if (!IsSeekable(opened))
+            {
+                opened.Dispose();
+                return ExclusiveOpenResult.Unverifiable;
+            }
+
+            handle = opened;
             return ExclusiveOpenResult.Acquired;
         }
         catch (FileNotFoundException)
@@ -219,6 +235,19 @@ public static class StorageInspector
         catch (Exception exception) when (IsInspectionFailure(exception))
         {
             return Unverifiable(name);
+        }
+    }
+
+    private static bool IsSeekable(SafeFileHandle handle)
+    {
+        try
+        {
+            _ = RandomAccess.GetLength(handle);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
         }
     }
 

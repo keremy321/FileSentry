@@ -276,6 +276,31 @@ public sealed class ActiveUploadMaintenanceTests(AuthenticationApiFactory factor
         Assert.False(File.Exists(tempPath));
     }
 
+    [Fact]
+    public async Task ExpiredTempFifo_IsKeptAsUnverifiable_AndDoesNotStallTheRun()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        // A FIFO reads as a zero-length regular file through the framework attributes; the
+        // exclusive probe must neither block on it nor treat it as an abandoned upload.
+        string fifoPath = _context.NewTempPath();
+        CreateFifo(fifoPath);
+        SetAge(fifoPath, Old);
+
+        Task<StorageMaintenanceReport> run = _context.EnforceAsync();
+        Task completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Same(run, completed);
+        StorageMaintenanceReport report = await run;
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredTempFile));
+        Assert.Equal(1, report.Detected(StorageFinding.UnverifiableEntry));
+        Assert.True(File.Exists(fifoPath));
+        File.Delete(fifoPath);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
