@@ -43,16 +43,23 @@ arbitrary documents safe.
 | Credential guessing | Identity password policy, lockout, generic login errors, per-IP auth limiter | In-process rate limits are not shared across multiple instances |
 | Service credential theft or confusion | Externally configured strong key, fixed-time comparison, generic failures, Bearer precedence, reserved passwordless owner, and owner-scoped file permissions only | A stolen service key grants access to that service identity's files until rotation |
 | Upload flooding | Per-authenticated-user fixed-window limiter | Rate limits are in-process, not distributed |
-| Per-owner storage exhaustion | Startup-validated per-owner quota over retained bytes; transaction-scoped PostgreSQL advisory lock per owner, then usage summed under READ COMMITTED before insert; full owners rejected before streaming; strict binding rejects malformed overrides | Crash or lost commit acknowledgement during ingestion can leave an uncharged orphan quarantine file or a charged record without bytes; no reconciler exists yet. Usage counts logical file sizes, not filesystem overhead |
+| Per-owner storage exhaustion | Startup-validated per-owner quota over retained bytes; transaction-scoped PostgreSQL advisory lock per owner, then usage summed under READ COMMITTED before insert; full owners rejected before streaming; strict binding rejects malformed overrides; storage maintenance removes uncharged orphans and expired temp files in `Enforce` mode | Uncharged orphans from unresolved rolled-back commits (at most one upload each) have no aggregate bound while maintenance is `ReportOnly`, failing, or held by the circuit breaker. Usage counts logical file sizes, not filesystem overhead |
 | Quota release while bytes remain | Deletion and infected cleanup confirm removal (access-denied is not treated as missing) before recording `Deleted` | Failed persistence after removal over-charges until the owner deletes the record, which fails safe |
-| Sensitive logs or audit records | Structured controlled fields; no bytes, tokens, passwords, keys, or arbitrary metadata | Operators must preserve secure logging configuration and database access controls |
+| Maintenance deletes a live temp upload | In-process upload registry for the whole upload lifetime; shared lease handle from creation through commit resolution; deletion only after a non-blocking exclusive open succeeds, while holding it; modification time alone never qualifies; startup refused when .NET file locking is disabled | Cross-process protection relies on advisory `flock`, which .NET does not guarantee on network filesystems; storage must be local. On Windows expired temp files are not reclaimed |
+| Maintenance deletes committed bytes after an ambiguous commit | Ingestion records `Unknown` before `COMMIT`; ingestion cleanup requires a definite `NotCommitted` from a fresh-connection resolver under the per-file lock; maintenance takes the same lock non-blockingly and re-checks the row before any unlink | An `Unknown` committed upload returns `500` while listed and charged; a client retry creates a second charged upload |
+| Orphan pass deletes legitimate files after a restore or wrong mount | Default `ReportOnly`; grace period; per-file lock and row re-check; per-area circuit breaker deletes nothing when candidates exceed `MaximumActionsPerPass`; future timestamps are never acted on | A small mismatch below the breaker limit is still removed in `Enforce`; operators must stay in `ReportOnly` after restores until reports agree |
+| Quota released while bytes still exist on another volume | Failed-scan retention releases only bytes it observed with the recorded size and removed itself, under roots re-verified before and after removal; missing bytes stay charged as `MissingBytes`; a missing parent directory is never confirmed absence (owner delete fails closed) | A crash after removal and before commit leaves the record charged until the owner deletes it, which fails safe; there is no persistent volume-identity check |
+| Ambiguous maintenance configuration enables deletion | `Mode` must be exactly `ReportOnly` or `Enforce`; numeric and combined enum values, unknown keys, and out-of-range values fail startup | Operators can still deliberately choose `Enforce` |
+| Links, special files, or replaced roots redirect maintenance | Roots must be non-link directories; entries are classified without following links; links, directories, FIFOs, and unreadable entries are reported, never removed; retention requires the canonical generated name | Root replacement between the final re-verification and the unlink is not prevented without directory handles; requires local write access to private storage |
+| Maintenance exhausts memory or time on huge datasets | Streaming enumeration, 500-entry database batches, candidate caps, fixed counters, rate-limited per-item logs, a single global run lock, and cancellation per batch | Run time and database work grow with table and directory size; one run holds a pooled connection throughout |
+| Sensitive logs or audit records | Structured controlled fields; no bytes, tokens, passwords, keys, or arbitrary metadata; storage exceptions are logged by type only so generated paths stay out of logs | Operators must preserve secure logging configuration and database access controls |
 | Audit loss | Audit writes participate in security-relevant persistence and fail safely | Database unavailability also blocks the associated operation |
 | Direct file exposure | Storage outside web root; no static-file mapping; authorized API streaming only | Host filesystem permissions and backups must be secured operationally |
 | ClamAV network exposure | No host port mapping; clamd is reachable only from the private Compose network | TCP has no TLS/authentication and must never be publicly exposed |
 | Vulnerable dependency or runtime | Patched Identity/crypto packages and SDK/runtime; fail-closed NuGet audit pinned to nuget.org and full solution coverage; Trivy image gate on fixable HIGH/CRITICAL; Dependabot updates | Unfixed OS CVEs are accepted until a fix exists; newly published advisories fail CI until patched |
 | Compromised or moved action/image | Actions pinned to commit SHAs; Dockerfile, test, and scanner images pinned by digest; default-deny workflow token permissions; no persisted checkout credentials; no `pull_request_target` | Compose runtime images (PostgreSQL, ClamAV) still use tags; pinned digests need deliberate updates |
 | Committed secret | Gitleaks over full history including merge diffs, failing on findings or a scan that covered nothing; Trivy image secret scan at any severity | Detection after commit still requires credential rotation |
-| Weakened scanner configuration | Trivy ignores repository `trivy.yaml` and must report expected coverage; exceptions only via reviewed `.trivyignore`/`.gitleaks.toml` | `main` has no branch protection or required checks, so scanner results and CodeQL alerts do not yet block merges |
+| Weakened scanner configuration | Trivy ignores repository `trivy.yaml` and must report expected coverage; exceptions only via reviewed `.trivyignore`/`.gitleaks.toml` | The `main` ruleset requires these checks and code-scanning results, but a solo maintainer needs no reviewer approval |
 
 ## File policy
 
@@ -68,7 +75,10 @@ arbitrary documents safe.
 The API returns a validated/generated correlation ID on every request and persists
 the upload correlation with workflow state. Controlled audit events record upload,
 scan, malware, failure, download, and deletion activity with relevant actor/file
-IDs. There is deliberately no arbitrary metadata JSON or raw-content field.
+IDs. Storage maintenance adds `OrphanedStorageRemoved`, `FailedScanRetentionDeleted`,
+and `DeletedRecordPurged`; audit events are never purged. A crash between an orphan
+unlink and its audit insert can lose that one event, and the run summary log still
+records the count. There is deliberately no arbitrary metadata JSON or raw-content field.
 
 ## Residual risk
 
@@ -79,5 +89,7 @@ engineering may remain.
 
 Production operators additionally need TLS termination, managed secrets, operating
 system least privilege, encrypted and tested backups, monitoring, signature-update
-oversight, retention policies, quota sizing, incident response, and dependency patching.
+oversight, retention periods, quota sizing, incident response, and dependency patching.
+They must also review storage maintenance reports before enabling `Enforce`, and
+keep it in `ReportOnly` after any database or storage restore.
 Those operational controls are outside this repository's local MVP.

@@ -42,7 +42,7 @@ startup. Only the API port is published; PostgreSQL and ClamAV stay internal.
   transaction-scoped advisory lock keyed by owner serializes that owner's quota
   decisions, then retained usage is summed before the record is inserted;
 - creates a durable `PendingScan` record only when bytes and metadata can be
-  committed safely;
+  committed safely (see [Ingestion and storage coordination](#ingestion-and-storage-coordination));
 - returns only owner-scoped metadata and streams only owner-scoped `Clean` bytes;
 - coordinates deletion with current scanner state and audit persistence.
 
@@ -76,6 +76,38 @@ data/
 Paths combine those roots only with generated names. Original filenames are safe
 display/download metadata. Storage is not exposed by static-file middleware.
 
+### Storage maintenance
+
+A second `BackgroundService` runs `StorageMaintenanceRunner` on an interval. A run
+first takes the session advisory lock `StorageLockKeys.MaintenanceRunKey`, so at
+most one run executes across processes. It then performs these passes in order:
+
+1. verify the temp, quarantine, and clean roots;
+2. remove expired temp files;
+3. check retained records against their bytes;
+4. check quarantine entries;
+5. check clean entries;
+6. apply failed-scan retention;
+7. purge deleted records.
+
+`ReportOnly` (the default) only counts and logs. `Enforce` changes only uncharged
+state:
+
+- expired temp files;
+- bytes with no record or a `Deleted` record;
+- terminal failed scans past their retention, whose bytes maintenance observed and
+  removed itself;
+- `Deleted` records past their retention without infected evidence.
+
+Directories are streamed and checked against the database in batches of at most
+500. Candidate lists are capped at `MaximumActionsPerPass` (plus one, to trip the
+circuit breaker), and counters are fixed-size, so memory does not grow with
+directory or table size. Run time does.
+
+The storage areas are verified again before each retention removal, and an area
+whose enumeration fails is excluded from the rest of the run. A missing parent
+directory never counts as confirmed absence.
+
 ### ClamAV
 
 Readiness uses `PING`; scans use `INSTREAM`. The application sends file bytes rather
@@ -101,6 +133,36 @@ stateDiagram-v2
 
 Only `Clean` plus a matching clean-storage state permits download. `ScanFailed` is
 never treated as clean.
+
+## Ingestion and storage coordination
+
+Invariant: `FileRecords` rows are inserted only by ingestion, only while holding
+`pg_advisory_xact_lock(StorageLockKeys.GetFileKey(id))`, before any bytes for `id`
+exist under quarantine or clean. Maintenance therefore acts on a quarantine or clean
+file only after taking the same per-file lock non-blockingly and re-checking the
+row in a fresh READ COMMITTED snapshot. A committed record can never be treated as
+an orphan.
+
+- **Lock order.** The owner quota lock is taken first, then the per-file lock.
+  Maintenance never waits for either: it uses `pg_try_advisory_xact_lock` and
+  `FOR UPDATE SKIP LOCKED` and reports `RecordBusy`.
+- **Live temp uploads.** The generated temp name is registered in the in-process
+  `ActiveUploadRegistry` before the file is created, and stays registered until
+  cleanup finishes. Right after `CreateNew`, ingestion opens a read-only lease
+  handle with shared access, and keeps it through validation, the lock waits, the
+  move to quarantine, and commit resolution. Temp retention requires an unregistered
+  name, an age past the grace period, and a successful non-blocking `FileShare.None`
+  open. It deletes while holding that handle. The open is read-write so a FIFO
+  cannot block it, and non-seekable handles are rejected. The application refuses to
+  start when .NET file locking is disabled.
+- **Ambiguous commits.** Ingestion marks the outcome `Unknown` before sending
+  `COMMIT`. If the commit throws, `IngestionCommitResolver` uses a fresh connection
+  to wait (bounded) for the per-file lock and then checks whether the row exists.
+  Quarantine bytes are removed during ingestion only after a definite
+  `NotCommitted`. `Committed` returns the normal `202`. `Unknown` keeps the bytes
+  for maintenance and returns `500`.
+- **Ownership of cleanup.** Ingestion deletes only a temp file it created and never
+  a quarantine destination that appeared after its probe.
 
 ## Request security pipeline
 
