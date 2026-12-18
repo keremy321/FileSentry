@@ -309,8 +309,11 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
     }
 
-    [Fact]
-    public async Task FailedScanRetention_RemovesTheOtherCopyFirst_SoAFailureKeepsTheRecordsOwnCopy()
+    [Theory]
+    [InlineData(FileStorageState.Quarantine)]
+    [InlineData(FileStorageState.Clean)]
+    public async Task FailedScanRetention_RemovesTheOtherCopyFirst_SoAFailureKeepsTheRecordsOwnCopy(
+        FileStorageState state)
     {
         if (!CanEnforcePosixPermissions())
         {
@@ -318,18 +321,15 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         }
 
         Guid ownerId = await _context.CreateOwnerAsync();
-        FileRecord[] records = Enumerable.Range(0, 3)
-            .Select(index => FailedScan(ownerId, 32, DateTimeOffset.UtcNow.AddDays(-5 + index)))
-            .ToArray();
+        FileRecord[] records = SeedDuplicatedFailedScans(ownerId, state);
         await _context.InsertAsync(records);
-        foreach (FileRecord record in records)
-        {
-            WriteFile(_context.QuarantinePath(record.Id), 32, Old);
-            WriteFile(_context.CleanPath(record.Id), 32, Old);
-        }
+        WriteBothCopies(records);
+        string otherRoot = state == FileStorageState.Clean
+            ? factory.QuarantineRootPath
+            : factory.CleanRootPath;
 
         StorageMaintenanceReport report;
-        SetDirectoryMode(factory.CleanRootPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        SetDirectoryMode(otherRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
             report = await _context.EnforceAsync(options =>
@@ -340,18 +340,21 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         }
         finally
         {
-            RestoreDirectoryMode(factory.CleanRootPath);
+            RestoreDirectoryMode(otherRoot);
         }
 
-        // The clean duplicate could not be removed, so no quarantine copy was touched.
+        // The duplicate in the other area could not be removed, so no record's own copy was
+        // touched.
         Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
         Assert.All(records, record => Assert.True(File.Exists(_context.QuarantinePath(record.Id))));
         Assert.All(records, record => Assert.True(File.Exists(_context.CleanPath(record.Id))));
         Assert.Equal(96, await _context.GetChargedBytesAsync(ownerId));
     }
 
-    [Fact]
-    public async Task FailedScanRetention_PartialRemovals_CountAgainstTheActionLimit()
+    [Theory]
+    [InlineData(FileStorageState.Quarantine)]
+    [InlineData(FileStorageState.Clean)]
+    public async Task FailedScanRetention_PartialRemovals_CountAgainstTheActionLimit(FileStorageState state)
     {
         if (!CanEnforcePosixPermissions())
         {
@@ -359,18 +362,16 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         }
 
         Guid ownerId = await _context.CreateOwnerAsync();
-        FileRecord[] records = Enumerable.Range(0, 3)
-            .Select(index => FailedScan(ownerId, 32, DateTimeOffset.UtcNow.AddDays(-5 + index)))
-            .ToArray();
+        FileRecord[] records = SeedDuplicatedFailedScans(ownerId, state);
         await _context.InsertAsync(records);
-        foreach (FileRecord record in records)
-        {
-            WriteFile(_context.QuarantinePath(record.Id), 32, Old);
-            WriteFile(_context.CleanPath(record.Id), 32, Old);
-        }
+        WriteBothCopies(records);
+        (string ownRoot, Func<Guid, string> otherPath, Func<Guid, string> ownPath) =
+            state == FileStorageState.Clean
+                ? (factory.CleanRootPath, (Func<Guid, string>)_context.QuarantinePath, (Func<Guid, string>)_context.CleanPath)
+                : (factory.QuarantineRootPath, _context.CleanPath, _context.QuarantinePath);
 
         StorageMaintenanceReport report;
-        SetDirectoryMode(factory.QuarantineRootPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        SetDirectoryMode(ownRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
             report = await _context.EnforceAsync(options =>
@@ -381,17 +382,36 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         }
         finally
         {
-            RestoreDirectoryMode(factory.QuarantineRootPath);
+            RestoreDirectoryMode(ownRoot);
         }
 
-        // Only the oldest record was attempted: its clean duplicate went first, then its own
-        // copy could not be removed. The other records' bytes were not touched.
+        // Only the oldest record was attempted: its duplicate in the other area went first,
+        // then its own copy could not be removed. The other records' bytes were not touched.
         Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
-        Assert.False(File.Exists(_context.CleanPath(records[0].Id)));
-        Assert.True(File.Exists(_context.CleanPath(records[1].Id)));
-        Assert.True(File.Exists(_context.CleanPath(records[2].Id)));
-        Assert.All(records, record => Assert.True(File.Exists(_context.QuarantinePath(record.Id))));
+        Assert.False(File.Exists(otherPath(records[0].Id)));
+        Assert.True(File.Exists(otherPath(records[1].Id)));
+        Assert.True(File.Exists(otherPath(records[2].Id)));
+        Assert.All(records, record => Assert.True(File.Exists(ownPath(record.Id))));
         Assert.Equal(96, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    private static FileRecord[] SeedDuplicatedFailedScans(Guid ownerId, FileStorageState state) =>
+        Enumerable.Range(0, 3)
+            .Select(index =>
+            {
+                FileRecord record = FailedScan(ownerId, 32, DateTimeOffset.UtcNow.AddDays(-5 + index));
+                record.StorageState = state;
+                return record;
+            })
+            .ToArray();
+
+    private void WriteBothCopies(IEnumerable<FileRecord> records)
+    {
+        foreach (FileRecord record in records)
+        {
+            WriteFile(_context.QuarantinePath(record.Id), 32, Old);
+            WriteFile(_context.CleanPath(record.Id), 32, Old);
+        }
     }
 
     [Fact]
@@ -408,6 +428,49 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         {
             await session.ExecuteAsync(
                 """UPDATE "FileRecords" SET "ScanCompletedAtUtc" = TIMESTAMPTZ '0001-01-01 00:00:00+00' WHERE "OwnerId" = @owner""",
+                ("owner", ownerId));
+        }
+
+        Task<StorageMaintenanceReport> run = _context.EnforceAsync(FailedScanRetention);
+        Task completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(60)));
+
+        Assert.Same(run, completed);
+        StorageMaintenanceReport report = await run;
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.Contains(factory.LogMessages, message => message.StartsWith(
+            "Failed-scan retention stopped because its keyset cursor did not advance.",
+            StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FailedScanRetention_StopsWhenMixedSentinelTimestampsWouldAlternatePages()
+    {
+        // -infinity rows with high ids sort before finite 0001-01-01 rows with low ids, and
+        // both read back as DateTimeOffset.MinValue, so the cursor would alternate between two
+        // full pages without ever repeating one.
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord[] records = Enumerable.Range(0, 1000)
+            .Select(index =>
+            {
+                FileRecord record = FailedScan(ownerId, 8, DateTimeOffset.UtcNow.AddDays(-3));
+                Span<byte> id = stackalloc byte[16];
+                Guid.NewGuid().TryWriteBytes(id, bigEndian: true, out _);
+                id[0] = index < 500 ? (byte)0xF0 : (byte)0x10;
+                record.Id = new Guid(id, bigEndian: true);
+                return record;
+            })
+            .ToArray();
+        await _context.InsertAsync(records);
+        await using (DatabaseSession session = await _context.OpenSessionAsync())
+        {
+            await session.ExecuteAsync(
+                """
+                UPDATE "FileRecords"
+                SET "ScanCompletedAtUtc" = CASE WHEN "Id" >= '80000000-0000-0000-0000-000000000000'::uuid
+                    THEN TIMESTAMPTZ '-infinity'
+                    ELSE TIMESTAMPTZ '0001-01-01 00:00:00+00' END
+                WHERE "OwnerId" = @owner
+                """,
                 ("owner", ownerId));
         }
 

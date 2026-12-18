@@ -184,9 +184,11 @@ public sealed class StorageRetentionService(
                 }
             }
 
-            // A cursor that does not advance (possible only for anomalous timestamps that do
-            // not round-trip, such as 0001-01-01) would select the same page forever.
-            if (page[^1].ScanCompletedAtUtc == lastCompletedAt && page[^1].Id == lastId)
+            // The cursor must strictly advance in PostgreSQL's (timestamptz, uuid) order.
+            // Anomalous timestamps that do not round-trip (a finite 0001-01-01 and -infinity
+            // both read back as DateTimeOffset.MinValue, which is written as -infinity) could
+            // otherwise repeat a page or alternate between pages forever.
+            if (!IsAfter(page[^1], lastCompletedAt, lastId))
             {
                 logger.LogWarning(
                     "Failed-scan retention stopped because its keyset cursor did not advance. CorrelationId={CorrelationId}",
@@ -201,6 +203,22 @@ public sealed class StorageRetentionService(
                 return;
             }
         }
+    }
+
+    private static bool IsAfter(RetentionCandidate candidate, DateTimeOffset completedAt, Guid id)
+    {
+        int byTime = candidate.ScanCompletedAtUtc.CompareTo(completedAt);
+        if (byTime != 0)
+        {
+            return byTime > 0;
+        }
+
+        // PostgreSQL orders uuid values by their RFC 4122 (big-endian) bytes.
+        Span<byte> candidateBytes = stackalloc byte[16];
+        Span<byte> idBytes = stackalloc byte[16];
+        candidate.Id.TryWriteBytes(candidateBytes, bigEndian: true, out _);
+        id.TryWriteBytes(idBytes, bigEndian: true, out _);
+        return candidateBytes.SequenceCompareTo(idBytes) > 0;
     }
 
     // Purges records that were deleted before the retention period. Audit events are never
@@ -483,6 +501,8 @@ public sealed class StorageRetentionService(
         // after the removal and before the commit leaves the record charged with MissingBytes,
         // which is the fail-safe direction and needs operator or owner action.
         ScanFailureCode? failureCode = record.LastScanFailureCode;
+        // Captured before the state change: it decides which copy is the record's own.
+        FileStorageState retainedState = record.StorageState;
         record.Status = FileRecordStatus.Deleted;
         record.StorageState = FileStorageState.Deleted;
         record.NextScanAttemptAtUtc = null;
@@ -501,7 +521,7 @@ public sealed class StorageRetentionService(
         RemovalOutcome removal = RemoveObservedBytes(
             run,
             record.Id,
-            record.StorageState,
+            retainedState,
             quarantinePath,
             cleanPath,
             quarantine,

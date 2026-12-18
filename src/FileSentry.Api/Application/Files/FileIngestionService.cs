@@ -313,21 +313,9 @@ public sealed class FileIngestionService(
         }
         catch (InvalidDataException)
         {
-            if (uploadedFile is not null)
-            {
-                DeleteIfPresent(uploadedFile.TempPath);
-            }
-
+            // A temp file streamed before the failure is removed once, by the caller's cleanup,
+            // which owns it until the bytes have moved.
             throw InvalidMultipart();
-        }
-        catch
-        {
-            if (uploadedFile is not null)
-            {
-                DeleteIfPresent(uploadedFile.TempPath);
-            }
-
-            throw;
         }
 
         return uploadedFile ?? throw new FileIngestionException(
