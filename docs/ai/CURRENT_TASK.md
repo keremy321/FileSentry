@@ -23,8 +23,9 @@ bytes and adds opt-in retention, without a schema migration and without changing
   enum additions are the audit types `OrphanedStorageRemoved` (7),
   `FailedScanRetentionDeleted` (8), and `DeletedRecordPurged` (9).
 - Ingestion takes `pg_advisory_xact_lock(StorageLockKeys.GetFileKey(id))` after the
-  owner quota lock and before any bytes for `id` exist. Maintenance takes the same
-  lock non-blockingly and re-checks the row before any unlink.
+  owner quota lock and before any bytes for `id` exist. The orphan passes take the
+  same lock non-blockingly and re-check the row before any unlink; failed-scan
+  retention uses `FOR UPDATE SKIP LOCKED` row locks.
 - Ingestion sets the commit outcome to `Unknown` before `COMMIT`. If the commit
   throws, `IngestionCommitResolver` waits on a fresh connection for the per-file lock
   (5 s, 15 s overall) and then checks whether the row exists. Bytes are removed
@@ -87,17 +88,31 @@ bytes and adds opt-in retention, without a schema migration and without changing
     non-following `statx` and are reported, never opened or removed.
   - A temp-name collision is regression-tested through an injectable
     `TempIdentifierSource`; production uses `Guid.NewGuid`.
+- Final independent Codex review: no Critical/High findings. It rated active temp
+  uploads and Unknown commit outcomes SAFE, and memory bounds SAFE WITH CAVEATS.
+  Its confirmed Medium findings were fixed with regression tests:
+  - M5, parents were checked only after the unlink;
+  - M6, partial removals did not count against the action limit;
+  - M7, hard-linked or same-size foreign files were accepted as a record's bytes.
+
+  Failed-scan retention now verifies the recorded SHA-256 and removes any duplicate
+  before the record's own copy. Low findings L6 (the keyset cursor could stall on
+  0001-01-01 timestamps) and I3 (temp ownership was kept after the move) were also
+  fixed. L7 (scanner, download, and promotion still open stored files directly) is
+  documented.
 
 ## Verified state
 
 - SDK 10.0.405 restore and Release build: 0 warnings, 0 errors.
-- 235 unit tests and 193 integration tests pass against real PostgreSQL 17 and
+- 237 unit tests and 197 integration tests pass against real PostgreSQL 17 and
   ClamAV Testcontainers with pre-pulled images.
 - Mutation checks:
   - Removing the temp lease, the per-file lock, the resolver's timeout handling, or
     the registry, circuit breaker, and locking checks makes tests fail.
   - Undoing each of the M1, M1 duplicate-copy, M2, M3, M4, and L2 fixes, the
-    collision guard, or the special-file classification makes its new tests fail.
+    collision guard, the special-file classification, the parent pre-check, the
+    duplicate-first order, attempt counting, the link-count check, the SHA-256 check,
+    or the cursor guard makes its new tests fail.
 - Formatting, `git diff --check`, Compose validation, and EF
   `has-pending-model-changes` pass.
 - Local integration runs need `TESTCONTAINERS_RYUK_DISABLED=true`, because Ryuk
@@ -124,5 +139,8 @@ bytes and adds opt-in retention, without a schema migration and without changing
   and directory-handle-relative deletion.
 - Keyset paging for temp retention, so persistently locked old temp files cannot
   delay newer ones.
+- Apply non-following, single-link, regular-file checks to the scanner, download, and
+  promotion paths, and validate opened file descriptors (L7).
 
-Recommended next step: review the branch, then push it for hosted CI after approval.
+Recommended next step: merge after hosted CI and review; keep `ReportOnly` in
+deployments until reports have been reviewed.

@@ -281,7 +281,8 @@ Each run takes these steps in order:
 1. verify the temp, quarantine, and clean roots (each must be an existing, non-link,
    readable directory);
 2. remove expired temp files;
-3. check every retained record against its bytes;
+3. check retained records against their bytes (records being scanned and infected
+   records are skipped);
 4. check quarantine and clean for unreferenced bytes;
 5. apply failed-scan retention;
 6. purge deleted records.
@@ -318,31 +319,34 @@ retention period you enabled:
 - **Failed-scan retention.** A terminal `ScanFailed` record older than its retention
   period is marked `Deleted`, and its charge is released, only under three
   conditions:
-  - maintenance observed the bytes in the record's own storage area, with the
-    recorded size;
-  - any copy in the other area is absent or an exact duplicate;
+  - maintenance observed the bytes in the record's own storage area as a
+    single-link regular file with the recorded size and SHA-256;
+  - any copy in the other area is absent or has the same size and SHA-256; such a
+    duplicate is removed first;
   - maintenance removed the bytes itself, under roots re-verified immediately
     before and after the removal.
 
   The removal is audited as `FailedScanRetentionDeleted`. Bytes that are missing
   from their own area stay charged and are reported, even when a duplicate exists
   elsewhere, so an unmounted or empty replacement volume cannot release quota.
-  Without a volume-identity check, only a replacement volume holding an identical
-  file at the same generated name would go unnoticed. The owner can still delete
+  Without a volume-identity check, only a replacement volume holding the identical
+  content at the same generated name would go unnoticed. The owner can still delete
   such a record. Retention passes over records that can't be processed, so they
-  never block newer ones; `MaximumActionsPerPass` limits removals, not
-  inspections.
+  never block newer ones. `MaximumActionsPerPass` limits removal attempts, not
+  inspections; a removal that fails part way still counts.
 - **Deleted-record purge.** `Deleted` records older than their retention period are
   removed along with their scan attempts, audited as `DeletedRecordPurged`. Records
   with an infected scan attempt are kept as evidence. Audit events are never
   deleted.
 
-Missing bytes, size mismatches, duplicate or misplaced copies, links, special files
-(FIFOs, sockets, device nodes), and unreadable entries are reported but never
-repaired or removed: missing bytes stay charged. On Linux each entry's type is read
-without following links (`statx`), and only regular files are acted on. Maintenance
-never reads file contents. Every completed run logs a summary with its correlation
-ID and finding counts.
+Missing bytes, size or content mismatches, misplaced copies, links, hard-linked
+files, special files (FIFOs, sockets, device nodes), and unreadable entries are
+reported but never repaired or removed, and missing bytes stay charged. The only
+copies maintenance removes are those described above. On Linux each entry's type and
+link count are read without following links (`statx`), and only single-link regular
+files are acted on. Maintenance reads file contents only to verify a failed scan's
+SHA-256 before retention removes it. Every completed run logs a summary with its
+correlation ID and finding counts.
 
 Requirements and operating guidance:
 

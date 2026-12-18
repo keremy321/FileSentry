@@ -108,8 +108,9 @@ after a crash.
 ### Storage maintenance
 
 A second in-process background service reconciles records with temp, quarantine,
-and clean bytes. It removes only uncharged state: expired temp files, orphaned
-bytes, opted-in failed-scan retention, and old deleted records. It runs
+and clean bytes. It removes uncharged state (expired temp files, orphaned bytes, and
+old deleted records) and, only when retention is enabled, the charged bytes of
+expired failed scans after verifying them. It runs
 `ReportOnly` unless `StorageMaintenance:Mode` is exactly `Enforce`, and only one run
 executes at a time across processes. See the README "Storage maintenance" section
 and `docs/architecture.md`.
