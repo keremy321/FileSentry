@@ -34,9 +34,14 @@ bytes and adds opt-in retention, without a schema migration and without changing
   commit resolution. Temp retention deletes only while holding a non-blocking
   exclusive open, which is read-write so a FIFO cannot block it. The API refuses to
   start with .NET file locking disabled.
-- Maintenance writes only uncharged state. Missing bytes stay charged. Failed-scan
-  retention releases a charge only for bytes it observed with the recorded size and
-  removed itself, under roots re-verified before and after the removal.
+- Apart from opted-in failed-scan retention, maintenance writes only uncharged state.
+  Missing bytes stay charged.
+- Failed-scan retention releases a charge only for bytes it observed with the
+  recorded size in the record's own area and removed itself, under roots re-verified
+  before and after the removal. A copy in the other area must be absent or an exact
+  duplicate. It pages by `(ScanCompletedAtUtc, Id)` and counts only removals against
+  `MaximumActionsPerPass`, so unprocessable records cannot starve newer ones.
+- A missing or link parent never confirms absence.
 - `Mode` defaults to `ReportOnly` and must be exactly `ReportOnly` or `Enforce`.
   Retention periods default to 0 (disabled). A per-area circuit breaker deletes no
   orphans when candidates exceed `MaximumActionsPerPass`. One run executes at a time
@@ -52,27 +57,44 @@ bytes and adds opt-in retention, without a schema migration and without changing
 - Integration-test agent: 62 PostgreSQL-backed tests. They cover uploads paused at
   six lifetime stages, both `Unknown` commit outcomes, a terminated backend, a large
   dataset, crash recovery, concurrency, cancellation, permissions, and links.
-- Independent Codex security review: no Critical/High findings. The confirmed
-  Medium and Low findings were fixed with regression tests:
+- Independent Codex security review: no Critical/High findings. Confirmed findings
+  were fixed with regression tests:
   - M1, quota release on a missing or replaced root;
   - M2, mixed file-locking configuration;
   - M3, composite or numeric `Mode`;
   - L2, FIFO stalls;
   - L3, unvalidated retention paths;
-  - L4, path-bearing exception logs;
-  - I1, cleanup of files the request did not create.
+  - L4, path-bearing exception logs at the upload controller.
 
-  L1 (Windows temp reclamation) and L5 (unbounded run time) are documented.
+  I1 (cleanup of files the request did not create) was fixed without a direct
+  test. L1 (Windows temp reclamation) and L5 (unbounded run time) are documented.
+- Independent Codex re-review: no Critical/High findings, and M2 and M3 confirmed
+  fixed. Its follow-up findings were then fixed:
+  - M1, a matching duplicate in the other area standing in for missing bytes
+    (regression-tested);
+  - M4 (new), retention starvation by unprocessable oldest records
+    (regression-tested);
+  - link parents confirming absence (unit-tested);
+  - path-bearing exception logs at promotion, infected cleanup, download, and
+    deletion;
+  - an unguarded inner temp cleanup, and move failures that prove the destination
+    is not ingestion's;
+  - the uncapped temp failure log;
+  - overstated docs.
+
+  Special files carrying generated names may still be unlinked (documented), and
+  the inner temp cleanup has no direct collision test.
 
 ## Verified state
 
 - SDK 10.0.405 restore and Release build: 0 warnings, 0 errors.
-- 230 unit tests and 189 integration tests pass against real PostgreSQL 17 and
+- 234 unit tests and 191 integration tests pass against real PostgreSQL 17 and
   ClamAV Testcontainers with pre-pulled images.
 - Mutation checks:
   - Removing the temp lease, the per-file lock, the resolver's timeout handling, or
     the registry, circuit breaker, and locking checks makes tests fail.
-  - Undoing each of the M1, M2, M3, and L2 fixes makes its new tests fail.
+  - Undoing each of the M1, M1 duplicate-copy, M2, M3, M4, and L2 fixes makes its
+    new tests fail.
 - Formatting, `git diff --check`, Compose validation, and EF
   `has-pending-model-changes` pass.
 - Local integration runs need `TESTCONTAINERS_RYUK_DISABLED=true`, because Ryuk
@@ -95,7 +117,9 @@ bytes and adds opt-in retention, without a schema migration and without changing
 - Scanner promotion across volumes; `File.Exists` hardening in the clean-finalize
   and stored-bytes checks.
 - Optional, operator-approved repair of misplaced or unpromoted copies.
-- Maintenance metrics (`Meter`), a work or duration budget, and a volume-identity
-  check.
+- Maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
+  directory-handle-relative deletion, and `S_ISREG` classification of special files.
+- Keyset paging for temp retention, so persistently locked old temp files cannot
+  delay newer ones.
 
 Recommended next step: review the branch, then push it for hosted CI after approval.

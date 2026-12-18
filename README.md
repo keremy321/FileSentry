@@ -303,7 +303,8 @@ Unknown or malformed keys fail startup.
 
 `ReportOnly` detects and logs findings without changing files, records, or audit
 events. Review its run summaries before switching to `Enforce`. In `Enforce`,
-maintenance writes only to bytes that nobody is charged for:
+maintenance removes uncharged bytes, plus the bytes of failed scans whose
+retention period you enabled:
 
 - **Temp files.** A temp file older than the grace period is removed only if no live
   upload in this process has registered it and an exclusive non-blocking open
@@ -315,20 +316,33 @@ maintenance writes only to bytes that nobody is charged for:
   than `MaximumActionsPerPass`, it deletes nothing in that area. Such a count
   suggests a database restore or a wrong volume rather than a normal crash leftover.
 - **Failed-scan retention.** A terminal `ScanFailed` record older than its retention
-  period is marked `Deleted` and its charge is released only when maintenance
-  observed its bytes and removed them itself. This happens under roots that are
-  re-verified immediately before and after the removal. The removal is audited as
-  `FailedScanRetentionDeleted`. Bytes that are already missing stay charged and are
-  reported as `MissingBytes`, so an unmounted or empty replacement volume cannot
-  release quota. The owner can still delete such a record.
+  period is marked `Deleted`, and its charge is released, only under three
+  conditions:
+  - maintenance observed the bytes in the record's own storage area, with the
+    recorded size;
+  - any copy in the other area is absent or an exact duplicate;
+  - maintenance removed the bytes itself, under roots re-verified immediately
+    before and after the removal.
+
+  The removal is audited as `FailedScanRetentionDeleted`. Bytes that are missing
+  from their own area stay charged and are reported, even when a duplicate exists
+  elsewhere, so an unmounted or empty replacement volume cannot release quota.
+  Without a volume-identity check, only a replacement volume holding an identical
+  file at the same generated name would go unnoticed. The owner can still delete
+  such a record. Retention passes over records that can't be processed, so they
+  never block newer ones; `MaximumActionsPerPass` limits removals, not
+  inspections.
 - **Deleted-record purge.** `Deleted` records older than their retention period are
   removed along with their scan attempts, audited as `DeletedRecordPurged`. Records
   with an infected scan attempt are kept as evidence. Audit events are never
   deleted.
 
-Missing bytes, size mismatches, duplicate or misplaced copies, links, special
-files, and unreadable entries are reported but never repaired: missing bytes stay
-charged. Every run logs a summary with its correlation ID and finding counts.
+Missing bytes, size mismatches, duplicate or misplaced copies, links, and
+unreadable entries are reported but never repaired: missing bytes stay charged.
+Maintenance never follows links and never reads file contents. A special file (such
+as a FIFO) that carries a generated name is treated like any other unreferenced
+entry, so it may be unlinked; it is never accepted as a record's bytes. Every
+completed run logs a summary with its correlation ID and finding counts.
 
 Requirements and operating guidance:
 

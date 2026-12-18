@@ -201,7 +201,7 @@ The checked-in migrations are:
 
 Storage reconciliation and retention added no migration. The audit types
 `OrphanedStorageRemoved` (7), `FailedScanRetentionDeleted` (8), and
-`DeletedRecordPurged` (9) are stored as integers in the existing column.
+`DeletedRecordPurged` (9) are stored by name in the existing string column.
 
 The API does not opportunistically auto-migrate. Compose runs the same application
 image once with `--migrate`, applies checked-in migrations, and provisions the

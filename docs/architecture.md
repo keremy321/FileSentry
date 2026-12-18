@@ -90,13 +90,13 @@ most one run executes across processes. It then performs these passes in order:
 6. apply failed-scan retention;
 7. purge deleted records.
 
-`ReportOnly` (the default) only counts and logs. `Enforce` changes only uncharged
-state:
+`ReportOnly` (the default) only counts and logs. `Enforce` changes only:
 
 - expired temp files;
 - bytes with no record or a `Deleted` record;
-- terminal failed scans past their retention, whose bytes maintenance observed and
-  removed itself;
+- opted-in terminal failed scans past their retention. These are charged records:
+  maintenance removes their bytes and releases the charge only after observing the
+  expected copy in the record's own area;
 - `Deleted` records past their retention without infected evidence.
 
 Directories are streamed and checked against the database in batches of at most
@@ -104,9 +104,19 @@ Directories are streamed and checked against the database in batches of at most
 circuit breaker), and counters are fixed-size, so memory does not grow with
 directory or table size. Run time does.
 
-The storage areas are verified again before each retention removal, and an area
-whose enumeration fails is excluded from the rest of the run. A missing parent
-directory never counts as confirmed absence.
+Roots are verified at the start of each run. Failed-scan retention additionally
+re-verifies both areas immediately before and after each removal; temp and orphan
+removals rely on the start-of-run verification. An area whose enumeration fails is
+excluded from the rest of the run. A missing parent directory, or a parent that is a
+link, never counts as confirmed absence. This applies to owner deletion and to
+infected cleanup as well.
+
+Failed-scan retention walks eligible records in keyset pages ordered by
+`(ScanCompletedAtUtc, Id)`. It locks each row with `FOR UPDATE SKIP LOCKED`; it
+does not use the per-file advisory lock. `MaximumActionsPerPass` limits removals,
+not inspections, so unprocessable records cannot starve newer ones. Temp retention
+still acts only on the oldest `MaximumActionsPerPass` expired files. Persistently
+locked or unreadable old temp files can therefore delay newer ones.
 
 ### ClamAV
 
@@ -138,10 +148,10 @@ never treated as clean.
 
 Invariant: `FileRecords` rows are inserted only by ingestion, only while holding
 `pg_advisory_xact_lock(StorageLockKeys.GetFileKey(id))`, before any bytes for `id`
-exist under quarantine or clean. Maintenance therefore acts on a quarantine or clean
-file only after taking the same per-file lock non-blockingly and re-checking the
-row in a fresh READ COMMITTED snapshot. A committed record can never be treated as
-an orphan.
+exist under quarantine or clean. The orphan passes therefore act on a quarantine or
+clean file only after taking the same per-file lock non-blockingly and re-checking
+the row in a fresh READ COMMITTED snapshot. A committed record can never be treated
+as an orphan.
 
 - **Lock order.** The owner quota lock is taken first, then the per-file lock.
   Maintenance never waits for either: it uses `pg_try_advisory_xact_lock` and
@@ -161,8 +171,11 @@ an orphan.
   Quarantine bytes are removed during ingestion only after a definite
   `NotCommitted`. `Committed` returns the normal `202`. `Unknown` keeps the bytes
   for maintenance and returns `500`.
-- **Ownership of cleanup.** Ingestion deletes only a temp file it created and never
-  a quarantine destination that appeared after its probe.
+- **Ownership of cleanup.** Ingestion deletes only a temp file it created with
+  `CreateNew`. If the move to quarantine fails because the destination already
+  exists, or because the source or a directory is missing, ingestion leaves the
+  destination alone. After any other move failure (for example a cross-device copy
+  that failed part-way), the destination is assumed to be its own partial copy.
 
 ## Request security pipeline
 
