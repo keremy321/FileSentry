@@ -82,19 +82,22 @@ bytes and adds opt-in retention, without a schema migration and without changing
   - the uncapped temp failure log;
   - overstated docs.
 
-  Special files carrying generated names may still be unlinked (documented), and
-  the inner temp cleanup has no direct collision test.
+- Final pre-push changes:
+  - Special files (FIFOs, sockets, device nodes) are classified with a
+    non-following `statx` and are reported, never opened or removed.
+  - A temp-name collision is regression-tested through an injectable
+    `TempIdentifierSource`; production uses `Guid.NewGuid`.
 
 ## Verified state
 
 - SDK 10.0.405 restore and Release build: 0 warnings, 0 errors.
-- 234 unit tests and 191 integration tests pass against real PostgreSQL 17 and
+- 235 unit tests and 193 integration tests pass against real PostgreSQL 17 and
   ClamAV Testcontainers with pre-pulled images.
 - Mutation checks:
   - Removing the temp lease, the per-file lock, the resolver's timeout handling, or
     the registry, circuit breaker, and locking checks makes tests fail.
-  - Undoing each of the M1, M1 duplicate-copy, M2, M3, M4, and L2 fixes makes its
-    new tests fail.
+  - Undoing each of the M1, M1 duplicate-copy, M2, M3, M4, and L2 fixes, the
+    collision guard, or the special-file classification makes its new tests fail.
 - Formatting, `git diff --check`, Compose validation, and EF
   `has-pending-model-changes` pass.
 - Local integration runs need `TESTCONTAINERS_RYUK_DISABLED=true`, because Ryuk
@@ -118,7 +121,7 @@ bytes and adds opt-in retention, without a schema migration and without changing
   and stored-bytes checks.
 - Optional, operator-approved repair of misplaced or unpromoted copies.
 - Maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
-  directory-handle-relative deletion, and `S_ISREG` classification of special files.
+  and directory-handle-relative deletion.
 - Keyset paging for temp retention, so persistently locked old temp files cannot
   delay newer ones.
 

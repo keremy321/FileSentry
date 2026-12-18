@@ -337,12 +337,12 @@ retention period you enabled:
   with an infected scan attempt are kept as evidence. Audit events are never
   deleted.
 
-Missing bytes, size mismatches, duplicate or misplaced copies, links, and
-unreadable entries are reported but never repaired: missing bytes stay charged.
-Maintenance never follows links and never reads file contents. A special file (such
-as a FIFO) that carries a generated name is treated like any other unreferenced
-entry, so it may be unlinked; it is never accepted as a record's bytes. Every
-completed run logs a summary with its correlation ID and finding counts.
+Missing bytes, size mismatches, duplicate or misplaced copies, links, special files
+(FIFOs, sockets, device nodes), and unreadable entries are reported but never
+repaired or removed: missing bytes stay charged. On Linux each entry's type is read
+without following links (`statx`), and only regular files are acted on. Maintenance
+never reads file contents. Every completed run logs a summary with its correlation
+ID and finding counts.
 
 Requirements and operating guidance:
 

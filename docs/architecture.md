@@ -162,7 +162,8 @@ as an orphan.
   handle with shared access, and keeps it through validation, the lock waits, the
   move to quarantine, and commit resolution. Temp retention requires an unregistered
   name, an age past the grace period, and a successful non-blocking `FileShare.None`
-  open. It deletes while holding that handle. The open is read-write so a FIFO
+  open. It deletes while holding that handle. Only entries that a non-following
+  `statx` identifies as regular files are considered. The open is read-write so a FIFO
   cannot block it, and non-seekable handles are rejected. The application refuses to
   start when .NET file locking is disabled.
 - **Ambiguous commits.** Ingestion marks the outcome `Unknown` before sending
