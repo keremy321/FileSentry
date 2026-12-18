@@ -59,7 +59,25 @@ public sealed class StoredFileRemoverTests : IDisposable
     }
 
     [Fact]
-    public void DeleteAndConfirmAbsent_ThrowsWhenTheParentDisappearsAfterAnEarlierPath()
+    public void DeleteAndConfirmAbsent_NeverDeletesThroughALinkParent()
+    {
+        // The link target holds a file with the same name: it must survive.
+        string target = Path.Combine(_root, "foreign");
+        Directory.CreateDirectory(target);
+        string foreignFile = Path.Combine(target, "stored.bin");
+        File.WriteAllBytes(foreignFile, [1, 2, 3]);
+        string area = Path.Combine(_root, "redirected");
+        Directory.CreateSymbolicLink(area, target);
+
+        Exception? exception = Record.Exception(() => StoredFileRemover.DeleteAndConfirmAbsent(
+            Path.Combine(area, "stored.bin")));
+
+        Assert.IsAssignableFrom<IOException>(exception);
+        Assert.True(File.Exists(foreignFile));
+    }
+
+    [Fact]
+    public void DeleteAndConfirmAbsent_DeletesNothingWhenAnyParentIsMissing()
     {
         string first = CreateFile("first.bin");
 
@@ -68,7 +86,7 @@ public sealed class StoredFileRemoverTests : IDisposable
             Path.Combine(_root, "renamed-area", "second.bin")));
 
         Assert.IsAssignableFrom<IOException>(exception);
-        Assert.False(File.Exists(first));
+        Assert.True(File.Exists(first));
     }
 
     [Fact]

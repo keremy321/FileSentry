@@ -9,6 +9,17 @@ public static class StoredFileRemover
     // the record charged and its bytes treated as retained.
     public static void DeleteAndConfirmAbsent(params ReadOnlySpan<string> paths)
     {
+        // Every parent must be a real directory before anything is unlinked: deleting through
+        // a parent replaced by a link would remove a file somewhere else.
+        foreach (string path in paths)
+        {
+            string? parent = Path.GetDirectoryName(path);
+            if (parent is null || !IsRealDirectory(parent))
+            {
+                throw new IOException("A stored file's directory could not be verified.");
+            }
+        }
+
         foreach (string path in paths)
         {
             // DirectoryNotFoundException (an IOException) propagates as a failure.
