@@ -287,6 +287,30 @@ public sealed class StorageInspectorTests : IDisposable
     }
 
     [Fact]
+    public void SpecialFiles_AreUnverifiable_InProbeAndEnumeration()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string fifo = Path.Combine(_root, "pipe.quarantine");
+        Assert.Equal(0, MakeFifo(fifo, 0x180));
+        string regular = CreateFile("regular.quarantine", 3);
+        string empty = CreateFile("empty.quarantine", 0);
+
+        Assert.Equal(StorageProbeStatus.Unverifiable, StorageInspector.Probe(fifo).Status);
+        Assert.Equal(StorageProbeStatus.Unverifiable, StorageInspector.Probe("/dev/null").Status);
+        Assert.Equal(StorageProbeStatus.Present, StorageInspector.Probe(regular).Status);
+        Assert.Equal(StorageProbeStatus.Present, StorageInspector.Probe(empty).Status);
+        Dictionary<string, StorageEntryKind> kinds = StorageInspector.EnumerateEntries(_root)
+            .ToDictionary(entry => entry.Name, entry => entry.Kind);
+        Assert.Equal(StorageEntryKind.Unverifiable, kinds["pipe.quarantine"]);
+        Assert.Equal(StorageEntryKind.RegularFile, kinds["regular.quarantine"]);
+        Assert.Equal(StorageEntryKind.RegularFile, kinds["empty.quarantine"]);
+    }
+
+    [Fact]
     public void TryOpenExclusive_MissingFile_IsAbsent()
     {
         Assert.Equal(

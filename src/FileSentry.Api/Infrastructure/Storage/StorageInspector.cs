@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace FileSentry.Api.Infrastructure.Storage;
@@ -191,7 +192,10 @@ public static class StorageInspector
         try
         {
             var file = new FileInfo(path);
-            if (!file.Exists || IsLinkOrDirectory(file.Attributes) || file.LinkTarget is not null)
+            if (!file.Exists
+                || IsLinkOrDirectory(file.Attributes)
+                || file.LinkTarget is not null
+                || !IsRegularFileEntry(path))
             {
                 return StorageProbe.Unverifiable;
             }
@@ -226,6 +230,13 @@ public static class StorageInspector
                 return new StorageEntry(name, StorageEntryKind.Directory, 0, default);
             }
 
+            if (!IsRegularFileEntry(info.FullName))
+            {
+                // FIFOs, sockets, and device nodes look like zero-length files through the
+                // framework attributes; they are reported and never acted on.
+                return Unverifiable(name);
+            }
+
             return new StorageEntry(
                 name,
                 StorageEntryKind.RegularFile,
@@ -250,6 +261,55 @@ public static class StorageInspector
             return false;
         }
     }
+
+    // True when the entry itself (not a link target) is a regular file. On Linux this reads
+    // the file type with statx(AT_SYMLINK_NOFOLLOW), whose structure layout is identical on
+    // every architecture. Any failure, including a vanished entry, returns false so the entry
+    // is treated as unverifiable. Other platforms have no FIFOs or device nodes in storage
+    // that the framework does not already classify, and are not deployment targets.
+    internal static bool IsRegularFileEntry(string path)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return true;
+        }
+
+        byte[] buffer = new byte[StatxBufferSize];
+        try
+        {
+            if (Statx(AtFdCwd, path, AtSymlinkNoFollow, StatxType, buffer) != 0)
+            {
+                return false;
+            }
+        }
+        catch (Exception exception) when (
+            exception is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+
+        // statx fields are in native byte order.
+        uint returnedMask = BitConverter.ToUInt32(buffer, StatxMaskOffset);
+        ushort mode = BitConverter.ToUInt16(buffer, StatxModeOffset);
+        return (returnedMask & StatxType) != 0 && (mode & FileTypeMask) == RegularFileType;
+    }
+
+    private const int AtFdCwd = -100;
+    private const int AtSymlinkNoFollow = 0x100;
+    private const uint StatxType = 0x1;
+    private const int StatxBufferSize = 256;
+    private const int StatxMaskOffset = 0;
+    private const int StatxModeOffset = 28;
+    private const int FileTypeMask = 0xF000;
+    private const int RegularFileType = 0x8000;
+
+    [DllImport("libc", EntryPoint = "statx", SetLastError = true, CharSet = CharSet.Ansi)]
+    private static extern int Statx(
+        int directoryDescriptor,
+        string path,
+        int flags,
+        uint mask,
+        [Out] byte[] buffer);
 
     private static StorageEntry Unverifiable(string name) =>
         new(name, StorageEntryKind.Unverifiable, 0, default);
