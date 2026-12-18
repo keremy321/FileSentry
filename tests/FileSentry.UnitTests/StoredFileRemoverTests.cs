@@ -44,6 +44,21 @@ public sealed class StoredFileRemoverTests : IDisposable
     }
 
     [Fact]
+    public void DeleteAndConfirmAbsent_ThrowsWhenTheParentIsALink()
+    {
+        // A storage area replaced by a link to an empty directory must not confirm absence.
+        string target = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(target);
+        string area = Path.Combine(_root, "area");
+        Directory.CreateSymbolicLink(area, target);
+
+        Exception? exception = Record.Exception(() => StoredFileRemover.DeleteAndConfirmAbsent(
+            Path.Combine(area, "missing.bin")));
+
+        Assert.IsAssignableFrom<IOException>(exception);
+    }
+
+    [Fact]
     public void DeleteAndConfirmAbsent_ThrowsWhenTheParentDisappearsAfterAnEarlierPath()
     {
         string first = CreateFile("first.bin");

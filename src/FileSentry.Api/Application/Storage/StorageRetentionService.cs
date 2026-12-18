@@ -21,6 +21,8 @@ public sealed class StorageRetentionService(
     AuditEventWriter auditWriter,
     ILogger<StorageRetentionService> logger)
 {
+    private const int RetentionPageSize = 500;
+
     private static readonly string ScanFailedStatus = FileRecordStatus.ScanFailed.ToString();
     private static readonly string DeletedStatus = FileRecordStatus.Deleted.ToString();
     private static readonly string DeletedState = FileStorageState.Deleted.ToString();
@@ -133,29 +135,60 @@ public sealed class StorageRetentionService(
         }
 
         DateTimeOffset cutoff = run.StartedAtUtc.AddDays(-run.ScanFailedRetentionDays);
-        dbContext.ChangeTracker.Clear();
-        List<Guid> candidateIds = await dbContext.FileRecords
-            .AsNoTracking()
-            .Where(record => record.Status == FileRecordStatus.ScanFailed
-                && record.NextScanAttemptAtUtc == null
-                && record.StorageState != FileStorageState.Deleted
-                && record.ScanCompletedAtUtc <= cutoff)
-            .OrderBy(record => record.ScanCompletedAtUtc)
-            .ThenBy(record => record.Id)
-            .Select(record => record.Id)
-            .Take(run.MaximumActionsPerPass)
-            .ToListAsync(cancellationToken);
 
-        foreach (Guid fileRecordId in candidateIds)
+        // Keyset pages in (ScanCompletedAtUtc, Id) order, oldest first. MaximumActionsPerPass
+        // bounds removals (or eligible records in ReportOnly), not inspections, so records that
+        // can never be processed (missing, mismatched, unverifiable, or locked) cannot starve
+        // newer ones. Memory stays bounded by the page size.
+        DateTimeOffset lastCompletedAt = DateTimeOffset.MinValue;
+        Guid lastId = Guid.Empty;
+        long counted = 0;
+        while (counted < run.MaximumActionsPerPass)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!run.QuarantineRootVerified || !run.CleanRootVerified)
+            dbContext.ChangeTracker.Clear();
+            List<RetentionCandidate> page = await dbContext.FileRecords
+                .FromSqlInterpolated($"""
+                    SELECT f.*
+                    FROM "FileRecords" AS f
+                    WHERE f."Status" = {ScanFailedStatus}
+                      AND f."NextScanAttemptAtUtc" IS NULL
+                      AND f."StorageState" <> {DeletedState}
+                      AND f."ScanCompletedAtUtc" <= {cutoff}
+                      AND (f."ScanCompletedAtUtc", f."Id") > ({lastCompletedAt}, {lastId})
+                    ORDER BY f."ScanCompletedAtUtc", f."Id"
+                    LIMIT {RetentionPageSize}
+                    """)
+                .AsNoTracking()
+                .Select(record => new RetentionCandidate(record.Id, record.ScanCompletedAtUtc!.Value))
+                .ToListAsync(cancellationToken);
+            if (page.Count == 0)
             {
-                // A root failed re-verification earlier in this pass.
                 return;
             }
 
-            await ApplyFailedScanRetentionAsync(run, fileRecordId, cutoff, cancellationToken);
+            foreach (RetentionCandidate candidate in page)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!run.QuarantineRootVerified || !run.CleanRootVerified)
+                {
+                    // A root failed re-verification earlier in this pass.
+                    return;
+                }
+
+                if (await ApplyFailedScanRetentionAsync(run, candidate.Id, cutoff, cancellationToken)
+                    && ++counted >= run.MaximumActionsPerPass)
+                {
+                    return;
+                }
+            }
+
+            lastCompletedAt = page[^1].ScanCompletedAtUtc;
+            lastId = page[^1].Id;
+            if (page.Count < RetentionPageSize)
+            {
+                return;
+            }
         }
     }
 
@@ -308,10 +341,14 @@ public sealed class StorageRetentionService(
                 exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 run.DetectObject(StorageFinding.UnverifiableEntry, StorageArea.Temp, null, StorageMaintenanceRun.ActionKept);
-                logger.LogError(
-                    "An expired temp file could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
-                    exception.GetType().Name,
-                    run.CorrelationId);
+                if (run.ShouldLogFailure())
+                {
+                    logger.LogError(
+                        "An expired temp file could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
+                        exception.GetType().Name,
+                        run.CorrelationId);
+                }
+
                 return;
             }
         }
@@ -346,7 +383,9 @@ public sealed class StorageRetentionService(
         return reclassified == StorageFinding.ExpiredTempFile;
     }
 
-    private async Task ApplyFailedScanRetentionAsync(
+    // Returns true when the record counts against MaximumActionsPerPass: it was removed
+    // (Enforce) or found eligible (ReportOnly).
+    private async Task<bool> ApplyFailedScanRetentionAsync(
         StorageMaintenanceRun run,
         Guid fileRecordId,
         DateTimeOffset cutoff,
@@ -372,26 +411,27 @@ public sealed class StorageRetentionService(
         if (record is null)
         {
             run.DetectRecord(StorageFinding.RecordBusy, fileRecordId, StorageMaintenanceRun.ActionNone);
-            return;
+            return false;
         }
 
         if (!TryGetRetainedPaths(record, out string quarantinePath, out string cleanPath))
         {
             // Only the canonical generated name of this record identifies its bytes.
             run.DetectRecord(StorageFinding.UnverifiableEntry, record.Id, StorageMaintenanceRun.ActionKept);
-            return;
+            return false;
         }
 
         // The roots were verified when the run started, possibly long ago; a renamed, unmounted,
         // or replaced area must not be trusted now.
         if (!ReverifyRetainedRoots(run))
         {
-            return;
+            return false;
         }
 
         StorageProbe quarantine = StorageInspector.Probe(quarantinePath);
         StorageProbe clean = StorageInspector.Probe(cleanPath);
         StorageFinding observed = StorageReconciliationPolicy.DecideRetainedBytes(
+            record.StorageState,
             quarantine,
             clean,
             record.SizeBytes);
@@ -400,7 +440,7 @@ public sealed class StorageRetentionService(
             // Missing, unverifiable, or mismatched bytes are never released: the record stays
             // charged and is only reported (an empty replacement volume reads as MissingBytes).
             run.DetectRecord(observed, record.Id, StorageMaintenanceRun.ActionKept);
-            return;
+            return false;
         }
 
         run.DetectRecord(
@@ -409,7 +449,7 @@ public sealed class StorageRetentionService(
             run.Enforce ? StorageMaintenanceRun.ActionDelete : StorageMaintenanceRun.ActionReportOnly);
         if (!run.Enforce)
         {
-            return;
+            return true;
         }
 
         // The state change is written first under the row lock but committed only after the
@@ -435,7 +475,7 @@ public sealed class StorageRetentionService(
         if (!RemoveObservedBytes(run, record.Id, quarantinePath, cleanPath, quarantine, clean))
         {
             // Disposing the transaction rolls the state change back; the record stays charged.
-            return;
+            return false;
         }
 
         try
@@ -444,8 +484,10 @@ public sealed class StorageRetentionService(
         }
         catch (Exception exception)
         {
+            // The commit outcome is unknown: the record is either deleted or still charged with
+            // MissingBytes; the next run reads which.
             logger.LogCritical(
-                "Persistence failed after stored bytes were removed for expired failed scan {FileRecordId} ({ExceptionType}); the record stays charged. CorrelationId={CorrelationId}",
+                "Committing the deletion of expired failed scan {FileRecordId} failed after its stored bytes were removed ({ExceptionType}); the outcome is unknown. CorrelationId={CorrelationId}",
                 record.Id,
                 exception.GetType().Name,
                 run.CorrelationId);
@@ -453,6 +495,7 @@ public sealed class StorageRetentionService(
         }
 
         run.Resolve(StorageFinding.ExpiredFailedScan);
+        return true;
     }
 
     // Removes exactly the copies observed for the record. Both roots are re-verified right
@@ -558,4 +601,6 @@ public sealed class StorageRetentionService(
             return false;
         }
     }
+
+    private sealed record RetentionCandidate(Guid Id, DateTimeOffset ScanCompletedAtUtc);
 }

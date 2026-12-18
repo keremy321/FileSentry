@@ -58,12 +58,15 @@ public static class StorageReconciliationPolicy
     }
 
     // Decides whether failed-scan retention may remove a record's bytes and release its charge.
-    // Release requires positive observation: no copy may be unverifiable (a link, a directory,
-    // a missing parent, access denied), and at least one copy must be present with exactly the
-    // record's size. Absent bytes are MissingBytes and stay charged, so an empty or replaced
-    // volume can never release quota. Matching the non-zero recorded size also rules out FIFOs
-    // and device nodes, which report a length of 0 on Linux.
+    // Release requires positive observation in the record's own storage area: the expected
+    // copy must be present with exactly the record's non-zero size, and any copy in the other
+    // area must be absent or an exact-size duplicate. Anything else is reported and stays
+    // charged: unverifiable copies (links, directories, missing parents, access denied),
+    // missing or misplaced bytes (an empty or replaced volume, even beside a duplicate in the
+    // other area), and size mismatches. Matching the non-zero size also rules out FIFOs and
+    // device nodes, which report a length of 0 on Linux.
     public static StorageFinding DecideRetainedBytes(
+        FileStorageState state,
         StorageProbe quarantine,
         StorageProbe clean,
         long sizeBytes)
@@ -74,16 +77,29 @@ public static class StorageReconciliationPolicy
             return StorageFinding.UnverifiableEntry;
         }
 
-        if (quarantine.Status == StorageProbeStatus.Absent
-            && clean.Status == StorageProbeStatus.Absent)
+        (StorageProbe expected, StorageProbe other) = state == FileStorageState.Clean
+            ? (clean, quarantine)
+            : (quarantine, clean);
+        if (expected.Status == StorageProbeStatus.Absent)
         {
-            return StorageFinding.MissingBytes;
+            if (other.Status == StorageProbeStatus.Absent)
+            {
+                return StorageFinding.MissingBytes;
+            }
+
+            return state == FileStorageState.Clean
+                ? StorageFinding.UnpromotedCopy
+                : StorageFinding.MisplacedCopy;
         }
 
-        bool observed = sizeBytes > 0
-            && ((quarantine.Status == StorageProbeStatus.Present && quarantine.Length == sizeBytes)
-                || (clean.Status == StorageProbeStatus.Present && clean.Length == sizeBytes));
-        return observed ? StorageFinding.ExpiredFailedScan : StorageFinding.SizeMismatch;
+        if (sizeBytes <= 0
+            || expected.Length != sizeBytes
+            || (other.Status == StorageProbeStatus.Present && other.Length != sizeBytes))
+        {
+            return StorageFinding.SizeMismatch;
+        }
+
+        return StorageFinding.ExpiredFailedScan;
     }
 
     // Classifies a quarantine or clean entry with a valid generated name. rowState is the

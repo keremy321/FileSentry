@@ -25,8 +25,10 @@ public static class StoredFileRemover
         }
         catch (FileNotFoundException)
         {
+            // The parent must be a real directory, not a link: a storage area replaced by a
+            // link would make the deletion land somewhere else.
             string? parent = Path.GetDirectoryName(path);
-            if (parent is not null && Directory.Exists(parent))
+            if (parent is not null && IsRealDirectory(parent))
             {
                 return;
             }
@@ -39,5 +41,21 @@ public static class StoredFileRemover
         }
 
         throw new IOException("Stored file deletion could not be confirmed.");
+    }
+
+    private static bool IsRealDirectory(string path)
+    {
+        try
+        {
+            var directory = new DirectoryInfo(path);
+            return directory.Exists
+                && directory.LinkTarget is null
+                && !directory.Attributes.HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
     }
 }

@@ -121,29 +121,38 @@ public sealed class StorageReconciliationPolicyTests
             Now));
     }
 
-    public static TheoryData<StorageProbe, StorageProbe, long, StorageFinding> RetainedBytesCases => new()
+    public static TheoryData<FileStorageState, StorageProbe, StorageProbe, long, StorageFinding> RetainedBytesCases => new()
     {
-        // Quota is released only for bytes that were positively observed with the record size.
-        { Present, Absent, Size, StorageFinding.ExpiredFailedScan },
-        { Absent, Present, Size, StorageFinding.ExpiredFailedScan },
-        { Present, Present, Size, StorageFinding.ExpiredFailedScan },
-        { Present, WrongSize, Size, StorageFinding.ExpiredFailedScan },
-        { Absent, Absent, Size, StorageFinding.MissingBytes },
-        { WrongSize, Absent, Size, StorageFinding.SizeMismatch },
-        { StorageProbe.Present(0, Now), Absent, 0, StorageFinding.SizeMismatch },
-        { Unverifiable, Present, Size, StorageFinding.UnverifiableEntry },
-        { Present, Unverifiable, Size, StorageFinding.UnverifiableEntry },
-        { Unverifiable, Absent, Size, StorageFinding.UnverifiableEntry }
+        // Quota is released only for bytes observed with the record size in the record's own
+        // area, with any copy in the other area absent or an exact duplicate.
+        { FileStorageState.Quarantine, Present, Absent, Size, StorageFinding.ExpiredFailedScan },
+        { FileStorageState.Quarantine, Present, Present, Size, StorageFinding.ExpiredFailedScan },
+        { FileStorageState.Clean, Absent, Present, Size, StorageFinding.ExpiredFailedScan },
+        // An empty replacement area beside a matching duplicate must not release.
+        { FileStorageState.Quarantine, Absent, Present, Size, StorageFinding.MisplacedCopy },
+        { FileStorageState.Clean, Present, Absent, Size, StorageFinding.UnpromotedCopy },
+        { FileStorageState.Quarantine, Absent, Absent, Size, StorageFinding.MissingBytes },
+        { FileStorageState.Quarantine, WrongSize, Absent, Size, StorageFinding.SizeMismatch },
+        { FileStorageState.Quarantine, Present, WrongSize, Size, StorageFinding.SizeMismatch },
+        // A FIFO or device node reads as a zero-length file.
+        { FileStorageState.Quarantine, Present, StorageProbe.Present(0, Now), Size, StorageFinding.SizeMismatch },
+        { FileStorageState.Quarantine, StorageProbe.Present(0, Now), Absent, 0, StorageFinding.SizeMismatch },
+        { FileStorageState.Quarantine, Unverifiable, Present, Size, StorageFinding.UnverifiableEntry },
+        { FileStorageState.Quarantine, Present, Unverifiable, Size, StorageFinding.UnverifiableEntry },
+        { FileStorageState.Quarantine, Unverifiable, Absent, Size, StorageFinding.UnverifiableEntry }
     };
 
     [Theory]
     [MemberData(nameof(RetainedBytesCases))]
     public void DecideRetainedBytes_ReleasesOnlyObservedBytes(
+        FileStorageState state,
         StorageProbe quarantine,
         StorageProbe clean,
         long sizeBytes,
         StorageFinding expected)
     {
-        Assert.Equal(expected, StorageReconciliationPolicy.DecideRetainedBytes(quarantine, clean, sizeBytes));
+        Assert.Equal(
+            expected,
+            StorageReconciliationPolicy.DecideRetainedBytes(state, quarantine, clean, sizeBytes));
     }
 }

@@ -232,6 +232,64 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
     }
 
     [Fact]
+    public async Task FailedScanRetention_WithEmptyReplacementRootBesideADuplicate_ReleasesNothing()
+    {
+        // An interrupted promotion left a matching clean duplicate; the quarantine volume is
+        // then replaced by an empty one. The duplicate must not stand in for the real bytes.
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord failed = FailedScan(ownerId, 64, DateTimeOffset.UtcNow.AddDays(-3));
+        await _context.InsertAsync(failed);
+        WriteFile(_context.QuarantinePath(failed.Id), 64, Old);
+        string duplicate = WriteFile(_context.CleanPath(failed.Id), 64, Old);
+        string root = factory.QuarantineRootPath;
+        string away = root + "-unmounted";
+        StorageMaintenanceReport report;
+
+        Directory.Move(root, away);
+        Directory.CreateDirectory(root);
+        try
+        {
+            report = await _context.EnforceAsync(FailedScanRetention);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Move(away, root);
+        }
+
+        Assert.Equal(0, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.True(File.Exists(duplicate));
+        Assert.True(File.Exists(_context.QuarantinePath(failed.Id)));
+        Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(failed.Id))!.Status);
+        Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
+        Assert.Empty(await _context.LoadAuditsAsync(failed.Id));
+    }
+
+    [Fact]
+    public async Task FailedScanRetention_UnprocessableOldestRecords_DoNotStarveNewerOnes()
+    {
+        Guid ownerId = await _context.CreateOwnerAsync();
+        // The oldest records can never be released: their bytes are missing.
+        FileRecord missingOldest = FailedScan(ownerId, 16, DateTimeOffset.UtcNow.AddDays(-9));
+        FileRecord missingOlder = FailedScan(ownerId, 16, DateTimeOffset.UtcNow.AddDays(-8));
+        FileRecord removable = FailedScan(ownerId, 16, DateTimeOffset.UtcNow.AddDays(-2));
+        await _context.InsertAsync(missingOldest, missingOlder, removable);
+        WriteFile(_context.QuarantinePath(removable.Id), 16, Old);
+
+        StorageMaintenanceReport report = await _context.EnforceAsync(options =>
+        {
+            options.ScanFailedRetentionDays = 1;
+            options.MaximumActionsPerPass = 1;
+        });
+
+        Assert.Equal(1, report.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(removable.Id))!.Status);
+        Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(missingOldest.Id))!.Status);
+        Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(missingOlder.Id))!.Status);
+        Assert.Equal(32, await _context.GetChargedBytesAsync(ownerId));
+    }
+
+    [Fact]
     public async Task FailedScanRetention_WithSymlinkedRoot_TouchesNothing()
     {
         Guid ownerId = await _context.CreateOwnerAsync();
