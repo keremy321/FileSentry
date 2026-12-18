@@ -121,10 +121,13 @@ public sealed class FileIngestionService(
             {
                 File.Move(uploadedFile.TempPath, quarantinePath, overwrite: false);
             }
-            catch (IOException exception) when (IsDestinationExists(exception))
+            catch (IOException exception) when (
+                IsDestinationExists(exception)
+                || exception is FileNotFoundException or DirectoryNotFoundException)
             {
-                // Something else created the destination after the probe; it is not ours to
-                // remove, and the move wrote nothing.
+                // The destination already existed, or the source or destination directory was
+                // missing: the move wrote nothing, and whatever is at the destination is not
+                // ours to remove.
                 quarantineMoveAttempted = false;
                 throw;
             }
@@ -411,7 +414,12 @@ public sealed class FileIngestionService(
         }
         catch
         {
-            DeleteIfPresent(tempPath);
+            // A failed CreateNew means the path is not ours to delete.
+            if (tempUpload.Created)
+            {
+                DeleteIfPresent(tempPath);
+            }
+
             throw;
         }
         finally
