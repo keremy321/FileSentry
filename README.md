@@ -269,6 +269,111 @@ misspelled quota settings fail startup instead of falling back to the default.
 Lowering a quota keeps existing files; new uploads are rejected until usage falls.
 There is no usage endpoint yet.
 
+### Storage maintenance
+
+An in-process background service reconciles PostgreSQL records with the stored bytes
+and applies retention. It starts `StartupDelaySeconds` after startup and repeats every
+`IntervalMinutes`. Only one run executes at a time across all API processes, because
+each run holds a PostgreSQL session advisory lock.
+
+Each run takes these steps in order:
+
+1. verify the temp, quarantine, and clean roots (each must be an existing, non-link,
+   readable directory);
+2. remove expired temp files;
+3. check retained records against their bytes (records being scanned and infected
+   records are skipped);
+4. check quarantine and clean for unreferenced bytes;
+5. apply failed-scan retention;
+6. purge deleted records.
+
+| Setting (`StorageMaintenance:`) | Default | Range and meaning |
+|---|---|---|
+| `Enabled` | `true` | Runs the background service |
+| `Mode` | `ReportOnly` | Exactly `ReportOnly` or `Enforce` (case-insensitive); numbers and combinations fail startup |
+| `StartupDelaySeconds` | `300` | 0..86400 |
+| `IntervalMinutes` | `60` | 5..10080 |
+| `MinimumAgeMinutes` | `60` | 15..10080; grace period before an unreferenced or temp file can be acted on |
+| `MaximumActionsPerPass` | `100` | 1..10000; circuit breaker for orphan passes and throttle for retention |
+| `ScanFailedRetentionDays` | `0` | `0` disables; otherwise 1..3650 days after a terminal scan failure |
+| `DeletedRecordRetentionDays` | `0` | `0` disables; otherwise 1..3650 days after deletion |
+
+Compose forwards `FILESENTRY_STORAGE_MAINTENANCE_MODE`,
+`FILESENTRY_SCAN_FAILED_RETENTION_DAYS`, and `FILESENTRY_DELETED_RECORD_RETENTION_DAYS`.
+Unknown or malformed keys fail startup.
+
+`ReportOnly` detects and logs findings without changing files, records, or audit
+events. Review its run summaries before switching to `Enforce`. In `Enforce`,
+maintenance removes uncharged bytes, plus the bytes of failed scans whose
+retention period you enabled:
+
+- **Temp files.** A temp file older than the grace period is removed only if no live
+  upload in this process has registered it and an exclusive non-blocking open
+  succeeds. Every upload holds a shared lock on its temp file for its whole
+  lifetime, so modification time alone never makes a live upload eligible.
+- **Orphaned bytes.** Quarantine or clean bytes with no record, or whose record is
+  `Deleted`, are removed after the grace period and the record re-check. Each
+  removal is audited as `OrphanedStorageRemoved`. If a pass finds more candidates
+  than `MaximumActionsPerPass`, it deletes nothing in that area. Such a count
+  suggests a database restore or a wrong volume rather than a normal crash leftover.
+- **Failed-scan retention.** A terminal `ScanFailed` record older than its retention
+  period is marked `Deleted`, and its charge is released, only under three
+  conditions:
+  - maintenance observed the bytes in the record's own storage area as a
+    single-link regular file with the recorded size and SHA-256;
+  - any copy in the other area is absent or has the same size and SHA-256; such a
+    duplicate is removed first;
+  - maintenance removed the bytes itself, under roots re-verified immediately
+    before and after the removal.
+
+  The removal is audited as `FailedScanRetentionDeleted`. Bytes that are missing
+  from their own area stay charged and are reported, even when a duplicate exists
+  elsewhere, so an unmounted or empty replacement volume cannot release quota.
+  Without a volume-identity check, only a replacement volume holding the identical
+  content at the same generated name would go unnoticed. The owner can still delete
+  such a record. Retention passes over records that are missing, mismatched,
+  unverifiable, or locked, so they never block newer ones. `MaximumActionsPerPass`
+  limits removal attempts, not inspections; a removal that fails part way still
+  counts. A verified record whose unlink keeps failing therefore uses part of that
+  budget on every run and can delay newer records until an operator fixes it; each
+  failure is logged.
+- **Deleted-record purge.** `Deleted` records older than their retention period are
+  removed along with their scan attempts, audited as `DeletedRecordPurged`. Records
+  with an infected scan attempt are kept as evidence. Audit events are never
+  deleted.
+
+Missing bytes, size or content mismatches, misplaced copies, links, hard-linked
+files, special files (FIFOs, sockets, device nodes), and unreadable entries are
+reported but never repaired or removed, and missing bytes stay charged. The only
+copies maintenance removes are those described above. On Linux each entry's type and
+link count are read without following links (`statx`), and only single-link regular
+files are acted on. Entries are classified by their metadata, so an orphan whose
+metadata is readable can be removed even if its contents are not. Maintenance reads
+file contents only to verify the SHA-256 of an eligible failed scan, in `ReportOnly`
+as well as `Enforce`. It opens those copies for read and write to keep writers out,
+so a copy maintenance cannot open that way is reported as unverifiable and stays
+charged. Content mismatches are detected only there. Every completed run logs a
+summary with its correlation ID and finding counts.
+
+Requirements and operating guidance:
+
+- Keep storage on a local Linux filesystem. Live-upload protection uses advisory
+  file locks. .NET ignores some lock failures on network filesystems, and on
+  Windows expired temp files are not reclaimed.
+- The API refuses to start when .NET file locking is disabled
+  (`DOTNET_SYSTEM_IO_DISABLEFILELOCKING` or `System.IO.DisableFileLocking`). Every
+  process sharing a storage root must be this application.
+- After restoring the database or the storage volume, keep `ReportOnly` and
+  retention disabled until the reports show the two agree. Restored storage that
+  is newer than the database looks like orphans.
+- An upload can fail with `500` after its database commit succeeded but before the
+  acknowledgement arrived. The file is then listed and charged. List files before
+  retrying a failed upload, because a retry creates a second charged file.
+  Unresolved rolled-back uploads leave uncharged quarantine bytes (at most one
+  upload each) until an `Enforce` run removes them. They accumulate while
+  maintenance is `ReportOnly`, failing, or held by the circuit breaker, so monitor
+  the `OrphanedFile` count.
+
 Poll the metadata endpoint with the returned ID:
 
 ```powershell
@@ -396,10 +501,10 @@ Dependabot (`.github/dependabot.yml`) proposes weekly grouped updates for NuGet,
 .NET SDK, GitHub Actions, and the Dockerfile base images. Test and scanner image
 digests in workflow files, and Compose images, are updated manually.
 
-CodeQL alerts are reported to code scanning but do not fail the workflow; making
-CI, security, and CodeQL checks required on `main` is a repository-settings
-decision. The hosted runs of the previous single-job workflow were observed passing;
-the hardened workflows still need their first hosted run.
+CodeQL alerts are reported to code scanning but do not fail the workflow. A `main`
+ruleset requires pull requests, all six workflow checks on an up-to-date branch,
+resolved conversations, and code-scanning results without high or higher security
+alerts, and blocks force pushes and deletion.
 
 ## Limitations and residual risk
 
@@ -414,11 +519,14 @@ Additional MVP limitations:
 - ClamAV TCP has no transport security and is safe here only because it has no host
   port mapping and remains on the private Compose network;
 - there is no content disarm, sandbox execution, document preview, usage endpoint,
-  retention worker, public sharing, admin UI/API, or multi-engine scanning;
+  automatic repair of missing or misplaced bytes, public sharing, admin UI/API, or
+  multi-engine scanning;
+- storage maintenance bounds its memory but not its run time: a very large table
+  or directory makes a run proportionally long;
 - there is no distributed rate limiter, message broker, cloud storage, or
   horizontally scaled worker coordination;
 - production deployment must provide TLS, strong external secrets, backups,
-  restricted operating-system permissions, monitoring, and a retention policy.
+  restricted operating-system permissions, monitoring, and chosen retention periods.
 
 Future enhancements are tracked in [the project plan](docs/PROJECT_PLAN.md). A
 repeatable manual walkthrough is in [the demo guide](docs/demo.md).

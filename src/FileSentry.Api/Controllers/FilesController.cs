@@ -144,9 +144,12 @@ public sealed class FilesController(
         }
         catch (Exception exception)
         {
+            // Storage and persistence exceptions can carry generated storage paths in their
+            // messages, so only the exception type and a controlled code are logged.
             logger.LogError(
-                exception,
-                "Secure file ingestion failed. CorrelationId={CorrelationId}",
+                "Secure file ingestion failed ({ExceptionType}). ErrorCode={ErrorCode} CorrelationId={CorrelationId}",
+                exception.GetType().Name,
+                "UPLOAD_FAILED",
                 HttpContext.TraceIdentifier);
             return UploadProblem(new FileIngestionException(
                 StatusCodes.Status500InternalServerError,

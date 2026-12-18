@@ -4,6 +4,7 @@ using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Files;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Scanning;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Correlation;
 using FileSentry.Api.Infrastructure.Options;
@@ -24,6 +25,16 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Live temporary uploads are protected from storage maintenance in other processes by advisory
+// file locks. A process with locking disabled would accept uploads that another process's
+// maintenance could not see, so every FileSentry process must run with locking enabled.
+if (StorageInspector.IsFileLockingDisabled())
+{
+    throw new InvalidOperationException(
+        "FileSentry requires .NET file locking. Unset DOTNET_SYSTEM_IO_DISABLEFILELOCKING and the "
+        + "System.IO.DisableFileLocking runtime switch.");
+}
 
 builder.Services.AddControllers();
 builder.Services.AddOpenApi(options =>
@@ -221,6 +232,17 @@ builder.Services
 builder.Services.AddSingleton<IValidateOptions<StorageQuotaOptions>, StorageQuotaOptionsValidator>();
 
 builder.Services
+    .AddOptions<StorageMaintenanceOptions>()
+    .Bind(
+        builder.Configuration.GetSection(StorageMaintenanceOptions.SectionName),
+        // Fail startup on unknown keys instead of silently running with defaults.
+        binder => binder.ErrorOnUnknownConfiguration = true)
+    .ValidateOnStart();
+builder.Services.AddSingleton<
+    IValidateOptions<StorageMaintenanceOptions>,
+    StorageMaintenanceOptionsValidator>();
+
+builder.Services
     .AddAuthentication(options =>
     {
         options.DefaultAuthenticateScheme = FileSentryAuthenticationDefaults.Scheme;
@@ -333,6 +355,8 @@ builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
 builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
+builder.Services.AddSingleton<ActiveUploadRegistry>();
+builder.Services.AddSingleton<IngestionCommitResolver>();
 builder.Services.AddScoped<AuditEventWriter>();
 builder.Services.AddScoped<StorageQuotaService>();
 builder.Services.AddScoped<FileIngestionService>();
@@ -341,7 +365,11 @@ builder.Services.AddScoped<FileScanWorkflowService>();
 builder.Services.AddScoped<FileScanProcessor>();
 builder.Services.AddScoped<ServiceIdentityProvisioner>();
 builder.Services.AddScoped<DatabaseMigrationRunner>();
+builder.Services.AddScoped<StorageReconciler>();
+builder.Services.AddScoped<StorageRetentionService>();
+builder.Services.AddScoped<StorageMaintenanceRunner>();
 builder.Services.AddHostedService<FileScannerBackgroundService>();
+builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
 
 builder.Services
     .AddHealthChecks()
@@ -359,6 +387,7 @@ _ = app.Services.GetRequiredService<IOptions<AuthenticationRateLimitOptions>>().
 _ = app.Services.GetRequiredService<IOptions<UploadRateLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageQuotaOptions>>().Value;
+_ = app.Services.GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
 _ = app.Services.GetRequiredService<StoragePathProvider>();
 

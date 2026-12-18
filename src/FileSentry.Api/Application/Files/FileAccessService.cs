@@ -157,10 +157,11 @@ public sealed class FileAccessService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            // Filesystem exceptions carry storage paths, so only their type is logged.
             logger.LogDebug(
-                exception,
-                "Opening trusted clean content failed for file record {FileRecordId}.",
-                record.Id);
+                "Opening trusted clean content failed for file record {FileRecordId} ({ExceptionType}).",
+                record.Id,
+                exception.GetType().Name);
             throw ContentUnavailable(record.Id);
         }
     }
@@ -195,10 +196,11 @@ public sealed class FileAccessService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            // Filesystem exceptions carry storage paths, so only their type is logged.
             logger.LogError(
-                exception,
-                "Stored bytes could not be deleted for file record {FileRecordId}.",
-                record.Id);
+                "Stored bytes could not be deleted for file record {FileRecordId} ({ExceptionType}).",
+                record.Id,
+                exception.GetType().Name);
             throw new FileAccessException(
                 StatusCodes.Status500InternalServerError,
                 "FILE_DELETE_FAILED",

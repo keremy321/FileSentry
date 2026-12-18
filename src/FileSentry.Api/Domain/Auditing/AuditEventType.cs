@@ -8,5 +8,8 @@ public enum AuditEventType
     MalwareDetected = 3,
     ScanFailed = 4,
     FileDownloaded = 5,
-    FileDeleted = 6
+    FileDeleted = 6,
+    OrphanedStorageRemoved = 7,
+    FailedScanRetentionDeleted = 8,
+    DeletedRecordPurged = 9
 }

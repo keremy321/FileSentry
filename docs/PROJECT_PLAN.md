@@ -80,7 +80,7 @@ through owner-protected endpoints.
   and direct/transitive NuGet vulnerability audit;
 - no CI dependency on repository secrets or developer User Secrets.
 
-### Storage quotas and supply-chain hardening (current milestone)
+### Storage quotas and supply-chain hardening
 
 - per-owner storage quotas over retained bytes with a startup-validated default and
   per-owner overrides, applying equally to JWT users and the service identity;
@@ -93,6 +93,22 @@ through owner-protected endpoints.
 - SHA-pinned actions, default-deny workflow permissions, and a fail-closed NuGet
   audit gate;
 - CodeQL, Gitleaks, Trivy configuration and image scanning, and Dependabot.
+
+### Storage reconciliation and retention (current milestone)
+
+- in-process storage maintenance, one run at a time across processes, `ReportOnly` by
+  default with explicit `Enforce`;
+- reconciliation of records against temp, quarantine, and clean bytes; removal of
+  uncharged orphans and expired temp files after a grace period, behind a per-area
+  circuit breaker;
+- crash-window hardening of ingestion: per-file advisory lock before any bytes
+  exist, live temp-upload registry and lease handle, and ambiguous-commit
+  resolution that never removes committed bytes;
+- opt-in retention of terminal failed scans (releasing quota only for observed and
+  removed bytes) and purge of old deleted records, keeping infected evidence and
+  every audit event;
+- audit events `OrphanedStorageRemoved`, `FailedScanRetentionDeleted`, and
+  `DeletedRecordPurged`; no schema migration.
 
 ## Architecture and trust boundaries
 
@@ -174,12 +190,14 @@ grows.
 6. v1.1: containerized API and service authentication, C# client SDK, integration
    examples, and SDK `1.1.0-preview.1` release preparation (unpublished).
 
-### Current phase: storage quotas and CI supply-chain hardening
+7. Storage quotas and CI supply-chain hardening.
+
+### Current phase: storage reconciliation and retention
 
 See the milestone summary above. Local verification results and remaining risks are
 recorded in `docs/ai/CURRENT_TASK.md`. NuGet publication, stable `1.1.0`, other
-SDKs, webhooks, retention, cloud storage, and messaging remain later milestones.
-No tag or release is created by this milestone.
+SDKs, webhooks, a usage endpoint, cloud storage, and messaging remain later
+milestones. No tag or release is created by this milestone.
 
 ## Release acceptance criteria
 
@@ -224,9 +242,11 @@ A recorded demo video is intentionally outside the release scope. The written
 - Local storage and the in-process worker target a single application host.
 - ClamAV TCP has no TLS/authentication and is internal-only in the Compose topology.
 - Rate limits are in-process, not distributed.
-- Storage quotas cover committed logical file sizes; there is no orphan/missing-byte
-  reconciler or usage endpoint.
-- There is no retention worker, public sharing, admin API/UI,
+- Storage quotas cover committed logical file sizes; there is no usage endpoint.
+  Storage maintenance reports missing or misplaced bytes but never repairs them.
+- Storage maintenance requires local storage with working advisory file locks, and
+  its run time grows with table and directory size.
+- There is no public sharing, admin API/UI,
   sandbox execution, content disarm, preview, cloud storage, or message broker.
 - Production operations such as TLS termination, managed secrets, backup/restore,
   monitoring, and host hardening are deployment responsibilities.
@@ -235,9 +255,9 @@ A recorded demo video is intentionally outside the release scope. The written
 
 Only after final MVP verification:
 
-- retention policies, a quota usage endpoint, and an ingestion reconciler for
-  orphaned or missing stored bytes;
-- required status checks and code-scanning merge protection on `main`;
+- a quota usage endpoint;
+- storage maintenance metrics, a work or duration budget per run, a volume-identity
+  check, and optional operator-approved repair of misplaced or unpromoted copies;
 - digest-pinned Compose runtime images;
 - removal of the `Microsoft.Bcl.Cryptography` pin once IdentityModel requires a
   patched version;

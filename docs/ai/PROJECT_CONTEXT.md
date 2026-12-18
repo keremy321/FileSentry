@@ -105,6 +105,16 @@ streams quarantine bytes to ClamAV, records attempts, promotes clean files, dele
 infected bytes, retries bounded transient failures, and recovers stale scanning jobs
 after a crash.
 
+### Storage maintenance
+
+A second in-process background service reconciles records with temp, quarantine,
+and clean bytes. It removes uncharged state (expired temp files, orphaned bytes, and
+old deleted records) and, only when retention is enabled, the charged bytes of
+expired failed scans after verifying them. It runs
+`ReportOnly` unless `StorageMaintenance:Mode` is exactly `Enforce`, and only one run
+executes at a time across processes. See the README "Storage maintenance" section
+and `docs/architecture.md`.
+
 ### ClamAV
 
 Health checks use `PING`; scans use `INSTREAM`. No client-controlled storage path is
@@ -190,6 +200,10 @@ The checked-in migrations are:
 5. `AddSecurityAuditEvents`;
 6. `AddOwnerStorageQuotaIndex`.
 
+Storage reconciliation and retention added no migration. The audit types
+`OrphanedStorageRemoved` (7), `FailedScanRetentionDeleted` (8), and
+`DeletedRecordPurged` (9) are stored by name in the existing string column.
+
 The API does not opportunistically auto-migrate. Compose runs the same application
 image once with `--migrate`, applies checked-in migrations, and provisions the
 configured stable passwordless service owner before starting the API.
@@ -213,17 +227,35 @@ configured stable passwordless service owner before starting the API.
     removal is confirmed; ambiguous storage state keeps the file charged.
 11. CI actions are SHA-pinned, images are digest-pinned, workflow tokens default to
     no permissions, and security scanners must prove coverage, not only exit 0.
+12. File records are inserted only by ingestion, while it holds the per-file
+    advisory lock `StorageLockKeys.GetFileKey(id)` and before any bytes for `id`
+    exist. Lock order is owner, then file. Maintenance never blocks: it uses
+    try-locks and `SKIP LOCKED`.
+13. Live temp uploads are protected for their whole lifetime by the in-process
+    `ActiveUploadRegistry` and a shared lease handle. Modification time alone never
+    makes a temp file deletable. The API refuses to start with .NET file locking
+    disabled, and storage must be a local filesystem.
+14. After an ambiguous commit, bytes are removed only on a definite `NotCommitted`.
+    `Unknown` keeps the bytes for maintenance.
+15. Storage maintenance defaults to `ReportOnly`, and retention defaults to
+    disabled. Maintenance never repairs, and never releases quota for bytes it did
+    not observe and remove itself. A missing parent directory is never confirmed
+    absence. Audit events are never purged, and records with infected evidence are
+    never purged.
 
 ## Current verified state
 
 The v1.0 MVP, the v1.1 milestones, and the storage-quota/supply-chain milestone
-implement infrastructure health,
+(merged to `main`) implement infrastructure health,
 Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,
 an all-container Compose topology, a pack-ready .NET client SDK, runnable console
 and ASP.NET integration examples, release-ready preview package metadata and docs,
 per-owner storage quotas, adversarial tests, and hardened GitHub Actions CI with
-CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit, and Dependabot.
+CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit, and Dependabot. `main` is
+protected by a ruleset requiring the six CI and security checks plus code-scanning
+results. Storage reconciliation and retention is the current milestone; see
+`docs/ai/CURRENT_TASK.md`.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The
 final v1.0 local gate passed from an isolated clone with a zero-warning Release
@@ -239,9 +271,8 @@ publishes only the API on loopback by default; PostgreSQL, ClamAV, and named upl
 volumes remain private to the stack. Secrets are supplied externally through the
 ignored `deploy/.env` for local use or an operational secret provider. GitHub
 Actions validates Compose and builds the API image in addition to the existing
-solution gates; hosted runs of that workflow passed on `main` through PR #15. The
-hardened and new security workflows are locally validated but have not yet run on a
-hosted runner.
+solution gates. The hardened CI, security, and CodeQL workflows have passed on
+hosted runners on `main` since PR #16.
 
 The SDK is versioned `1.1.0-preview.1` and intentionally remains unpublished. Its
 safe consumer workflow is upload, wait for a terminal scan status, continue only on
@@ -264,9 +295,11 @@ caller-owned, while downloaded streams own and release their HTTP responses.
   multi-engine scanning, sandbox execution, content disarm, OCR, document preview,
   Kubernetes, or distributed rate limiting.
 - Production TLS, managed secrets, backup/restore, monitoring, host permissions,
-  retention policy, and quota sizing remain operational responsibilities.
-- Quotas cover committed logical file sizes. There is no usage endpoint and no
-  reconciler for orphaned or missing stored bytes after a crash during ingestion.
+  retention periods, and quota sizing remain operational responsibilities.
+- Quotas cover committed logical file sizes. There is no usage endpoint.
+- Storage maintenance reports missing or misplaced bytes but never repairs them.
+  Its memory is bounded but its run time is not. Uncharged orphans from unresolved
+  rolled-back uploads have no aggregate bound while maintenance is not enforcing.
 
 ## Trustworthy completion criteria
 

@@ -345,10 +345,11 @@ public sealed class FileScanWorkflowService(
                 : ScanFailureCode.FileMissing;
             attempt.IsRetryable = attempt.FailureCode == ScanFailureCode.StorageError;
             ApplyFailure(record, attempt, now);
+            // Filesystem exceptions carry storage paths, so only their type is logged.
             logger.LogError(
-                exception,
-                "Clean-file promotion failed for file record {FileRecordId}.",
-                record.Id);
+                "Clean-file promotion failed for file record {FileRecordId} ({ExceptionType}).",
+                record.Id,
+                exception.GetType().Name);
         }
     }
 
@@ -488,10 +489,11 @@ public sealed class FileScanWorkflowService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            // Filesystem exceptions carry storage paths, so only their type is logged.
             logger.LogError(
-                exception,
-                "Infected-byte deletion failed for file record {FileRecordId}.",
-                record.Id);
+                "Infected-byte deletion failed for file record {FileRecordId} ({ExceptionType}).",
+                record.Id,
+                exception.GetType().Name);
             return false;
         }
     }

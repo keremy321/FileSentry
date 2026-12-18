@@ -78,10 +78,11 @@ public sealed class FileScanProcessor(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            // Filesystem exceptions carry storage paths, so only their type is logged.
             logger.LogError(
-                exception,
-                "Quarantined content could not be opened for file record {FileRecordId}.",
-                job.FileRecordId);
+                "Quarantined content could not be opened for file record {FileRecordId} ({ExceptionType}).",
+                job.FileRecordId,
+                exception.GetType().Name);
             result = ClamAvScanResult.Failed(
                 ScanFailureCode.StorageError,
                 isRetryable: true);

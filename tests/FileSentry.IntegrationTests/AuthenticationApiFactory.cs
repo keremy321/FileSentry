@@ -53,6 +53,9 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
 
     public IReadOnlyCollection<string> LogMessages => _logProvider.Messages;
 
+    public IReadOnlyCollection<(string Category, Exception Exception)> LoggedExceptions =>
+        _logProvider.Exceptions;
+
     public string StorageRootPath => _storageRootPath;
 
     public string TempRootPath => Path.Combine(_storageRootPath, "temp");
@@ -85,6 +88,7 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
                 ["UploadRateLimit:PermitLimit"] = "1000",
                 ["UploadRateLimit:WindowSeconds"] = "60",
                 ["ScannerWorker:Enabled"] = "false",
+                ["StorageMaintenance:Enabled"] = "false",
                 ["Storage:RootPath"] = _storageRootPath
             });
         });
