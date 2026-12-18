@@ -331,9 +331,12 @@ retention period you enabled:
   elsewhere, so an unmounted or empty replacement volume cannot release quota.
   Without a volume-identity check, only a replacement volume holding the identical
   content at the same generated name would go unnoticed. The owner can still delete
-  such a record. Retention passes over records that can't be processed, so they
-  never block newer ones. `MaximumActionsPerPass` limits removal attempts, not
-  inspections; a removal that fails part way still counts.
+  such a record. Retention passes over records that are missing, mismatched,
+  unverifiable, or locked, so they never block newer ones. `MaximumActionsPerPass`
+  limits removal attempts, not inspections; a removal that fails part way still
+  counts. A verified record whose unlink keeps failing therefore uses part of that
+  budget on every run and can delay newer records until an operator fixes it; each
+  failure is logged.
 - **Deleted-record purge.** `Deleted` records older than their retention period are
   removed along with their scan attempts, audited as `DeletedRecordPurged`. Records
   with an infected scan attempt are kept as evidence. Audit events are never
@@ -344,9 +347,13 @@ files, special files (FIFOs, sockets, device nodes), and unreadable entries are
 reported but never repaired or removed, and missing bytes stay charged. The only
 copies maintenance removes are those described above. On Linux each entry's type and
 link count are read without following links (`statx`), and only single-link regular
-files are acted on. Maintenance reads file contents only to verify a failed scan's
-SHA-256 before retention removes it. Every completed run logs a summary with its
-correlation ID and finding counts.
+files are acted on. Entries are classified by their metadata, so an orphan whose
+metadata is readable can be removed even if its contents are not. Maintenance reads
+file contents only to verify the SHA-256 of an eligible failed scan, in `ReportOnly`
+as well as `Enforce`. It opens those copies for read and write to keep writers out,
+so a copy maintenance cannot open that way is reported as unverifiable and stays
+charged. Content mismatches are detected only there. Every completed run logs a
+summary with its correlation ID and finding counts.
 
 Requirements and operating guidance:
 

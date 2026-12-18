@@ -40,8 +40,10 @@ bytes and adds opt-in retention, without a schema migration and without changing
 - Failed-scan retention releases a charge only for bytes it observed with the
   recorded size in the record's own area and removed itself, under roots re-verified
   before and after the removal. A copy in the other area must be absent or an exact
-  duplicate. It pages by `(ScanCompletedAtUtc, Id)` and counts only removals against
-  `MaximumActionsPerPass`, so unprocessable records cannot starve newer ones.
+  duplicate. It pages by `(ScanCompletedAtUtc, Id)` and counts only removal attempts
+  against `MaximumActionsPerPass`, so missing, mismatched, unverifiable, or locked
+  records cannot starve newer ones. A verified record whose unlink keeps failing
+  still uses part of the budget on every run.
 - A missing or link parent never confirms absence.
 - `Mode` defaults to `ReportOnly` and must be exactly `ReportOnly` or `Enforce`.
   Retention periods default to 0 (disabled). A per-area circuit breaker deletes no
@@ -100,11 +102,24 @@ bytes and adds opt-in retention, without a schema migration and without changing
   0001-01-01 timestamps) and I3 (temp ownership was kept after the move) were also
   fixed. L7 (scanner, download, and promotion still open stored files directly) is
   documented.
+- Review of those fixes at `8d351c0`: no Critical/High findings; the three
+  mandated properties kept the same verdicts. Fixed with mutation-verified tests:
+  - M6 (Medium): the duplicate-first order used the already-updated storage state,
+    so a `Clean` record's own copy went first; the original state is now captured;
+  - L6: mixed `-infinity` and `0001-01-01` timestamps could alternate pages; the
+    cursor must now strictly advance in PostgreSQL order;
+  - I3: multipart failure paths deleted the temp file a second time; the request's
+    outer cleanup now owns it alone.
+
+  Documented residual risks: persistent unlink failures can delay newer records;
+  ancestor links above the area directories and same-size, same-mtime replacement
+  after hashing require local write access to private storage; `ReportOnly` also
+  hashes eligible failed scans, so run time and I/O grow with the dataset.
 
 ## Verified state
 
 - SDK 10.0.405 restore and Release build: 0 warnings, 0 errors.
-- 237 unit tests and 197 integration tests pass against real PostgreSQL 17 and
+- 237 unit tests and 200 integration tests pass against real PostgreSQL 17 and
   ClamAV Testcontainers with pre-pulled images.
 - Mutation checks:
   - Removing the temp lease, the per-file lock, the resolver's timeout handling, or

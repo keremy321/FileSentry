@@ -113,8 +113,12 @@ infected cleanup as well.
 
 Failed-scan retention walks eligible records in keyset pages ordered by
 `(ScanCompletedAtUtc, Id)`. It locks each row with `FOR UPDATE SKIP LOCKED`; it
-does not use the per-file advisory lock. `MaximumActionsPerPass` limits removals,
-not inspections, so unprocessable records cannot starve newer ones. Temp retention
+does not use the per-file advisory lock. `MaximumActionsPerPass` limits removal
+attempts, not inspections, so missing, mismatched, unverifiable, or locked records
+cannot starve newer ones. A verified record whose unlink keeps failing still uses
+part of the budget on every run. The cursor must strictly advance in PostgreSQL's
+`(timestamptz, uuid)` order, so anomalous timestamps that do not round-trip stop
+the pass instead of repeating pages. Temp retention
 still acts only on the oldest `MaximumActionsPerPass` expired files. Persistently
 locked or unreadable old temp files can therefore delay newer ones.
 
