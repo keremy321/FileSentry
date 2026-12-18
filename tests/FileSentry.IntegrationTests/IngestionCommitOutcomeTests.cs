@@ -68,6 +68,13 @@ public sealed class IngestionCommitOutcomeTests(AuthenticationApiFactory factory
             $"Upload {fileId} was not committed after its commit failed (TimeoutException)",
             StringComparison.Ordinal));
         _context.AssertLogsContainNo();
+        // The controller boundary logs the exception type and a controlled code only: the
+        // exception object (message, stack, storage paths) is never handed to the logger.
+        Assert.Contains(factory.LogMessages, message => message.StartsWith(
+            "Secure file ingestion failed (TimeoutException). ErrorCode=UPLOAD_FAILED",
+            StringComparison.Ordinal));
+        Assert.DoesNotContain(factory.LoggedExceptions, entry =>
+            entry.Category.EndsWith(".FilesController", StringComparison.Ordinal));
     }
 
     [Fact]

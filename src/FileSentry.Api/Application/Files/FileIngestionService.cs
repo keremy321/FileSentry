@@ -117,7 +117,17 @@ public sealed class FileIngestionService(
 
             // Set before the move: a cross-device move can copy and then fail.
             quarantineMoveAttempted = true;
-            File.Move(uploadedFile.TempPath, quarantinePath, overwrite: false);
+            try
+            {
+                File.Move(uploadedFile.TempPath, quarantinePath, overwrite: false);
+            }
+            catch (IOException exception) when (IsDestinationExists(exception))
+            {
+                // Something else created the destination after the probe; it is not ours to
+                // remove, and the move wrote nothing.
+                quarantineMoveAttempted = false;
+                throw;
+            }
             auditWriter.Add(
                 AuditEventType.UploadAccepted,
                 correlationId,
@@ -173,7 +183,12 @@ public sealed class FileIngestionService(
         }
         finally
         {
-            TryDeleteTempFile(tempUpload.Path, correlationId);
+            // A temp path this request never created (CreateNew failed or was never reached)
+            // may belong to someone else.
+            if (tempUpload.Created)
+            {
+                TryDeleteTempFile(tempUpload.Path, correlationId);
+            }
 
             // Only a definite NotCommitted outcome allows removing quarantined bytes. Committed
             // bytes belong to a charged record; Unknown bytes are left for reconciliation,
@@ -340,6 +355,7 @@ public sealed class FileIngestionService(
                     BufferSize = StreamBufferSize,
                     Options = FileOptions.Asynchronous | FileOptions.SequentialScan
                 });
+            tempUpload.MarkCreated();
             tempUpload.OpenLease();
             using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long totalBytes = 0;
@@ -536,6 +552,11 @@ public sealed class FileIngestionService(
         }
     }
 
+    // EEXIST on Unix; ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS on Windows. In each case the
+    // move did not write to the existing destination.
+    private static bool IsDestinationExists(IOException exception) =>
+        exception.HResult is 17 or unchecked((int)0x80070050) or unchecked((int)0x800700B7);
+
     private void TryDeleteTempFile(string tempPath, string correlationId)
     {
         try
@@ -622,6 +643,11 @@ public sealed class FileIngestionService(
         private SafeFileHandle? _lease;
 
         public string Path { get; } = path;
+
+        // True once this request created the file with CreateNew; only then may it delete it.
+        public bool Created { get; private set; }
+
+        public void MarkCreated() => Created = true;
 
         // Read-only with shared access: on Unix .NET takes a shared flock that blocks an
         // exclusive probe, and the sharing flags keep validation and the move working.

@@ -53,6 +53,9 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
 
     public IReadOnlyCollection<string> LogMessages => _logProvider.Messages;
 
+    public IReadOnlyCollection<(string Category, Exception Exception)> LoggedExceptions =>
+        _logProvider.Exceptions;
+
     public string StorageRootPath => _storageRootPath;
 
     public string TempRootPath => Path.Combine(_storageRootPath, "temp");
