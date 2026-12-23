@@ -505,8 +505,8 @@ public sealed class StorageReconciler(
             AuditEventType.OrphanedStorageRemoved,
             run.CorrelationId,
             fileRecordId: candidate.FileId,
-            previousStatus: row?.Status,
-            newStatus: row?.Status);
+            previousStatus: lockedRow?.Status,
+            newStatus: lockedRow?.Status);
         try
         {
             await dbContext.SaveChangesAsync(CancellationToken.None);
