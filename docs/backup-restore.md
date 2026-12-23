@@ -276,6 +276,7 @@ A good restore ends with `Findings=none`. Otherwise the line lists the findings 
 | `MissingBytes` | A record has no file. The files are older than the database, or incomplete |
 | `OrphanedFile` | A file has no record. The files are newer than the database, or there are leftovers of failed uploads. `Enforce` would delete them |
 | `DeletedRecordFile` | A file belongs to a deleted record. `Enforce` would delete it |
+| `InterruptedPromotion` | An unneeded copy of a file, left when the API was stopped while it finished a scan. No file is missing because of it. `Enforce` would delete it once the file itself is verified |
 | `MisplacedCopy`, `UnpromotedCopy`, `DuplicateCopy` | A file is in the wrong directory or in both. The two parts are from different times |
 | `SizeMismatch`, `UnverifiableEntry`, `UnverifiableRoot`, `UnexpectedEntry` | Damaged files, wrong permissions, or foreign files in the volumes |
 | `CircuitOpen` | More unknown files than one run may delete. Almost certainly a wrong backup or volume |

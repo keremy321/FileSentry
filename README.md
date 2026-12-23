@@ -245,7 +245,8 @@ PendingScan -> Scanning -> Clean
 PendingScan / Scanning / Clean / Infected / ScanFailed -> Deleted
 ```
 
-Clean bytes move from quarantine to clean storage. Infected bytes are deleted while
+Clean bytes move from quarantine to clean storage. If the API stops during that move, it
+finishes it after the restart, without a new scan. Infected bytes are deleted while
 safe database metadata remains. Retryable failures remain quarantined; exhausted or
 non-retryable failures remain unavailable. Stale `Scanning` claims are recovered
 after a restart.
@@ -418,6 +419,12 @@ retention period you enabled:
   removal is audited as `OrphanedStorageRemoved`. If a pass finds more candidates
   than `MaximumActionsPerPass`, it deletes nothing in that area. Such a count
   suggests a database restore or a wrong volume rather than a normal crash leftover.
+- **Interrupted promotions.** A clean file is copied to clean storage under a temporary
+  name (`.promoting`). Normally the API removes a leftover copy itself when it resumes. One
+  that remains is reported as `InterruptedPromotion` after the grace period. It is removed
+  only if no process is writing it and the record's own copy has the recorded SHA-256.
+  It is not charged, so quota does not change. The removal is audited as
+  `OrphanedStorageRemoved`, and the copies count toward the same per-pass limit.
 - **Failed-scan retention.** A terminal `ScanFailed` record older than its retention
   period is marked `Deleted`, and its charge is released, only under three
   conditions:
@@ -451,16 +458,18 @@ copies maintenance removes are those described above. On Linux each entry's type
 link count are read without following links (`statx`), and only single-link regular
 files are acted on. Entries are classified by their metadata, so an orphan whose
 metadata is readable can be removed even if its contents are not. Maintenance reads
-file contents only to verify the SHA-256 of an eligible failed scan, in `ReportOnly`
-as well as `Enforce`. It opens those copies for read and write to keep writers out,
-so a copy maintenance cannot open that way is reported as unverifiable and stays
-charged. Content mismatches are detected only there. Every completed run logs a
+file contents only to verify a SHA-256, in `ReportOnly` as well as `Enforce`: of an
+eligible failed scan, and of the file whose interrupted promotion left a copy. It opens
+the failed scan's copies for read and write to keep writers out, so a copy maintenance
+cannot open that way is reported as unverifiable and stays charged. Content mismatches are
+reported only for failed scans. Every completed run logs a
 summary with its correlation ID and finding counts.
 
 Requirements and operating guidance:
 
-- Keep storage on a local Linux filesystem. Live-upload protection uses advisory
-  file locks. .NET ignores some lock failures on network filesystems, and on
+- Keep storage on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or
+  ZFS. FAT and exFAT have none, and clean files then end as `ScanFailed`. Live-upload
+  protection uses advisory file locks. .NET ignores some lock failures on network filesystems, and on
   Windows expired temp files are not reclaimed.
 - The API refuses to start when .NET file locking is disabled
   (`DOTNET_SYSTEM_IO_DISABLEFILELOCKING` or `System.IO.DisableFileLocking`). Every
