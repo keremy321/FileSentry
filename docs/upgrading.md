@@ -107,9 +107,9 @@ for area in quarantine clean; do
 done'
 ```
 
-The second command must finish without an error or a reported difference. It does not copy `temp/`, which holds only
-unfinished uploads, and it does not change `data/`. If it fails part way, fix the cause, remove the
-new storage volumes as shown under [Roll back](#roll-back), and run it again.
+The second command must finish without an error or a reported difference. It does not copy `temp/`,
+which holds only unfinished uploads, and it does not change `data/`. If it fails part way, fix the
+cause, remove the new storage volumes as shown under [Roll back](#roll-back), and run it again.
 
 ## 5. Start the new version
 
@@ -141,8 +141,8 @@ while the API is stopped.
 
 From now on, back up as described in the [backup and restore guide](backup-restore.md).
 
-Keep `data/` and the v1.0.0 backup until you are sure that you will not go back. Then delete both, because
-they still contain user files, also ones that users have deleted since.
+Keep `data/` and the v1.0.0 backup until you are sure that you will not go back. Then delete both,
+because they still contain user files, also ones that users have deleted since.
 
 ## Roll back
 
