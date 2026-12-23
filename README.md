@@ -488,18 +488,22 @@ sample.
 
 All workflows start from `permissions: {}` and grant each job only what it needs.
 Every action is pinned to a full commit SHA, scanner and test images are pinned by
-digest, checkouts do not persist credentials, and every job has a timeout. No
+digest, checkouts do not persist credentials, and every job has a timeout. The
+PostgreSQL and ClamAV versions are set only in `deploy/docker-compose.yml`; CI reads
+them from there, so it tests the exact images that Compose deploys. No
 workflow uses `pull_request_target` or repository secrets.
 
 | Workflow | What it enforces |
 |---|---|
-| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on pre-pulled digest-pinned images, client pack, and formatting. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
+| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
 | `security.yml` | Gitleaks over full history including merge diffs (any finding fails, and a scan that covers no commits fails); Trivy configuration scan (any misconfiguration fails, and the Dockerfile must be covered); Trivy API-image scan (fixable HIGH/CRITICAL vulnerabilities or any embedded secret fails, and OS and application dependency coverage is required). Runs weekly as well. |
 | `codeql.yml` | CodeQL C# `security-extended` analysis built with the pinned SDK, on pushes, pull requests, and weekly. |
 
-Dependabot (`.github/dependabot.yml`) proposes weekly grouped updates for NuGet, the
-.NET SDK, GitHub Actions, and the Dockerfile base images. Test and scanner image
-digests in workflow files, and Compose images, are updated manually.
+Dependabot (`.github/dependabot.yml`) proposes weekly updates for NuGet, the .NET SDK,
+GitHub Actions, the Dockerfile base images, and the Compose images. PostgreSQL major
+upgrades are excluded because they need a data migration. For ClamAV, Dependabot only
+refreshes the digest of the pinned tag, because it cannot order `_base` tags; new ClamAV
+versions, and the scanner images in `security.yml`, are updated manually.
 
 CodeQL alerts are reported to code scanning but do not fail the workflow. A `main`
 ruleset requires pull requests, all six workflow checks on an up-to-date branch,

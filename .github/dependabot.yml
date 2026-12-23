@@ -89,6 +89,26 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
+  # deploy/docker-compose.yml. CI tests the images named there, so each proposed update is
+  # tested before it merges. A PostgreSQL major upgrade needs a data migration. Dependabot
+  # cannot order ClamAV "_base" tags: it refreshes the digest of the pinned tag, but a new
+  # ClamAV version must be set by hand.
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "fix(deps)"
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

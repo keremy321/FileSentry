@@ -18,12 +18,10 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_NOLOGO: true
   NUGET_XMLDOC_MODE: skip
-  # Integration-test images pinned by exact tag and digest. The prepare step re-tags
-  # them to the tags referenced by the test fixtures, and the test step forbids
-  # Testcontainers from pulling, so a floating tag can never be used instead.
-  POSTGRES_IMAGE: postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+  # Tags referenced by the test fixtures. The prepare step points them at the
+  # digest-pinned images from deploy/docker-compose.yml, and the test step forbids
+  # Testcontainers from pulling, so the tests always run on the images Compose deploys.
   POSTGRES_TEST_TAG: postgres:17
-  CLAMAV_IMAGE: clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7
   CLAMAV_TEST_TAG: clamav/clamav:1.4_base
 
 defaults:
@@ -78,12 +76,37 @@ jobs:
           FILESENTRY_SERVICE_API_KEY: ci-only-service-key-at-least-32-bytes
         run: docker compose -f deploy/docker-compose.yml config --quiet
 
+      # The Compose file is the only place that names the image versions. Variables are
+      # not interpolated, so an image that depends on the environment is rejected too.
+      # The tag patterns keep each image in the release series its test tag stands for;
+      # moving to a new series means changing them and the test fixtures deliberately.
       - name: Prepare integration test images
         run: |
-          docker pull "$POSTGRES_IMAGE"
-          docker tag "$POSTGRES_IMAGE" "$POSTGRES_TEST_TAG"
-          docker pull "$CLAMAV_IMAGE"
-          docker tag "$CLAMAV_IMAGE" "$CLAMAV_TEST_TAG"
+          config="$(docker compose -f deploy/docker-compose.yml config --no-interpolate --format json)"
+
+          third_party="$(jq -r '[.services | to_entries[] | select(.value.build == null) | .key] | sort | join(" ")' <<< "$config")"
+          if [ "$third_party" != "clamav postgresql" ]; then
+            echo "::error title=Compose images::Expected exactly the third-party services 'clamav postgresql', found '${third_party}'. Every third-party image must be pinned and tested here."
+            exit 1
+          fi
+
+          pinned_image() {
+            local service="$1" tag_pattern="$2" image
+            image="$(jq -r --arg service "$service" '.services[$service].image' <<< "$config")"
+            if [[ ! "$image" =~ ^${tag_pattern}@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error title=Compose images::Service '${service}' uses '${image}', which is not an exact tag matching '${tag_pattern}' plus a sha256 digest." >&2
+              return 1
+            fi
+            echo "$image"
+          }
+
+          postgres_image="$(pinned_image postgresql 'postgres:17\.[0-9]+')"
+          clamav_image="$(pinned_image clamav 'clamav/clamav:1\.4\.[0-9]+_base')"
+
+          docker pull "$postgres_image"
+          docker tag "$postgres_image" "$POSTGRES_TEST_TAG"
+          docker pull "$clamav_image"
+          docker tag "$clamav_image" "$CLAMAV_TEST_TAG"
 
       - name: Build solution
         run: dotnet build FileSentry.slnx --configuration Release --no-restore
