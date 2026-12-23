@@ -84,6 +84,7 @@ jobs:
       group: container-release-publish
       cancel-in-progress: false
     permissions:
+      actions: read # read the environment and the approval
       attestations: read # verify the candidate
       contents: read
       packages: write # add the version tag in GHCR
@@ -94,6 +95,12 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
+
+      # "Re-run failed jobs" skips the verify job.
+      - name: Check the approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-image.sh check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"
 
       - name: Install ORAS
         run: |
@@ -139,6 +146,7 @@ jobs:
           COMMIT: ${{ needs.verify.outputs.commit }}
           DIGEST: ${{ needs.verify.outputs.digest }}
         run: |
+          .github/scripts/release-image.sh check-tag "$GITHUB_REF_NAME"
           notes="$RUNNER_TEMP/release-notes.md"
           .github/scripts/release-image.sh release-notes "$GITHUB_REPOSITORY" "$COMMIT" "$IMAGE" "$GITHUB_REF_NAME" "$DIGEST" > "$notes"
           cat "$notes" >> "$GITHUB_STEP_SUMMARY"

@@ -12,7 +12,9 @@ on:
       - .github/scripts/test-release-image.sh
       - .github/workflows/release-candidate.yml
       - .github/workflows/release.yml
+      - deploy/.env.example
       - deploy/docker-compose.published.yml
+      - deploy/docker-compose.yml
   workflow_dispatch:
     inputs:
       commit:
@@ -50,6 +52,7 @@ jobs:
     permissions:
       actions: read # read workflow results and the environment
       contents: read
+      security-events: read # read code scanning results
 
     steps:
       - name: Check out repository with full history
@@ -71,7 +74,7 @@ jobs:
           .github/scripts/release-image.sh check-commit "$COMMIT"
 
       # A dry run only reports what would stop a publication.
-      - name: Check the required jobs and the environment
+      - name: Check the required jobs, the scan results, and the environment
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,6 +82,7 @@ jobs:
         run: |
           status=0
           .github/scripts/release-image.sh check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA" || status=1
+          .github/scripts/release-image.sh check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA" || status=1
           .github/scripts/release-image.sh check-environment "$GITHUB_REPOSITORY" container-release || status=1
           if [ "$MODE" = dry-run ] && [ "$status" -ne 0 ]; then
             echo "::warning title=Container release::This commit cannot be published yet. The dry run continues."
@@ -105,6 +109,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
       digest: ${{ steps.scan.outputs.digest }}
 
     steps:
@@ -124,11 +129,13 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Scanned image: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
-      # A run can wait up to 30 days for its approval.
+      # A run can wait up to 30 days for its approval. A repeated run cannot replace an artifact, so
+      # each attempt has its own name, and the next jobs use the id.
       - name: Keep the scanned bytes for the next jobs
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: candidate
+          name: candidate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate
           if-no-files-found: error
           compression-level: 0
@@ -152,7 +159,8 @@ jobs:
       - name: Download the scanned bytes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: candidate
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/candidate
 
       - name: Install ORAS
@@ -184,11 +192,12 @@ jobs:
       group: container-release-publish
       cancel-in-progress: false
     permissions:
-      actions: read # read workflow results
+      actions: read # read workflow results, the environment, and the approval
       attestations: write # store the signed provenance and SBOM
       contents: read
       id-token: write # sign the attestations
       packages: write # push the candidate to GHCR
+      security-events: read # read code scanning results
 
     steps:
       - name: Check out repository
@@ -196,16 +205,21 @@ jobs:
         with:
           persist-credentials: false
 
-      # A weekly scan may have failed while the run was waiting for its approval.
-      - name: Check the required jobs again
+      # "Re-run failed jobs" skips the preflight job, and a weekly scan may have failed while the run
+      # was waiting for its approval.
+      - name: Check the approval, the required jobs, and the scan results
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/release-image.sh check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+        run: |
+          .github/scripts/release-image.sh check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"
+          .github/scripts/release-image.sh check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          .github/scripts/release-image.sh check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
       - name: Download the scanned bytes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: candidate
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/candidate
 
       - name: Install ORAS

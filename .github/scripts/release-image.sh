@@ -17,7 +17,11 @@ Usage: release-image.sh <command> [arguments]
   check-commit <commit>                          HEAD is this commit and it is on main
   check-tag <version-tag>                        the tag is a version and still points to HEAD
   check-required-jobs <repository> <commit>      all tests and scans passed for this commit
-  check-environment <repository> <environment>   the environment requires a reviewer
+  check-code-scanning <repository> <commit>      the scans of this commit reported nothing
+  check-environment <repository> <environment>   the environment is protected
+  check-approval <repository> <environment> <run-id>
+                                                 the owner approved this run, and the environment
+                                                 is still protected
   build <layout>                                 build HEAD once, as an OCI layout
   scan <layout> <output-directory>               scan, write the SBOM, and print the digest
   push-candidate <layout> <image> <digest>       copy the exact bytes and print the digest read back
@@ -54,6 +58,16 @@ required_jobs=(
   'codeql.yml|Analyze (C#)'
   'upgrade.yml|Upgrade from v1.0.0'
 )
+
+# <tool>|<category>. A scan job succeeds even when it reports alerts, so the results count too.
+required_scans=(
+  'CodeQL|/language:csharp'
+  'Trivy|trivy-config'
+  'Trivy|trivy-image'
+)
+
+# The only account whose approval counts.
+release_approver=keremy321
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -166,14 +180,59 @@ check_required_jobs() {
   log "All ${#required_jobs[@]} required jobs passed for commit $commit."
 }
 
-# GitHub creates a missing environment without any protection when a job uses it.
+# The newest analysis of every scan of the commit on main must be complete and empty.
+check_code_scanning() {
+  local repository="$1" commit="$2" analyses entry result problems=0
+  require_commit "$commit"
+  analyses="$(gh api --method GET "repos/$repository/code-scanning/analyses" \
+    --raw-field ref=refs/heads/main --field per_page=100)" || fail "The code scanning results could not be read."
+
+  for entry in "${required_scans[@]}"; do
+    result="$(jq --raw-output --arg commit "$commit" --arg tool "${entry%%|*}" --arg category "${entry#*|}" '
+      [.[] | select(.commit_sha == $commit and .ref == "refs/heads/main")
+        | select(.tool.name == $tool and .category == $category)]
+      | max_by(.created_at)
+      | if . == null then "missing"
+        elif .error != "" then "error"
+        elif .results_count != 0 then "\(.results_count) result(s)"
+        else "clean" end' <<< "$analyses")" || fail "The code scanning results are unreadable."
+    log "$result   ${entry/|/: }"
+    if [[ "$result" != clean ]]; then problems=$((problems + 1)); fi
+  done
+
+  ((problems == 0)) || fail "$problems code scanning result(s) are not clean for commit $commit."
+}
+
+# Prints the id of the environment. GitHub creates a missing environment without any protection
+# when a job uses it, so its existence alone proves nothing.
 check_environment() {
   local environment
   environment="$(gh api "repos/$1/environments/$2")" \
     || fail "The environment '$2' does not exist or cannot be read. Create it as docs/releasing.md describes."
-  jq --exit-status 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' \
-    <<< "$environment" > /dev/null || fail "The environment '$2' has no required reviewer."
-  log "The environment '$2' requires a reviewer."
+  jq --exit-status --arg approver "$release_approver" 'any(.protection_rules[];
+      .type == "required_reviewers" and any(.reviewers[]; .type == "User" and .reviewer.login == $approver))' \
+    <<< "$environment" > /dev/null || fail "$release_approver is not a required reviewer of the environment '$2'."
+  jq --exit-status '.can_admins_bypass == false' <<< "$environment" > /dev/null \
+    || fail "Administrators can bypass the protection of the environment '$2'."
+  jq --exit-status '.deployment_branch_policy.custom_branch_policies == true' <<< "$environment" > /dev/null \
+    || fail "The environment '$2' is not limited to selected branches and tags."
+  log "The environment '$2' is protected."
+  jq --exit-status .id <<< "$environment"
+}
+
+# "Re-run failed jobs" skips the earlier checks, so the publishing job calls this itself. GitHub
+# does not tell which attempt an approval belongs to. An approval from an earlier attempt is
+# therefore not enough alone: the environment must also be protected now, so that GitHub asks
+# again in every attempt, and it must be the same environment, not one that was created again.
+check_approval() {
+  local repository="$1" environment="$2" run_id="$3" environment_id approvals
+  environment_id="$(check_environment "$repository" "$environment")"
+  approvals="$(gh api "repos/$repository/actions/runs/$run_id/approvals")" \
+    || fail "The approvals of this run could not be read."
+  jq --exit-status --arg approver "$release_approver" --argjson id "$environment_id" '
+    any(.[]; .state == "approved" and .user.login == $approver and any(.environments[]; .id == $id))' \
+    <<< "$approvals" > /dev/null || fail "$release_approver has not approved this run for the environment '$environment'."
+  log "$release_approver approved this run for the environment '$environment'."
 }
 
 # --- Build and scan -------------------------------------------------------------------------------
@@ -206,7 +265,7 @@ layout_digest() {
 }
 
 build() {
-  local layout="$1" commit builder
+  local layout="$1" commit builder digest
   [[ ! -e "$layout" ]] || fail "$layout already exists. A candidate is built only once."
   cd "$repository_root"
   [[ -z "$(git status --porcelain)" ]] || fail "The working tree has changes that are not part of the commit."
@@ -226,7 +285,8 @@ build() {
     --label "org.opencontainers.image.revision=$commit" \
     --label "org.opencontainers.image.version=$commit" \
     --output "type=oci,dest=$layout,tar=false" . >&2
-  log "Built commit $commit as $(layout_digest "$layout")."
+  digest="$(layout_digest "$layout")"
+  log "Built commit $commit as $digest."
 }
 
 # Uses the scanner, the options, and the policy of security.yml, on the exact bytes that are
@@ -431,7 +491,8 @@ gh attestation verify oci://$image@$digest \\
   --repo $repository \\
   --signer-workflow $repository/$candidate_workflow \\
   --source-ref refs/heads/main \\
-  --source-digest $commit
+  --source-digest $commit \\
+  --deny-self-hosted-runners
 \`\`\`
 
 To run it with Docker Compose, see
@@ -467,6 +528,8 @@ case "$command" in
   check-commit) run 1 check_commit "$@" ;;
   check-tag) run 1 check_tag "$@" ;;
   check-required-jobs) run 2 check_required_jobs "$@" ;;
+  check-code-scanning) run 2 check_code_scanning "$@" ;;
+  check-approval) run 3 check_approval "$@" ;;
   check-environment) run 2 check_environment "$@" ;;
   build) run 1 build "$@" ;;
   scan) run 2 scan "$@" ;;

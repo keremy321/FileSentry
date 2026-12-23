@@ -9,8 +9,11 @@ set -Eeuo pipefail
 shopt -s inherit_errexit
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-release="$repository_root/.github/scripts/release-image.sh"
+workflows="$repository_root/.github/workflows"
 work_dir="$(mktemp --directory)"
+
+# The tests also run inside a workflow. Its event and settings must not change the results.
+for variable in "${!GITHUB_@}" "${!FILESENTRY_@}" "${!COMPOSE_@}"; do unset "$variable"; done
 registry="filesentry-release-test-$$"
 trap 'docker rm --force "$registry" > /dev/null 2>&1; rm --recursive --force "$work_dir"' EXIT
 
@@ -45,6 +48,20 @@ refuses() {
 equals() { [[ "$1" == "$2" ]] || fail "expected '$2' but got '$1'"; }
 
 # --- Fakes and fixtures ---------------------------------------------------------------------------
+
+git_as_test() { git -c user.name=test -c user.email=test@example.test -c commit.gpgSign=false -c tag.gpgSign=false "$@"; }
+
+# The script runs from a small repository of its own, so the tests do not depend on the state of
+# the real one.
+fixture="$work_dir/fixture"
+mkdir -p "$fixture/.github/workflows"
+cp --recursive "$repository_root/.github/scripts" "$fixture/.github/scripts"
+cp "$workflows/security.yml" "$fixture/.github/workflows"
+git init --quiet "$fixture"
+git -C "$fixture" add .
+git_as_test -C "$fixture" commit --quiet --message fixture
+head="$(git -C "$fixture" rev-parse HEAD)"
+release="$fixture/.github/scripts/release-image.sh"
 
 # Usage: create_layout <directory> <content> [architecture]. Prints the digest.
 create_layout() {
@@ -149,7 +166,6 @@ refuses "all digests are empty" "The digests are not identical." \
 
 # --- Commit and tag ------------------------------------------------------------------------------------
 
-git_as_test() { git -c user.name=test -c user.email=test@example.test -c commit.gpgSign=false -c tag.gpgSign=false "$@"; }
 git init --quiet --bare "$work_dir/origin.git"
 git clone --quiet "$work_dir/origin.git" "$work_dir/clone" 2> /dev/null
 in_clone() { (cd "$work_dir/clone" && "$@"); }
@@ -189,7 +205,7 @@ refuses "a tag that points to another commit" "does not point to" in_clone "$rel
 required="$(sed --quiet "s/^  '\([a-z]*\.yml|.*\)'$/\1/p" "$release")"
 [[ "$(wc --lines <<< "$required")" -ge 8 ]] || fail "The required jobs could not be read from release-image.sh."
 while IFS='|' read -r file job; do
-  grep --quiet --line-regexp --fixed-strings -e "    name: $job" "$repository_root/.github/workflows/$file" \
+  grep --quiet --line-regexp --fixed-strings -e "    name: $job" "$workflows/$file" \
     || fail "$file has no job named '$job'."
 done <<< "$required"
 
@@ -231,25 +247,207 @@ create_runs '.[0].head_branch = "side"'
 refuses "only a run on another branch exists" "3 required job(s) did not pass" "${check_jobs[@]}"
 create_runs '.[0].head_sha = "0000000000000000000000000000000000000000"'
 refuses "only a run for another commit exists" "3 required job(s) did not pass" "${check_jobs[@]}"
+create_runs '.[0].head_repository.full_name = "example/fork"'
+refuses "only a run in a fork exists" "3 required job(s) did not pass" "${check_jobs[@]}"
+create_runs '.' '.[0].head_sha = "0000000000000000000000000000000000000000"'
+refuses "a job ran for another commit" "1 required job(s) did not pass" "${check_jobs[@]}"
 create_runs '. + [.[0] | .id = 999 | .run_started_at = "2026-01-03T00:00:00Z"]'
 echo '{"jobs":[]}' > "$GH_FAKE/repos_example_project_actions_runs_999_jobs.json"
 refuses "a newer run hides an older success" "3 required job(s) did not pass" "${check_jobs[@]}"
 rm "$GH_FAKE/repos_example_project_actions_workflows_ci.yml_runs.json"
 refuses "the runs cannot be read" "could not be read" "${check_jobs[@]}"
 
-environment_file="$GH_FAKE/repos_example_project_environments_container-release.json"
+# Usage: create_analyses [jq change]
+create_analyses() {
+  jq --null-input --arg commit "$commit" "
+    [{name: \"CodeQL\", category: \"/language:csharp\"}, {name: \"Trivy\", category: \"trivy-config\"},
+      {name: \"Trivy\", category: \"trivy-image\"}]
+    | map({tool: {name}, category, commit_sha: \$commit, ref: \"refs/heads/main\", error: \"\",
+        results_count: 0, created_at: \"2026-01-02T00:00:00Z\"})
+    | ${1:-.}" > "$GH_FAKE/repos_example_project_code-scanning_analyses.json"
+}
+check_scans=("$release" check-code-scanning "$repository" "$commit")
+
+create_analyses
+succeeds "all scans are clean" "${check_scans[@]}"
+for index in 0 1 2; do
+  create_analyses ".[$index].results_count = 1"
+  refuses "scan $index has an alert" "1 code scanning result(s) are not clean" "${check_scans[@]}"
+  create_analyses "del(.[$index])"
+  refuses "scan $index is missing" "1 code scanning result(s) are not clean" "${check_scans[@]}"
+done
+create_analyses '.[0].error = "incomplete"'
+refuses "a scan has an error" "1 code scanning result(s) are not clean" "${check_scans[@]}"
+create_analyses '.[0].commit_sha = "0000000000000000000000000000000000000000"'
+refuses "a scan of another commit" "1 code scanning result(s) are not clean" "${check_scans[@]}"
+create_analyses '.[0].ref = "refs/pull/1/merge"'
+refuses "a scan of a pull request" "1 code scanning result(s) are not clean" "${check_scans[@]}"
+create_analyses '[.[0] | .results_count = 2 | .created_at = "2026-01-03T00:00:00Z"] + .'
+refuses "a newer scan hides an older clean one" "1 code scanning result(s) are not clean" "${check_scans[@]}"
+rm "$GH_FAKE/repos_example_project_code-scanning_analyses.json"
+refuses "the scan results cannot be read" "could not be read" "${check_scans[@]}"
+
+# Usage: create_environment [jq change]
+create_environment() {
+  jq --null-input "{id: 7, can_admins_bypass: false,
+      deployment_branch_policy: {protected_branches: false, custom_branch_policies: true},
+      protection_rules: [{type: \"branch_policy\"}, {type: \"required_reviewers\",
+        reviewers: [{type: \"User\", reviewer: {login: \"keremy321\"}}]}]}
+    | ${1:-.}" > "$GH_FAKE/repos_example_project_environments_container-release.json"
+}
+# Usage: create_approvals [jq change]
+create_approvals() {
+  jq --null-input "[{state: \"approved\", user: {login: \"keremy321\"},
+    environments: [{id: 7, name: \"container-release\"}]}] | ${1:-.}" \
+    > "$GH_FAKE/repos_example_project_actions_runs_5_approvals.json"
+}
 check_environment=("$release" check-environment "$repository" container-release)
+check_approval=("$release" check-approval "$repository" container-release 5)
+
+create_approvals
 refuses "the environment does not exist" "does not exist or cannot be read" "${check_environment[@]}"
-echo '{"protection_rules":[{"type":"branch_policy"}]}' > "$environment_file"
-refuses "the environment has no reviewer" "has no required reviewer" "${check_environment[@]}"
-echo '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User"}]}]}' > "$environment_file"
-succeeds "the environment has a reviewer" "${check_environment[@]}"
+refuses "an approval without an environment" "does not exist or cannot be read" "${check_approval[@]}"
+create_environment
+succeeds "the environment is protected" "${check_environment[@]}"
+succeeds "the owner approved the run" "${check_approval[@]}"
+
+# Usage: refuses_environment <description> <expected message> <jq change>. A deleted environment that
+# GitHub created again looks like the first case; an approval must not count for any of them.
+refuses_environment() {
+  create_environment "$3"
+  refuses "$1" "$2" "${check_environment[@]}"
+  refuses "an approval, but $1" "$2" "${check_approval[@]}"
+}
+not_reviewer="is not a required reviewer"
+refuses_environment "the environment has no protection" "$not_reviewer" \
+  '.protection_rules = [] | .deployment_branch_policy = null | .can_admins_bypass = true'
+refuses_environment "the reviewer rule is empty" "$not_reviewer" '.protection_rules[1].reviewers = []'
+refuses_environment "only another user is a reviewer" "$not_reviewer" \
+  '.protection_rules[1].reviewers[0].reviewer.login = "someone"'
+refuses_environment "administrators can bypass the environment" "Administrators can bypass" '.can_admins_bypass = true'
+refuses_environment "the bypass setting is unknown" "Administrators can bypass" 'del(.can_admins_bypass)'
+refuses_environment "all branches may use the environment" "not limited to selected branches" \
+  '.deployment_branch_policy = null'
+create_environment '.id = 8'
+refuses "an approval of an environment that was created again" "has not approved" "${check_approval[@]}"
+
+create_environment
+create_approvals '[]'
+refuses "nobody approved the run" "has not approved" "${check_approval[@]}"
+create_approvals '.[0].state = "rejected"'
+refuses "the owner rejected the run" "has not approved" "${check_approval[@]}"
+create_approvals '.[0].user.login = "someone"'
+refuses "another user approved the run" "has not approved" "${check_approval[@]}"
+create_approvals '.[0].environments[0] = {id: 9, name: "nuget-preview"}'
+refuses "the owner approved another environment" "has not approved" "${check_approval[@]}"
+rm "$GH_FAKE/repos_example_project_actions_runs_5_approvals.json"
+refuses "the approvals cannot be read" "could not be read" "${check_approval[@]}"
+
+# --- Build and scan ------------------------------------------------------------------------------------------
+
+# The fake docker behaves like the real one where it matters: without the right options, the build
+# gives another platform or an index with an attestation manifest. A scan prints prepared reports.
+mkdir "$work_dir/fake-docker"
+cat > "$work_dir/fake-docker/docker" << 'DOCKER'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$DOCKER_FAKE/calls"
+case "$*" in
+  'buildx build '*)
+    layout="$(sed 's/.*--output type=oci,dest=\([^,]*\),tar=false.*/\1/' <<< "$*")"
+    if [[ "$*" == *' --platform linux/amd64 '* ]]; then source=layout; else source=arm; fi
+    mkdir -p "$(dirname "$layout")"
+    cp --recursive "$DOCKER_FAKE/$source" "$layout"
+    if [[ "$*" != *' --provenance=false '* || "$*" != *' --sbom=false '* ]]; then
+      jq '.manifests += .manifests' "$layout/index.json" > "$DOCKER_FAKE/index"
+      mv "$DOCKER_FAKE/index" "$layout/index.json"
+    fi
+    ;;
+  'run '*' --format json '*) cat "$DOCKER_FAKE/report" ;;
+  'run '*' --format cyclonedx') cat "$DOCKER_FAKE/sbom" ;;
+  'buildx create '* | 'buildx rm '*) ;;
+  *) echo "unexpected docker call: $*" >&2; exit 1 ;;
+esac
+DOCKER
+chmod +x "$work_dir/fake-docker/docker"
+with_fake_docker() { DOCKER_FAKE="$work_dir" PATH="$work_dir/fake-docker:$PATH" "$@"; }
+
+arm="$(create_layout "$work_dir/arm" "arm content" arm64)"
+build=(with_fake_docker "$release" build)
+succeeds "a clean commit is built" "${build[@]}" "$work_dir/built/image"
+equals "$(grep --count '^buildx build ' "$work_dir/calls")" 1
+grep --quiet --fixed-strings -e "--label org.opencontainers.image.revision=$head " "$work_dir/calls" \
+  || fail "The image does not name its commit."
+refuses "a second build of the candidate" "is built only once" "${build[@]}" "$work_dir/built/image"
+echo change > "$fixture/untracked"
+refuses "a tree with other changes" "not part of the commit" "${build[@]}" "$work_dir/built/other"
+rm "$fixture/untracked"
+
+config_digest="$(jq --raw-output .config.digest "$work_dir/layout/blobs/sha256/${digest#sha256:}")"
+# Usage: create_reports [jq change of the scan report] [jq change of the SBOM]
+create_reports() {
+  jq --null-input --arg id "$config_digest" "{Metadata: {OS: {Family: \"ubuntu\"}, ImageID: \$id}, Results: [
+      {Class: \"os-pkgs\", Target: \"ubuntu\"},
+      {Class: \"lang-pkgs\", Type: \"dotnet-core\", Target: \"app/FileSentry.Api.deps.json\"}]}
+    | ${1:-.}" > "$work_dir/report"
+  jq --null-input --arg id "$config_digest" "{bomFormat: \"CycloneDX\", components: [{name: \"curl\"}],
+      metadata: {component: {properties: [{name: \"aquasecurity:trivy:ImageID\", value: \$id}]}}}
+    | ${2:-.}" > "$work_dir/sbom"
+}
+scan=(with_fake_docker "$release" scan "$work_dir/layout" "$work_dir/scanned")
+
+create_reports
+succeeds "a clean image passes the scan" "${scan[@]}"
+equals "$output" "$digest"
+create_reports '.Results[0].Vulnerabilities = [{Severity: "HIGH", VulnerabilityID: "CVE-0000-0000"}]'
+refuses "an image with a fixable vulnerability" "1 fixable HIGH/CRITICAL" "${scan[@]}"
+create_reports '.Results = []'
+refuses "a scan that covered nothing" "the scan is incomplete" "${scan[@]}"
+create_reports '.Metadata.ImageID = "sha256:other"'
+refuses "a scan report for another image" "The scan report describes another image" "${scan[@]}"
+create_reports '.' '.metadata.component.properties[0].value = "sha256:other"'
+refuses "an SBOM of another image" "The SBOM describes another image" "${scan[@]}"
+create_reports '.' '.components = []'
+refuses "an empty SBOM" "The SBOM is empty" "${scan[@]}"
+create_reports
+sed --in-place 's|^\(  TRIVY_IMAGE: [^@]*\)@.*|\1|' "$fixture/.github/workflows/security.yml"
+refuses "a Trivy image without a digest" "does not name a pinned Trivy image" "${scan[@]}"
+git -C "$fixture" checkout --quiet -- .
+
+# Usage: refuses_layout <description> <expected message> <command that changes the copy in $1>
+refuses_layout() {
+  rm --recursive --force "$work_dir/changed"
+  cp --recursive "$work_dir/layout" "$work_dir/changed"
+  bash -euo pipefail -c "$3" _ "$work_dir/changed" "${digest#sha256:}"
+  refuses "$1" "$2" with_fake_docker "$release" scan "$work_dir/changed" "$work_dir/scanned"
+}
+# shellcheck disable=SC2016
+{
+  refuses_layout "a layout with two manifests" "exactly one image manifest" \
+    'jq ".manifests += .manifests" "$1/index.json" > "$1/new"; mv "$1/new" "$1/index.json"'
+  refuses_layout "a layout with an index" "exactly one image manifest" \
+    'jq ".manifests[0].mediaType = \"application/vnd.oci.image.index.v1+json\"" "$1/index.json" > "$1/new"
+     mv "$1/new" "$1/index.json"'
+  refuses_layout "a layout without its layer" "is missing from the OCI layout" \
+    'rm "$1/blobs/sha256/$(jq --raw-output ".layers[0].digest" "$1/blobs/sha256/$2" | cut --characters=8-)"'
+  refuses_layout "a layout without its manifest" "The manifest is missing" 'rm "$1/blobs/sha256/$2"'
+}
+
+mkdir "$work_dir/fake-curl"
+cat > "$work_dir/fake-curl/curl" << 'CURL'
+#!/usr/bin/env bash
+while [[ "$1" != --output ]]; do shift; done
+echo 'another download' > "$2"
+CURL
+chmod +x "$work_dir/fake-curl/curl"
+refuses "an ORAS download with another checksum" "ORAS has an unexpected checksum" \
+  env "PATH=$work_dir/fake-curl:$PATH" "$release" install-oras "$work_dir/oras"
+[[ ! -e "$work_dir/oras" ]] || fail "The refused ORAS download was installed."
 
 # --- Candidate --------------------------------------------------------------------------------------------
 
 address="$("$release" start-registry "$registry")"
 image="$address/example/api"
-head="$(git -C "$repository_root" rev-parse HEAD)" # push-candidate looks for a candidate of HEAD.
 
 refuses "a candidate that is not the scanned image" "The candidate is not the scanned image" \
   "$release" push-candidate "$work_dir/layout" "$image" "$other"
@@ -259,7 +457,6 @@ for blob in "$work_dir"/tampered/blobs/sha256/*; do
 done
 refuses "a candidate with a changed layer" "does not match its digest" \
   "$release" push-candidate "$work_dir/tampered" "$image" "$digest"
-arm="$(create_layout "$work_dir/arm" "arm content" arm64)"
 refuses "a candidate for another platform" "not for linux/amd64" \
   "$release" push-candidate "$work_dir/arm" "$image" "$arm"
 refuses "nothing was published by the refused runs" "error: 404" \
@@ -270,6 +467,19 @@ succeeds "the pushed candidate is read back with the same digest" \
 equals "$output" "$digest"
 succeeds "the candidate tag is added" "$release" tag-candidate "$image" "$head" "$digest"
 succeeds "a repeated push of the same candidate" "$release" push-candidate "$work_dir/layout" "$image" "$digest"
+# A registry that answers with another image than the one that was pushed.
+cat > "$work_dir/bin/oras" << ORAS
+#!/usr/bin/env bash
+if [[ "\$*" == *--to-oci-layout* ]]; then cp --recursive "$work_dir/other" "\${!#}"; else exec "$real_oras" "\$@"; fi
+ORAS
+chmod +x "$work_dir/bin/oras"
+succeeds "the digest is read back and not assumed" "$release" push-candidate "$work_dir/layout" "$image" "$digest"
+equals "$output" "$other"
+"$release" tag-candidate "$image" "$commit" "$digest" 2> /dev/null
+attest "$digest" "$commit"
+refuses "a candidate that is read back with another digest" "The digests are not identical." \
+  "$release" find-candidate "$repository" "$commit" "$image"
+rm "$work_dir/bin/oras"
 refuses "a second build of the same commit" "already has the candidate" \
   "$release" push-candidate "$work_dir/other" "$image" "$other"
 refuses "a second candidate tag for the same commit" "It is never overwritten" \
@@ -281,10 +491,10 @@ refuses "a registry that cannot be reached" "could not be copied" \
 
 find_candidate=("$release" find-candidate "$repository" "$commit" "$image")
 attest "$digest" "$commit"
-refuses "no candidate for the commit" "has no candidate" "${find_candidate[@]}"
+refuses "no candidate for the commit" "has no candidate" \
+  "$release" find-candidate "$repository" "$(printf '1%.0s' {1..40})" "$image"
 refuses "a registry error is not a missing candidate" "did not say whether" \
   "$release" find-candidate "$repository" "$commit" 127.0.0.1:1/example/api
-"$release" tag-candidate "$image" "$commit" "$digest" 2> /dev/null
 succeeds "a verified candidate is found" "${find_candidate[@]}"
 equals "$output" "$digest"
 
@@ -331,7 +541,7 @@ rm "$work_dir/bin/oras"
 # --- GitHub release -----------------------------------------------------------------------------------------
 
 succeeds "the release notes" "$release" release-notes "$repository" "$commit" "$image" v1.2.3 "$digest"
-for expected in "$image@$digest" "--source-digest $commit" "--signer-workflow $workflow"; do
+for expected in "$image@$digest" "--source-digest $commit" "--deny-self-hosted-runners" "--signer-workflow $workflow"; do
   grep --quiet --fixed-strings -e "$expected" <<< "$output" || fail "The release notes do not contain '$expected'."
 done
 printf '%s\n' "$output" > "$work_dir/notes.md"
@@ -348,6 +558,65 @@ echo v1.2.3 >> "$GH_FAKE/releases"
 refuses "a release that already exists" "already exists" "${draft_release[@]}" v1.2.3 "$work_dir/notes.md"
 rm "$GH_FAKE/releases"
 refuses "the releases cannot be read" "could not be read" "${draft_release[@]}" v1.2.3 "$work_dir/notes.md"
+
+# --- Workflows ------------------------------------------------------------------------------------------------
+
+# Prints a job without its comments.
+job() { sed --quiet "/^  $2:\$/,/^  [a-z-]*:\$/{/^  $2:\$/p; /^    /p}" "$workflows/$1" | sed 's/ *#.*//'; }
+
+# Usage: wired <workflow> <job> <text> [...]. The job contains all texts, in this order.
+wired() {
+  local workflow="$1" name="$2" rest expected
+  shift 2
+  rest="$(job "$workflow" "$name")"
+  if grep --quiet 'continue-on-error\||| true' <<< "$rest"; then fail "$workflow: the job $name ignores errors"; fi
+  for expected in "$@"; do
+    [[ "$rest" == *"$expected"* ]] || fail "$workflow: the job $name does not contain '$expected' in the right place"
+    rest="${rest#*"$expected"}"
+  done
+  passed=$((passed + 1))
+  printf 'ok  %s: %s\n' "$workflow" "$name"
+}
+
+# The single quotes are deliberate: the workflows contain this text.
+# shellcheck disable=SC2016
+{
+  wired release-candidate.yml preflight 'check-commit "$COMMIT"' 'check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"' \
+    'check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA"' \
+    'check-environment "$GITHUB_REPOSITORY" container-release' '[ "$MODE" = dry-run ]' 'exit "$status"'
+  wired release-candidate.yml build 'release-image.sh build ' 'release-image.sh scan ' \
+    'name: candidate-${{ github.run_attempt }}'
+  wired release-candidate.yml rehearse 'artifact-ids: ${{ needs.build.outputs.artifact }}' push-candidate \
+    'compare-digests scanned "$SCANNED" published "$published"' tag-candidate
+  wired release-candidate.yml publish \
+    "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish'" \
+    'needs: [preflight, build, rehearse]' 'environment: container-release' 'group: container-release-publish' \
+    'check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"' \
+    'check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"' 'check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA"' \
+    'artifact-ids: ${{ needs.build.outputs.artifact }}' 'oras login' push-candidate \
+    'subject-digest: ${{ steps.push.outputs.digest }}' 'subject-digest: ${{ steps.push.outputs.digest }}' sbom-path \
+    attested-digest 'compare-digests scanned "$SCANNED" attested "$attested" published "$PUBLISHED"' tag-candidate
+  wired release.yml verify 'check-tag "$GITHUB_REF_NAME"' 'check-commit "$(git rev-parse HEAD)"' \
+    'check-environment "$GITHUB_REPOSITORY" container-release' find-candidate
+  wired release.yml promote 'needs: verify' 'environment: container-release' 'group: container-release-publish' \
+    'check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"' 'oras login' \
+    'check-tag "$GITHUB_REF_NAME"' find-candidate 'compare-digests verified "$VERIFIED" candidate "$digest"' \
+    'release-image.sh promote "$IMAGE" "$GITHUB_REF_NAME" "$digest"'
+  wired release.yml draft-release 'needs: [verify, promote]' 'check-tag "$GITHUB_REF_NAME"' \
+    'draft-release "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"'
+}
+equals "$(sed --quiet '/^on:/,/^permissions/p' "$workflows/release.yml" | grep --count '^ *- ')" 1
+grep --quiet --line-regexp '      - "v\*"' "$workflows/release.yml" || fail "release.yml does not run only for v* tags."
+! grep --quiet '^  \(push\|schedule\|workflow_run\|pull_request_target\):' "$workflows/release-candidate.yml" \
+  || fail "release-candidate.yml has a trigger that could publish by itself."
+equals "$(cat "$workflows"/release*.yml | grep --count 'release-image.sh build ')" 1
+# Only these jobs can write anything.
+writers="$(for file in release-candidate.yml:preflight release-candidate.yml:build release-candidate.yml:rehearse \
+  release-candidate.yml:publish release.yml:verify release.yml:promote release.yml:draft-release; do
+  job "${file%%:*}" "${file#*:}" | sed --quiet "s/^ *\([a-z-]*\): write\$/${file#*:} \1/p"
+done)"
+equals "$writers" "$(printf '%s\n' 'publish attestations' 'publish id-token' 'publish packages' \
+  'promote packages' 'draft-release contents')"
 
 # --- Compose -------------------------------------------------------------------------------------------------
 
