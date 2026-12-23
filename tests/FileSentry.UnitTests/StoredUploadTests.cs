@@ -318,6 +318,22 @@ public sealed class StoredUploadTests : IDisposable
     }
 
     [Fact]
+    public void Flush_ReachesTheKernel_AndReportsItsError()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        // O_PATH: the file is open, but the kernel refuses to flush it (EBADF).
+        const int openPathOnly = 0x200000;
+        using var handle = new SafeFileHandle(StoredFileOpener.Open(TempPath, openPathOnly), ownsHandle: true);
+        Assert.False(handle.IsInvalid);
+
+        Assert.ThrowsAny<IOException>(() => new UploadDisk().Flush(handle));
+    }
+
+    [Fact]
     public void MissingDirectory_IsReportedWithoutItsPath()
     {
         if (!OperatingSystem.IsLinux())
