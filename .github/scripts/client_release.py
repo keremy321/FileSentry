@@ -75,9 +75,13 @@ def check_approval(run_id):
     raise SystemExit("Missing owner approval for nuget-preview.")
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["--approved"]:
+def main(arguments):
+    if arguments == ["--approved"]:
         check_approval(os.environ["GITHUB_RUN_ID"])
-    elif sys.argv[1:]:
+    elif arguments:
         raise SystemExit("Unexpected arguments.")
     check_commit(os.environ["GITHUB_SHA"], os.environ["GITHUB_REF"])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

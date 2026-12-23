@@ -47,7 +47,7 @@ The first successful publication claims the ID. A dry run cannot reserve it.
 
 In **Actions → NuGet preview → Run workflow**, select `main`. Relevant pull requests
 also test the package automatically. The workflow checks the exact package ID and
-version on nuget.org, packs once, inspects the manifest, README, assembly, XML docs
+version on nuget.org (in a pull request, a published version is only a notice), packs once, inspects the manifest, README, assembly, XML docs
 and Source Link, and records the SHA-256 of both the package and symbols. It downloads
 the artifact, restores from only that folder into an empty cache and verifies the
 restored package hash. A new .NET 10 project outside the repository compiles against
@@ -79,7 +79,8 @@ package is already owned.
    version, README and release notes before choosing it. Wait for successful CI, CodeQL
    and security runs on that exact `main` push and a green manual dry run. The workflow
    requires all six mandatory jobs and zero reported results in the CodeQL and both
-   Trivy analyses. If `main` advances, choose a new commit and repeat verification.
+   Trivy analyses. Merge nothing between choosing the commit and the publication. If
+   `main` advances before the tag exists, choose a new commit and repeat verification.
 2. With the owner's explicit tag approval, create and push only the client tag.
    Substitute the recorded 40-character SHA for `FINAL_SHA`.
 
@@ -109,11 +110,16 @@ package is already owned.
   service failure. If the commit, tag and version are still valid, rerun the failed
   jobs and review again. Artifacts expire after seven days. Rerun all jobs if needed
   and review the new artifact. Never move a tag to different code.
+- **`main` advanced after the tag was pushed** — that tag can no longer be published.
+  Leave it, raise the preview number through review and create a new tag.
 - **Timeout, duplicate or symbol failure** — check **Manage packages** and wait for
   indexing before retrying. The package may already have been accepted even if
   symbols failed. Do not push an accepted version again or skip duplicate errors.
   Consult NuGet support for unresolved validation or symbol issues.
-- **Bad published version** — unlist it in **Manage packages**, deprecate it with
-  guidance for consumers and notify affected users. Unlisting leaves exact-version
-  restores possible. Fix the issue through review, bump the preview number and repeat
-  verification and approval with a new tag. Published versions cannot be replaced.
+- **Bad published version** — deprecate it in **Manage packages** with guidance for
+  consumers and notify affected users. Fix the issue through review, bump the preview
+  number and repeat verification and approval with a new tag. Published versions cannot
+  be replaced. Unlist the bad version only when the new one is indexed: while every
+  version is unlisted, search shows no owner and the workflow stops. If that already
+  happened, list the bad version again until the new one is published. Unlisting leaves
+  exact-version restores possible.

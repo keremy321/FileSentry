@@ -59,8 +59,12 @@ def check_id(version, owner):
         versions = index["versions"] if index is not None else []
         require(isinstance(versions, list) and all(isinstance(v, str) and v for v in versions),
                 "NuGet lookup failed: invalid version list.")
-        require(version.lower() not in {v.lower() for v in versions},
-                f"{PACKAGE} {version} already exists. Never reuse a version.")
+        if version.lower() in {v.lower() for v in versions}:
+            # A pull request cannot publish, and not every change needs a new version.
+            require(os.getenv("GITHUB_EVENT_NAME") == "pull_request",
+                    f"{PACKAGE} {version} already exists. Never reuse a version.")
+            print(f"::notice::{PACKAGE} {version} is already published. "
+                  "Change the version before the next release.", flush=True)
         require(hits == 1 and isinstance(data, list) and len(data) == 1
                 and data[0]["id"].lower() == PACKAGE.lower(), "NuGet lookup failed: cannot confirm ownership.")
         owners = data[0]["owners"]
