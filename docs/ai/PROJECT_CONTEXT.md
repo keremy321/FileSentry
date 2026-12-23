@@ -69,15 +69,17 @@ FileSentry/
 
 The API registers/authenticates JWT users and authenticates a configured service
 identity, accepts bounded upload streams under generated storage names, performs
-format validation, enforces the owner's storage quota, and returns safe metadata. It lists owner records, retrieves
-owner metadata, streams only owner-controlled clean content, and coordinates
-durable deletion. Service callers have file-owner scope only; they cannot use
+format validation, enforces the owner's storage quota and the server-wide capacity
+limit, and returns safe metadata. It lists owner records in full or in pages, reports the
+owner's quota usage, retrieves owner metadata, streams only owner-controlled clean
+content, and coordinates durable deletion. Service callers have file-owner scope only; they cannot use
 registration, login, `/auth/me`, foreign-file, or administrative behavior.
 
 ### C# client
 
 `FileSentry.Client` wraps the existing file routes with streaming async methods for
-upload, metadata/list, bounded status polling, clean download, and delete. It adds
+upload, metadata/list, paging, quota usage, bounded status polling, clean download, and
+delete. It adds
 the service key to individual requests rather than shared default headers. It
 returns typed file/status models and bounded, credential-redacted ProblemDetails
 exceptions. The server remains authoritative for format validation, hashing,
@@ -167,7 +169,8 @@ POST   /auth/register
 POST   /auth/login
 GET    /auth/me
 POST   /files
-GET    /files
+GET    /files                  (optional limit and cursor)
+GET    /files/usage
 GET    /files/{fileId}
 GET    /files/{fileId}/download
 DELETE /files/{fileId}
@@ -180,7 +183,13 @@ queries so cross-owner identifiers behave like missing records.
 
 Requests receive a validated or generated `X-Correlation-ID`. Authentication and
 upload endpoints use separate startup-validated fixed-window rate-limit policies;
-uploads are partitioned by authenticated user ID.
+uploads are partitioned by authenticated user ID. Each owner may also have only a few
+unfinished uploads at once (`429 UPLOAD_CONCURRENCY_LIMITED`), and each upload body has a
+total time limit (`408 UPLOAD_TIMEOUT`). Uploads that do not fit the server-wide capacity
+limit get `507 STORAGE_CAPACITY_EXCEEDED`.
+
+Paging is opt-in. A request without `limit` and `cursor` returns the full list as before,
+and the next cursor is returned in the `X-Next-Cursor` header.
 
 ## Persistent entities and migrations
 
@@ -198,9 +207,10 @@ The checked-in migrations are:
 3. `AddDurableClamAvScanning`;
 4. `AddFileAuthorizationLifecycle`;
 5. `AddSecurityAuditEvents`;
-6. `AddOwnerStorageQuotaIndex`.
+6. `AddOwnerStorageQuotaIndex`;
+7. `AddFileListPagingIndex`.
 
-Storage reconciliation and retention added no migration. The audit types
+Storage reconciliation, retention, and the capacity limit added no migration. The audit types
 `OrphanedStorageRemoved` (7), `FailedScanRetentionDeleted` (8), and
 `DeletedRecordPurged` (9) are stored by name in the existing string column.
 
@@ -229,7 +239,8 @@ configured stable passwordless service owner before starting the API.
     no permissions, and security scanners must prove coverage, not only exit 0.
 12. File records are inserted only by ingestion, while it holds the per-file
     advisory lock `StorageLockKeys.GetFileKey(id)` and before any bytes for `id`
-    exist. Lock order is owner, then file. Maintenance never blocks: it uses
+    exist. Lock order is owner, then total capacity (only when the total cap is on),
+    then file. Maintenance never blocks: it uses
     try-locks and `SKIP LOCKED`.
 13. Live temp uploads are protected for their whole lifetime by the in-process
     `ActiveUploadRegistry` and a shared lease handle. Modification time alone never
@@ -242,6 +253,13 @@ configured stable passwordless service owner before starting the API.
     not observe and remove itself. A missing parent directory is never confirmed
     absence. Audit events are never purged, and records with infected evidence are
     never purged.
+16. Physical space is reserved in process before an upload body is read and before a
+    clean file is promoted, atomically with the free-space check and per filesystem.
+    Reservations are released only after cleanup. Unreadable free space rejects the
+    upload. A promotion without enough space stays `Scanning`, charged, and in
+    quarantine, and resumes later without a rescan.
+17. Pagination cursors only mark a position. The owner always comes from the
+    authenticated caller.
 
 ## Current verified state
 
@@ -253,7 +271,8 @@ Identity/JWT and service authentication, secure ingestion, durable ClamAV scanni
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,
 an all-container Compose topology, a pack-ready .NET client SDK, runnable console
 and ASP.NET integration examples, release-ready preview package metadata and docs,
-per-owner storage quotas, storage maintenance with opt-in retention, adversarial tests,
+per-owner storage quotas, a server-wide storage capacity limit, file-list paging and
+quota usage, storage maintenance with opt-in retention, adversarial tests,
 and hardened GitHub Actions CI with CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit,
 and Dependabot. `main` is
 protected by a ruleset requiring the six CI and security checks plus code-scanning
@@ -285,7 +304,9 @@ package, and GitHub Source Link mapping; inspected artifacts were removed.
 
 The SDK exposes an additive `IFileSentryClient` contract for DI/testability and
 public options validation for fail-fast configuration. No existing method or wire
-contract changed. Caller-owned upload streams and injected HTTP clients remain
+contract changed. Paging and quota usage are in the separate `IFileSentryStorageClient`
+interface, so existing `IFileSentryClient` implementations still compile. Caller-owned
+upload streams and injected HTTP clients remain
 caller-owned, while downloaded streams own and release their HTTP responses.
 
 ## Limitations and explicit non-goals
@@ -298,10 +319,12 @@ caller-owned, while downloaded streams own and release their HTTP responses.
   Kubernetes, or distributed rate limiting.
 - Production TLS, managed secrets, backup/restore, monitoring, host permissions,
   retention periods, and quota sizing remain operational responsibilities.
-- Quotas cover committed logical file sizes. There is no usage endpoint.
+- Quotas cover committed logical file sizes. The capacity limit covers physical disk use of
+  one API process: 1 GiB is kept free by default, and the cap on total bytes is off.
 - Storage maintenance reports missing or misplaced bytes but never repairs them.
   Its memory is bounded but its run time is not. Uncharged orphans from unresolved
-  rolled-back uploads have no aggregate bound while maintenance is not enforcing.
+  rolled-back uploads count toward the optional total cap, but only an `Enforce` run
+  removes them.
 
 ## Trustworthy completion criteria
 

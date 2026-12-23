@@ -109,6 +109,17 @@ through owner-protected endpoints.
 - audit events `OrphanedStorageRemoved`, `FailedScanRetentionDeleted`, and
   `DeletedRecordPurged`; no schema migration.
 
+### v1.1.0 core changes
+
+- PostgreSQL and ClamAV pinned by exact tag and digest in Compose, and tested by CI from
+  that file;
+- a server-wide capacity limit: 1 GiB kept free by default, an optional cap on total
+  bytes, and in-process reservations that cover temp files and copies between volumes;
+- per-owner limits on concurrent uploads and on the time to receive a body;
+- promotion that waits, instead of failing, when disk space is low;
+- opt-in file-list paging with its index migration, a quota usage endpoint, and SDK
+  support in a separate interface.
+
 ## Architecture and trust boundaries
 
 The API and background worker are one deployable process. PostgreSQL is authoritative
@@ -130,7 +141,8 @@ Base path: `/api/v1`.
 | `POST` | `/auth/login` | Anonymous, rate-limited | Issues a short-lived JWT |
 | `GET` | `/auth/me` | Required | Returns the current user |
 | `POST` | `/files` | Required, rate-limited | Accepts one valid upload with `202` |
-| `GET` | `/files` | Required | Lists caller-owned metadata |
+| `GET` | `/files` | Required | Lists caller-owned metadata, optionally in pages |
+| `GET` | `/files/usage` | Required | Returns the caller's used, limit, and available bytes |
 | `GET` | `/files/{fileId}` | Required | Returns caller-owned metadata |
 | `GET` | `/files/{fileId}/download` | Required | Streams caller-owned `Clean` bytes |
 | `DELETE` | `/files/{fileId}` | Required | Removes bytes and marks metadata deleted |
@@ -193,8 +205,8 @@ grows.
 
 ### Current phase: v1.1.0 release
 
-The work is split into GitHub issues #25 to #34 across three milestones: core changes,
-release readiness, and distribution. `docs/ai/CURRENT_TASK.md` gives the order and the
+The work is split into GitHub issues #25 to #34, plus #39 and #40, across three
+milestones: core changes (complete), release readiness, and distribution. `docs/ai/CURRENT_TASK.md` gives the order and the
 decisions, and each issue holds its own scope and acceptance criteria.
 
 ### After v1.1.0
@@ -247,7 +259,8 @@ A recorded demo video is intentionally outside the release scope. The written
 - Local storage and the in-process worker target a single application host.
 - ClamAV TCP has no TLS/authentication and is internal-only in the Compose topology.
 - Rate limits are in-process, not distributed.
-- Storage quotas cover committed logical file sizes; there is no usage endpoint.
+- Storage quotas cover committed logical file sizes. The capacity limit works within one
+  API process and cannot control other programs that fill the same disk.
   Storage maintenance reports missing or misplaced bytes but never repairs them.
 - Storage maintenance requires local storage with working advisory file locks, and
   its run time grows with table and directory size.
@@ -258,7 +271,7 @@ A recorded demo video is intentionally outside the release scope. The written
 
 ## Open risks and follow-ups
 
-These carry over from the storage reconciliation and retention milestone. See the
+These come from the storage maintenance and v1.1.0 core work. See the
 [threat model](threat-model.md) for the security context.
 
 Accepted or unverified risks:
@@ -266,9 +279,17 @@ Accepted or unverified risks:
 - Storage maintenance was not exercised on network filesystems, on Windows, during a real
   PostgreSQL failover, or with millions of entries. On Windows, expired temp files are
   not reclaimed.
-- Uncharged leftovers from unresolved rolled-back uploads have no total limit while
-  maintenance is `ReportOnly`, failing, or held by the circuit breaker. Issue #27 covers
-  counting them toward real disk use.
+- Uncharged leftovers from unresolved rolled-back uploads stay until an `Enforce` run
+  removes them. They count toward the optional total cap, and the free-space minimum still
+  applies.
+- Upload limits are per owner and registration is open, so several accounts together can
+  hold more reserved space for a few minutes at a time.
+- The total cap does not count deleted files that a running download still holds open.
+- Shared free space was not verified on real Btrfs, ZFS, or bcachefs, on non-Linux hosts,
+  or with a disk that really fills during a copy. Areas on overlayfs and on a volume can
+  share a disk without being detected.
+- .NET clients that are still sending when an upload is rejected early often get
+  `HttpRequestException` instead of the `408`, `429`, or `507` response.
 - An upload whose commit outcome is `Unknown` returns `500` even if it was committed. The
   file is then listed and charged.
 - A crash after failed-scan bytes are removed but before the commit leaves the record
@@ -288,7 +309,12 @@ Follow-ups:
 - Apply non-following, single-link, regular-file checks to the scanner, download, and
   promotion paths, validate opened file descriptors (L7), and replace the `File.Exists`
   checks in clean finalization and stored-bytes handling. Issue #31 covers this.
-- Support scanner promotion across volumes.
+- Recover clean files after a move between volumes was interrupted. Issue #40 covers this.
+- Check for new ClamAV versions by hand. Dependabot refreshes the pinned digest but cannot
+  propose a new `_base` version.
+- Show the paging parameters and error responses in the development OpenAPI document.
+- Say in the upgrade guide (#29) that the paging index briefly blocks writes while it is
+  built, and in the release notes (#34) that `limit` and `cursor` now have an effect.
 - Add optional, operator-approved repair of misplaced or unpromoted copies.
 - Add maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
   and directory-handle-relative deletion.

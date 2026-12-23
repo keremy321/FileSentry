@@ -24,6 +24,7 @@ file does not repeat them.
 | M2: Release readiness | #29 install and upgrade tests | #26, #27, #28 |
 | | #30 deployment and backup guide | #26, #27 |
 | | #31 stored-file opening | #27, #28 |
+| | #40 interrupted moves of clean files | #31 |
 | M3: Distribution and release | #32 container release | #29, #31 |
 | | #33 NuGet preview | #28 |
 | | #34 final verification and release | all of the above |
@@ -32,12 +33,16 @@ file does not repeat them.
 
 - Pagination is opt-in. Requests without paging parameters behave as before, and existing
   SDK members and `IFileSentryClient` implementations keep working.
+- One owner can have 5 unfinished uploads by default, and a body must arrive within 5
+  minutes.
 - The storage limit keeps 1 GiB of disk free by default and accounts for real disk use.
   The cap on total stored bytes is optional and off by default.
 - The API and the C# client use separate tags, such as `v1.1.0` and
   `client-v1.1.0-preview.1`.
 - The release image is `linux/amd64` only and is built once. The scanned, attested, and
   published digests must be identical.
+- PostgreSQL and ClamAV versions are set only in `deploy/docker-compose.yml`, and CI tests
+  those exact images.
 - Install, upgrade, and restore tests are repeated on the exact final release commit.
 - Work after v1.1.0 is listed in `docs/PROJECT_PLAN.md` and must not start early.
 
