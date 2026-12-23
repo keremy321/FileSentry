@@ -21,9 +21,11 @@ x-filesentry-environment: &filesentry-environment
   StorageMaintenance__ScanFailedRetentionDays: ${FILESENTRY_SCAN_FAILED_RETENTION_DAYS:-0}
   StorageMaintenance__DeletedRecordRetentionDays: ${FILESENTRY_DELETED_RECORD_RETENTION_DAYS:-0}
 
+# Third-party images are pinned by exact tag and digest. CI reads them from this file and
+# runs the integration tests on the same digests.
 services:
   postgresql:
-    image: postgres:17
+    image: postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
@@ -39,7 +41,7 @@ services:
     restart: unless-stopped
 
   clamav:
-    image: clamav/clamav:1.4_base
+    image: clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7
     environment:
       CLAMD_STARTUP_TIMEOUT: 180
     volumes:
