@@ -27,6 +27,8 @@ public sealed class FileAccessEndpointsTests(AuthenticationApiFactory factory)
 {
     [Theory]
     [InlineData("GET", "/api/v1/files")]
+    [InlineData("GET", "/api/v1/files?limit=0&cursor=invalid")]
+    [InlineData("GET", "/api/v1/files/usage")]
     [InlineData("GET", "/api/v1/files/00000000-0000-0000-0000-000000000001")]
     [InlineData("GET", "/api/v1/files/00000000-0000-0000-0000-000000000001/download")]
     [InlineData("DELETE", "/api/v1/files/00000000-0000-0000-0000-000000000001")]

@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using FileSentry.Api.Application.Files;
+using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Filters;
 using FileSentry.Api.Infrastructure.Options;
@@ -16,6 +17,7 @@ namespace FileSentry.Api.Controllers;
 public sealed class FilesController(
     FileIngestionService ingestionService,
     FileAccessService accessService,
+    StorageQuotaService quotaService,
     ILogger<FilesController> logger) : ControllerBase
 {
     [HttpGet]
@@ -27,10 +29,41 @@ public sealed class FilesController(
             return Unauthorized();
         }
 
-        IReadOnlyList<FileMetadataResponse> files = await accessService.ListAsync(
-            ownerId,
-            cancellationToken);
-        return Ok(files);
+        try
+        {
+            FileListPageRequest? pageRequest = FileListPageRequest.Parse(Request.Query);
+            if (pageRequest is null)
+            {
+                return Ok(await accessService.ListAsync(ownerId, cancellationToken));
+            }
+
+            FileListPage page = await accessService.ListPageAsync(
+                ownerId,
+                pageRequest,
+                cancellationToken);
+            if (page.NextCursor is FileListCursor nextCursor)
+            {
+                Response.Headers[FileListPageRequest.NextCursorHeader] = nextCursor.Encode();
+            }
+
+            return Ok(page.Files);
+        }
+        catch (FileAccessException exception)
+        {
+            return FileProblem(exception);
+        }
+    }
+
+    [HttpGet("usage")]
+    [ProducesResponseType<StorageUsageResponse>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetUsage(CancellationToken cancellationToken)
+    {
+        if (!TryGetOwnerId(out Guid ownerId))
+        {
+            return Unauthorized();
+        }
+
+        return Ok(await quotaService.GetUsageAsync(ownerId, cancellationToken));
     }
 
     [HttpGet("{fileId:guid}")]

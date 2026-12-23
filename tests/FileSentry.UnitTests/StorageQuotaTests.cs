@@ -160,6 +160,21 @@ public sealed class StorageQuotaTests
         Assert.Equal(expected, StorageQuotaPolicy.Allows(chargedBytes, additionalBytes, quotaBytes));
     }
 
+    [Theory]
+    [InlineData(0, 100, 100)]
+    [InlineData(40, 100, 60)]
+    [InlineData(100, 100, 0)]
+    [InlineData(150, 100, 0)]
+    [InlineData(long.MaxValue, 1, 0)]
+    [InlineData(0, long.MaxValue, long.MaxValue)]
+    public void GetAvailableBytes_IsNeverNegative(
+        long chargedBytes,
+        long quotaBytes,
+        long expected)
+    {
+        Assert.Equal(expected, StorageQuotaPolicy.GetAvailableBytes(chargedBytes, quotaBytes));
+    }
+
     [Fact]
     public void GetOwnerLockKey_IsDeterministicAndFormatIndependent()
     {

@@ -31,6 +31,10 @@ public sealed class StorageQuotaPolicy
         && chargedBytes <= quotaBytes
         && additionalBytes <= quotaBytes - chargedBytes;
 
+    // Usage can exceed the quota after an operator lowers it.
+    public static long GetAvailableBytes(long chargedBytes, long quotaBytes) =>
+        chargedBytes >= quotaBytes ? 0 : quotaBytes - chargedBytes;
+
     // Derives a stable, domain-separated 64-bit PostgreSQL advisory-lock key for an owner.
     // A key collision only serializes the uploads of two owners; it never weakens enforcement
     // because each upload still sums its own owner's records while holding the lock.
