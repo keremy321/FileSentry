@@ -49,6 +49,29 @@ public sealed class FileListPagingTests(AuthenticationApiFactory factory)
         Assert.Equal(expected, await response.Content.ReadAsStringAsync());
     }
 
+    // The paging index returns rows in list order even if the query forgets the ID tie-breaker,
+    // so this checks the query itself without index scans.
+    [Fact]
+    public async Task List_WithoutIndexScans_KeepsOrderForEqualCreationTimes()
+    {
+        Guid ownerId = await CreateOwnerAsync();
+        List<FileRecord> records = CreateRecords(ownerId, count: 130, filesPerTimestamp: 4);
+        await InsertAsync(records);
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        FileSentryDbContext dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
+        FileAccessService service = scope.ServiceProvider.GetRequiredService<FileAccessService>();
+        await using var transaction = await dbContext.Database.BeginTransactionAsync();
+        await dbContext.Database.ExecuteSqlRawAsync(
+            "SET LOCAL enable_indexscan = off; SET LOCAL enable_indexonlyscan = off; SET LOCAL enable_bitmapscan = off;");
+
+        IReadOnlyList<FileMetadataResponse> files =
+            await service.ListAsync(ownerId, CancellationToken.None);
+
+        Assert.Equal(
+            InListOrder(records).Select(record => record.Id),
+            files.Select(file => file.FileId));
+    }
+
     [Fact]
     public async Task List_WithoutPagingParametersAndFiles_ReturnsEmptyArray()
     {

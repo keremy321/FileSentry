@@ -434,8 +434,9 @@ do {
 } while ($cursor)
 ```
 
-An empty, repeated, or out-of-range `limit` returns `400 INVALID_LIMIT`. An empty,
-repeated, or malformed `cursor` returns `400 INVALID_CURSOR`. Treat cursors as opaque.
+An empty, repeated, non-numeric, or out-of-range `limit` returns `400 INVALID_LIMIT`. An
+empty, repeated, or malformed `cursor` returns `400 INVALID_CURSOR`. Treat cursors as
+opaque.
 A cursor only marks a position in the caller's own list. It grants no access, so another
 owner's cursor never exposes that owner's files.
 
