@@ -181,6 +181,70 @@ public sealed class StoredFilePromotionTests : IDisposable
         Assert.True(File.Exists(OriginalPath));
     }
 
+    // Another worker published the copy, but its temporary name still exists.
+    [Fact]
+    public async Task TemporaryCopy_ThatWasPublishedMeanwhile_LosesOnlyItsTemporaryName()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        File.WriteAllBytes(TemporaryPath, _content);
+        using (FileStream copy = File.OpenRead(TemporaryPath))
+        {
+            Assert.True(StoredFilePromotion.TryLink(copy.SafeFileHandle, FinalPath));
+        }
+
+        Assert.True(await RemoveTemporaryAsync(OpenOriginal()));
+
+        Assert.False(File.Exists(TemporaryPath));
+        Assert.Equal(StoredFileStatus.Available, StoredFileOpener.Check(FinalPath, _content.Length));
+        Assert.Equal(_content, File.ReadAllBytes(FinalPath));
+    }
+
+    [Fact]
+    public async Task TemporaryCopy_ThatDisappearsWhileItIsCompared_CountsAsRemoved()
+    {
+        File.WriteAllBytes(TemporaryPath, _content);
+
+        Assert.True(await RemoveTemporaryAsync(
+            new ObservedStream(OriginalPath, () => File.Delete(TemporaryPath))));
+
+        Assert.False(File.Exists(TemporaryPath));
+        Assert.False(File.Exists(FinalPath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TemporaryEntry_ThatIsNotTheCopy_IsKept(bool replacedWhileCompared)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string other = Path.Combine(_root, "other");
+        File.WriteAllBytes(other, _content);
+        void PutOther() => File.Move(other, TemporaryPath, overwrite: true);
+        if (replacedWhileCompared)
+        {
+            File.WriteAllBytes(TemporaryPath, _content);
+        }
+        else
+        {
+            // Two names, but the second one is not the final name of a promotion.
+            using FileStream content = File.OpenRead(other);
+            Assert.True(StoredFilePromotion.TryLink(content.SafeFileHandle, TemporaryPath));
+        }
+
+        Assert.False(await RemoveTemporaryAsync(
+            new ObservedStream(OriginalPath, replacedWhileCompared ? PutOther : null)));
+
+        Assert.Equal(_content, File.ReadAllBytes(TemporaryPath));
+    }
+
     [Fact]
     public void FlushDirectory_AcceptsADirectory_AndReportsAMissingOneWithoutItsPath()
     {
@@ -230,6 +294,31 @@ public sealed class StoredFilePromotionTests : IDisposable
             FinalPath,
             original,
             CancellationToken.None);
+    }
+
+    private async Task<bool> RemoveTemporaryAsync(FileStream complete)
+    {
+        await using FileStream original = complete;
+        return await StoredFilePromotion.TryRemoveTemporaryCopyAsync(
+            TemporaryPath,
+            FinalPath,
+            original,
+            CancellationToken.None);
+    }
+
+    // Changes storage while the original is read, as another worker could.
+    private sealed class ObservedStream(string path, Action? onFirstRead)
+        : FileStream(path, FileMode.Open, FileAccess.Read)
+    {
+        private Action? _onFirstRead = onFirstRead;
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Exchange(ref _onFirstRead, null)?.Invoke();
+            return base.ReadAsync(buffer, cancellationToken);
+        }
     }
 
     private FileStream OpenOriginal()
