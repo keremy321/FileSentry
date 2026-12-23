@@ -245,17 +245,19 @@ configured stable passwordless service owner before starting the API.
 
 ## Current verified state
 
-The v1.0 MVP, the v1.1 milestones, and the storage-quota/supply-chain milestone
-(merged to `main`) implement infrastructure health,
+The following is merged to `main`. The latest release is v1.0.0, so everything after the
+v1.0 MVP is unreleased. The v1.0 MVP, the v1.1 deployment and SDK work, the
+storage-quota and supply-chain work, and storage reconciliation and retention implement
+infrastructure health,
 Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,
 an all-container Compose topology, a pack-ready .NET client SDK, runnable console
 and ASP.NET integration examples, release-ready preview package metadata and docs,
-per-owner storage quotas, adversarial tests, and hardened GitHub Actions CI with
-CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit, and Dependabot. `main` is
+per-owner storage quotas, storage maintenance with opt-in retention, adversarial tests,
+and hardened GitHub Actions CI with CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit,
+and Dependabot. `main` is
 protected by a ruleset requiring the six CI and security checks plus code-scanning
-results. Storage reconciliation and retention is the current milestone; see
-`docs/ai/CURRENT_TASK.md`.
+results. The current goal is the v1.1.0 release; see `docs/ai/CURRENT_TASK.md`.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The
 final v1.0 local gate passed from an isolated clone with a zero-warning Release

@@ -3,10 +3,9 @@
 FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NET
 Core, PostgreSQL, ClamAV, and Docker.
 
-**Status:** The v1.0 MVP, release verification, and the v1.1 deployment, client
-SDK, integration-example, and SDK release-preparation milestones are complete. The
-current milestone (per-owner storage quotas and CI supply-chain hardening) is
-recorded in `docs/ai/CURRENT_TASK.md`.
+**Status:** v1.0.0 is released. The v1.1 deployment, client SDK, integration-example,
+storage-quota, supply-chain, and storage-maintenance work is merged but unreleased. The
+current goal is the v1.1.0 release, described in `docs/ai/CURRENT_TASK.md`.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -94,7 +93,7 @@ through owner-protected endpoints.
   audit gate;
 - CodeQL, Gitleaks, Trivy configuration and image scanning, and Dependabot.
 
-### Storage reconciliation and retention (current milestone)
+### Storage reconciliation and retention
 
 - in-process storage maintenance, one run at a time across processes, `ReportOnly` by
   default with explicit `Enforce`;
@@ -189,17 +188,23 @@ grows.
 5. Audit, correlation, rate limiting, operational hardening, and CI.
 6. v1.1: containerized API and service authentication, C# client SDK, integration
    examples, and SDK `1.1.0-preview.1` release preparation (unpublished).
-
 7. Storage quotas and CI supply-chain hardening.
+8. Storage reconciliation and retention.
 
-### Current phase: storage reconciliation and retention
+### Current phase: v1.1.0 release
 
-See the milestone summary above. Local verification results and remaining risks are
-recorded in `docs/ai/CURRENT_TASK.md`. NuGet publication, stable `1.1.0`, other
-SDKs, webhooks, a usage endpoint, cloud storage, and messaging remain later
-milestones. No tag or release is created by this milestone.
+The work is split into GitHub issues #25 to #34 across three milestones: core changes,
+release readiness, and distribution. `docs/ai/CURRENT_TASK.md` gives the order and the
+decisions, and each issue holds its own scope and acceptance criteria.
 
-## Release acceptance criteria
+### After v1.1.0
+
+- v1.2 operations: OpenTelemetry, storage maintenance metrics, a time budget for
+  maintenance runs, and a volume-identity check.
+- Later, if users ask: a Python SDK, webhooks, more integration examples, and YARA or
+  other scan engines. Webhooks and extra engines need a security design first.
+
+## v1.0.0 release acceptance criteria
 
 - [x] Supported uploads are streamed, bounded, validated, hashed, and quarantined.
 - [x] Scanner errors fail closed and durable state survives restarts.
@@ -212,12 +217,12 @@ milestones. No tag or release is created by this milestone.
   from source control.
 - [x] MIT license is present.
 - [x] Clean-clone documentation and local final release verification are complete.
-- [ ] Any optional tag or GitHub release is explicitly approved and created later.
+- [x] The v1.0.0 tag and GitHub release were created on 2026-08-14.
 
 ## Definition of Done
 
-These requirements are retained for final verification; an item is not complete
-merely because an implementation or document claims it is.
+These requirements were met for v1.0.0 and are checked again for v1.1.0 in issue #34. An
+item is not complete merely because an implementation or document claims it is.
 
 - [x] Core acceptance criteria pass.
 - [x] Release build succeeds without warnings selected as errors.
@@ -231,7 +236,7 @@ merely because an implementation or document claims it is.
 - [x] README includes architecture, setup, API examples, security controls, and
   limitations.
 - [x] Repository has a license, description, and relevant GitHub topics.
-- [ ] Tagged release is created.
+- [x] Tagged release is created.
 
 A recorded demo video is intentionally outside the release scope. The written
 [`demo.md`](demo.md) guide remains the repeatable demonstration artifact.
@@ -251,22 +256,56 @@ A recorded demo video is intentionally outside the release scope. The written
 - Production operations such as TLS termination, managed secrets, backup/restore,
   monitoring, and host hardening are deployment responsibilities.
 
+## Open risks and follow-ups
+
+These carry over from the storage reconciliation and retention milestone. See the
+[threat model](threat-model.md) for the security context.
+
+Accepted or unverified risks:
+
+- Storage maintenance was not exercised on network filesystems, on Windows, during a real
+  PostgreSQL failover, or with millions of entries. On Windows, expired temp files are
+  not reclaimed.
+- Uncharged leftovers from unresolved rolled-back uploads have no total limit while
+  maintenance is `ReportOnly`, failing, or held by the circuit breaker. Issue #27 covers
+  counting them toward real disk use.
+- An upload whose commit outcome is `Unknown` returns `500` even if it was committed. The
+  file is then listed and charged.
+- A crash after failed-scan bytes are removed but before the commit leaves the record
+  charged as `MissingBytes` until the owner deletes it.
+- A verified record whose removal keeps failing uses part of the action limit on every
+  run and can delay newer records.
+- Links above the storage area directories are not checked, and a same-size file with the
+  same modification time can replace verified bytes after hashing. Both require local
+  write access to private storage.
+- Run time is not bounded. `ReportOnly` also hashes eligible failed scans, so run time and
+  I/O grow with the dataset.
+- The rule that cleanup never touches files a request did not create has direct test
+  coverage only for temp-name collisions.
+
+Follow-ups:
+
+- Apply non-following, single-link, regular-file checks to the scanner, download, and
+  promotion paths, validate opened file descriptors (L7), and replace the `File.Exists`
+  checks in clean finalization and stored-bytes handling. Issue #31 covers this.
+- Support scanner promotion across volumes.
+- Add optional, operator-approved repair of misplaced or unpromoted copies.
+- Add maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
+  and directory-handle-relative deletion.
+- Add keyset paging for temp retention, so old temp files that stay locked cannot delay
+  newer ones.
+
 ## Future enhancements
 
-Only after final MVP verification:
+Not planned for v1.1.0 unless an issue says so:
 
-- a quota usage endpoint;
-- storage maintenance metrics, a work or duration budget per run, a volume-identity
-  check, and optional operator-approved repair of misplaced or unpromoted copies;
-- digest-pinned Compose runtime images;
 - removal of the `Microsoft.Bcl.Cryptography` pin once IdentityModel requires a
   patched version;
 - managed object storage and encryption/key management;
 - independent/distributed worker architecture where scale requires it;
 - multiple engines, YARA, sandboxing, or content disarm;
 - administrative operational views;
-- metrics/tracing and production deployment guidance;
-- SBOM, artifact signing, and release automation.
+- metrics and tracing beyond the v1.2 plan.
 
 Setup and usage are in the [README](../README.md); the repeatable presentation flow
 is in [demo.md](demo.md).
