@@ -200,8 +200,8 @@ public static class StoredFileOpener
 
     // Linux flags; O_RDONLY is zero.
     private const int OpenNoControllingTerminal = 0x100;
-    private const int OpenNonBlocking = 0x800;
-    private const int OpenCloseOnExec = 0x80000;
+    internal const int OpenNonBlocking = 0x800;
+    internal const int OpenCloseOnExec = 0x80000;
 
     private const int Enoent = 2;
     private const int Eintr = 4;
@@ -210,5 +210,5 @@ public static class StoredFileOpener
     private const int Eloop = 40;
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true, CharSet = CharSet.Ansi)]
-    private static extern int Open(string path, int flags);
+    internal static extern int Open(string path, int flags);
 }

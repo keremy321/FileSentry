@@ -67,6 +67,28 @@ public sealed class StorageNamesTests : IDisposable
     }
 
     [Fact]
+    public void PromotionName_IsRecognizedOnlyInItsCanonicalForm()
+    {
+        string storageName = "0f8fad5bd9cb469fa16570867728950e.quarantine";
+        Assert.True(StoragePathProvider.TryParsePromotionName($"{storageName}.promoting", out Guid fileId));
+        Assert.Equal(Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e"), fileId);
+        Assert.False(StoragePathProvider.TryParseStorageName($"{storageName}.promoting", out _));
+        foreach (string? name in new[]
+                 {
+                     null,
+                     storageName,
+                     "0f8fad5bd9cb469fa16570867728950e.promoting",
+                     $"{storageName.ToUpperInvariant()}.promoting",
+                     $"{storageName}.promoting.promoting",
+                     $"{storageName}.PROMOTING",
+                     ".quarantine.promoting"
+                 })
+        {
+            Assert.False(StoragePathProvider.TryParsePromotionName(name, out _), name);
+        }
+    }
+
+    [Fact]
     public void GeneratedNames_RoundTripThroughParsers()
     {
         StoragePathProvider provider = CreateProvider();
