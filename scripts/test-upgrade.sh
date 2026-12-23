@@ -81,7 +81,7 @@ sql() { "${compose[@]}" exec -T postgresql psql --username "$database" --no-alig
 # the end must have the same id, because the log can also show the end of the run before the restart.
 check_storage_maintenance() {
   local since deadline=$((SECONDS + 60)) log_lines="" run
-  run='run ([0-9a-f]+) started in ReportOnly mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([a-zA-Z0-9=,]+)'
+  run='run ([0-9a-f]+) started in ReportOnly mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([^[:space:]]+)'
   since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
   "${compose[@]}" restart api > /dev/null 2>&1
   until [[ "$log_lines" =~ $run ]]; do
