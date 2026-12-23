@@ -255,10 +255,12 @@ layout_digest() {
 
   manifest="$layout/blobs/sha256/${digest#sha256:}"
   [[ -f "$manifest" ]] || fail "The manifest is missing from the OCI layout."
-  blobs="$(jq --raw-output '.config.digest, (.layers | if length > 0 then .[].digest else error("no layers") end)' \
-    "$manifest")" || fail "The manifest does not name a configuration and layers."
+  # jq checks the digests, because the shell removes an empty last line and spaces around a line.
+  blobs="$(jq --exit-status --raw-output '
+    select((.layers | type) == "array" and (.layers | length) > 0) | [.config.digest, .layers[].digest]
+    | select(all(test("^sha256:[0-9a-f]{64}\\z"))) | .[]' "$manifest")" \
+    || fail "The manifest does not name a configuration and layers with exact digests."
   while read -r blob; do
-    require_digest "$blob"
     [[ -f "$layout/blobs/sha256/${blob#sha256:}" ]] || fail "The blob $blob is missing from the OCI layout."
   done <<< "$blobs"
 
