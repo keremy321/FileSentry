@@ -14,6 +14,7 @@ x-filesentry-build: &filesentry-build
 x-filesentry-environment: &filesentry-environment
   ASPNETCORE_ENVIRONMENT: Production
   ASPNETCORE_HTTP_PORTS: 8080
+  TrustedProxies: "${FILESENTRY_TRUSTED_PROXIES:-}"
   ConnectionStrings__PostgreSql: Host=postgresql;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
   Jwt__SigningKey: ${FILESENTRY_JWT_SIGNING_KEY}
   ServiceAuthentication__Enabled: "true"
