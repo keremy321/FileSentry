@@ -262,8 +262,8 @@ refuses "a candidate with a changed layer" "does not match its digest" \
 arm="$(create_layout "$work_dir/arm" "arm content" arm64)"
 refuses "a candidate for another platform" "not for linux/amd64" \
   "$release" push-candidate "$work_dir/arm" "$image" "$arm"
-succeeds "nothing was published by the refused runs" \
-  bash -c '! curl --silent --fail --noproxy "*" "$1"' _ "http://$address/v2/example/api/tags/list"
+refuses "nothing was published by the refused runs" "error: 404" \
+  curl --silent --show-error --fail --noproxy '*' "http://$address/v2/example/api/tags/list"
 
 succeeds "the pushed candidate is read back with the same digest" \
   "$release" push-candidate "$work_dir/layout" "$image" "$digest"
