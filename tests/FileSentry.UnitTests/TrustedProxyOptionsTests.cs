@@ -61,6 +61,33 @@ public sealed class TrustedProxyOptionsTests
         Assert.Contains("TrustedProxies", error.Message);
     }
 
+    [Theory]
+    [InlineData("0.0.0.0/0", "every sender")]
+    [InlineData("0.0.0.0", "every sender")]
+    [InlineData("::/0", "every sender")]
+    [InlineData("::", "every sender")]
+    [InlineData("::ffff:0:0/96", "every sender")]
+    [InlineData("10.0.0.0/8", "at least /24")]
+    [InlineData("proxy.example.org", "requires IPv4 or IPv6 addresses")]
+    [InlineData("192.0.2.1,192.0.2.1", "duplicate")]
+    public void MessageGivesTheReason(string value, string reason)
+    {
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => Create(value));
+        Assert.Contains(reason, error.Message);
+    }
+
+    // It would otherwise be ignored without a message.
+    [Fact]
+    public void ArrayStyleSettingIsRejected()
+    {
+        IConfigurationRoot configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["TrustedProxies:0"] = "192.0.2.1" }).Build();
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => new TrustedProxyOptions(configuration));
+        Assert.Contains("comma-separated", error.Message);
+    }
+
     private static TrustedProxyOptions Create(string? value) =>
         new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {

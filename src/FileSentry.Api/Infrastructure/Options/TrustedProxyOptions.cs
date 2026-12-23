@@ -30,7 +30,14 @@ internal sealed class TrustedProxyOptions
         foreach (string entry in setting.Value.Split(',', StringSplitOptions.TrimEntries))
         {
             int slash = entry.IndexOf('/');
-            IPAddress? address = ParseAddress(slash < 0 ? entry : entry[..slash]);
+            string addressPart = slash < 0 ? entry : entry[..slash];
+            if (IPAddress.TryParse(addressPart, out IPAddress? parsed) && IsUnspecified(parsed))
+            {
+                throw new InvalidOperationException(
+                    "TrustedProxies cannot contain 0.0.0.0 or ::, which would trust every sender. List the addresses of your proxies.");
+            }
+
+            IPAddress? address = ParseAddress(addressPart);
             if (address is null || address.IsIPv4MappedToIPv6)
             {
                 throw new InvalidOperationException(
@@ -75,12 +82,15 @@ internal sealed class TrustedProxyOptions
         if (value.AsSpan().IndexOfAnyExcept("0123456789abcdefABCDEF.:") >= 0
             || !IPAddress.TryParse(value, out IPAddress? address)
             || (address.AddressFamily == AddressFamily.InterNetwork && address.ToString() != value)
-            || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)
-            || (address.IsIPv4MappedToIPv6 && address.MapToIPv4().Equals(IPAddress.Any)))
+            || IsUnspecified(address))
         {
             return null;
         }
 
         return address;
     }
+
+    private static bool IsUnspecified(IPAddress address) =>
+        address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)
+        || (address.IsIPv4MappedToIPv6 && address.MapToIPv4().Equals(IPAddress.Any));
 }

@@ -23,7 +23,14 @@ export COMPOSE_FILE=deploy/docker-compose.yml
 
 Compose forwards the settings listed in `deploy/.env.example`. For other settings, create
 `deploy/docker-compose.production.yml` and append `:deploy/docker-compose.production.yml` to
-`COMPOSE_FILE`. Keep secrets in `deploy/.env`.
+`COMPOSE_FILE`. Keep secrets in `deploy/.env`. For example:
+
+```yaml
+services:
+  api:
+    environment:
+      UploadRateLimit__PermitLimit: "20"
+```
 
 On upgrade, remove `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` from the API environment and any
 override file. It trusts every sender. FileSentry now refuses to start with that switch, even
@@ -125,7 +132,9 @@ The API setting `TrustedProxies` accepts comma-separated IP addresses and CIDR n
 example `192.0.2.10,2001:db8:1::/64`. If the peer appears as `::ffff:192.0.2.10`, configure
 `192.0.2.10`. IPv4-mapped IPv6 literals are rejected in the setting.
 Networks must have zero host bits and a prefix of at least /24 for IPv4 or /64 for IPv6.
-Invalid entries, unspecified addresses and duplicates stop startup.
+Invalid entries, unspecified addresses and duplicates stop startup. The API is then unavailable,
+because Compose has already replaced its container. `docker compose logs migrate api` shows the
+reason; usually `migrate`, which starts first, reports it.
 
 The proxy must overwrite `X-Forwarded-For` and `X-Forwarded-Proto`, as the nginx example does.
 The API reads only the last value of each header from a configured peer, independently. It
