@@ -60,6 +60,9 @@ docker compose up --detach --build
 docker compose ps --all
 ```
 
+To run a published image instead of building one, see
+[Use the published image](releasing.md#use-the-published-image).
+
 ## Network
 
 - Open only port 443 to clients, for the proxy.
