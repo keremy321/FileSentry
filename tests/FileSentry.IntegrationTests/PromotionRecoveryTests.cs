@@ -317,6 +317,104 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Assert.Equal(leftover, File.ReadAllBytes(leftoverPath));
     }
 
+    // Another program linked the clean file, so its second name is not that of a promotion.
+    [Fact]
+    public async Task CleanFileWithAnotherLink_IsNotMistakenForAnInterruptedPromotion()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        File.WriteAllBytes(CleanPath(record), _content);
+        CreateHardLink(CleanPath(record), Path.Combine(_root, "backup"));
+        File.WriteAllBytes(TemporaryPath(record), _content);
+        string before = DescribeStorage();
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        Assert.Equal(1, await PrepareAsync(host));
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(before, DescribeStorage());
+    }
+
+    [Fact]
+    public async Task UnneededTemporaryCopy_NextToACompleteCleanFile_IsRemoved()
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        File.WriteAllBytes(CleanPath(record), _content);
+        File.WriteAllBytes(TemporaryPath(record), _content[..BlockSize]);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        Assert.Equal(1, await PrepareAsync(host));
+
+        await AssertPromotedAsync(host, record);
+    }
+
+    // ------------------------------------------------------------------ one directory for both areas
+
+    // The file in clean storage is then the original itself, and removing it would lose the file.
+    // The areas become one only after the start, because the API does not start with such storage.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AreasThatAreOneDirectory_KeepTheOnlyFile(bool cleanIsTheLink)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        using WebApplicationFactory<Program> host = CreateHost();
+        _ = host.Services;
+        LinkAreas(cleanIsTheLink);
+        File.WriteAllBytes(QuarantinePath(record), _content);
+
+        Assert.Equal(1, await PrepareAsync(host));
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AreasThatAreOneDirectory_PreventTheStart(bool cleanIsTheLink)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        LinkAreas(cleanIsTheLink);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => host.Services);
+
+        Assert.Contains("same directory", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(_root, exception.ToString(), StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(CleanRoot));
+    }
+
+    [Fact]
+    public void SeparateAreas_AreEmptyAfterTheStart()
+    {
+        TryUseFilesystems(two: false);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        _ = host.Services;
+
+        Assert.Equal(string.Empty, DescribeStorage());
+    }
+
     // ------------------------------------------------------------------ several workers
 
     [Theory]
@@ -396,6 +494,39 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Assert.Equal(0, Guard(lostHost).ReservedBytes);
     }
 
+    // The owner can delete the file as soon as the lock is gone.
+    [Theory]
+    [InlineData(Copying)]
+    [InlineData(Copied)]
+    [InlineData(Published)]
+    [InlineData(RemovingOriginal)]
+    public async Task WorkerWithoutItsLock_CannotBringADeletedFileBack(StoredFilePromotionStep lostAt)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        using var pause = new Pause(lostAt);
+        Task<int> lost = Task.Run(() => PrepareAsync(host, pause.Observe));
+        await pause.Reached.WaitAsync(BlockingLimit);
+        await TerminateTransactionsAsync();
+        using HttpClient client = _context.CreateClient(host);
+
+        using HttpResponseMessage response = await _context.SendAsync(
+            client, HttpMethod.Delete, $"/api/v1/files/{record.Id}", record.OwnerId);
+        pause.Continue();
+        await Assert.ThrowsAnyAsync<Exception>(() => lost.WaitAsync(BlockingLimit));
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(string.Empty, DescribeStorage());
+        Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(record.Id))!.Status);
+    }
+
     // ------------------------------------------------------------------ original and permissions
 
     [Fact]
@@ -421,6 +552,71 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
 
         RestoreDirectoryMode(QuarantineRoot);
         Assert.Equal(1, await PrepareAsync(host));
+        await AssertPromotedAsync(host, record);
+    }
+
+    [Fact]
+    public async Task CopyThatCannotBeRemoved_IsCountedAsUsedSpace()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        try
+        {
+            // The copy can then neither get its final name nor be removed.
+            Assert.Equal(1, await PrepareAsync(host, step =>
+            {
+                if (step == Copied)
+                {
+                    SetDirectoryMode(CleanRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                }
+            }));
+        }
+        finally
+        {
+            RestoreDirectoryMode(CleanRoot);
+        }
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal([Size], LengthOf(TemporaryPath(record)));
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+        Assert.Equal(Size, Guard(host).Uncharged.CurrentBytes);
+    }
+
+    [Fact]
+    public async Task RemovalOfTheOriginalThatCannotBeFlushed_DoesNotFailThePromotion()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        try
+        {
+            // Files can still be removed from this directory, but it cannot be opened.
+            Assert.Equal(1, await PrepareAsync(host, step =>
+            {
+                if (step == RemovingOriginal)
+                {
+                    SetDirectoryMode(QuarantineRoot, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+            }));
+        }
+        finally
+        {
+            RestoreDirectoryMode(QuarantineRoot);
+        }
+
         await AssertPromotedAsync(host, record);
     }
 
@@ -684,6 +880,16 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Directory.CreateDirectory(other);
         Directory.CreateSymbolicLink(QuarantineRoot, other);
         return true;
+    }
+
+    // Replaces one empty area with a link to the other one.
+    private void LinkAreas(bool cleanIsTheLink)
+    {
+        (string link, string target) = cleanIsTheLink
+            ? (CleanRoot, QuarantineRoot)
+            : (QuarantineRoot, CleanRoot);
+        Directory.Delete(link);
+        Directory.CreateSymbolicLink(link, target);
     }
 
     private WebApplicationFactory<Program> CreateHost() => _factory.WithWebHostBuilder(builder =>

@@ -302,8 +302,9 @@ public sealed class FileAccessService(
     {
         StoredFileRemover.DeleteAndConfirmAbsent(
             storagePaths.GetQuarantinePath(storageName),
-            storagePaths.GetCleanPath(storageName),
-            storagePaths.GetPromotionPath(storageName));
+            // Before the final name, which a copy can only get while it has its temporary one.
+            storagePaths.GetPromotionPath(storageName),
+            storagePaths.GetCleanPath(storageName));
     }
 
     private FileAccessException ContentUnavailable(Guid fileId)

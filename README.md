@@ -468,7 +468,9 @@ summary with its correlation ID and finding counts.
 Requirements and operating guidance:
 
 - Keep storage on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or
-  ZFS. FAT and exFAT have none, and clean files then end as `ScanFailed`. Live-upload
+  ZFS. FAT and exFAT have none, and clean files then end as `ScanFailed`; the API logs an
+  error at startup. Quarantine and clean storage must be different directories, or the API
+  does not start. Live-upload
   protection uses advisory file locks. .NET ignores some lock failures on network filesystems, and on
   Windows expired temp files are not reclaimed.
 - The API refuses to start when .NET file locking is disabled

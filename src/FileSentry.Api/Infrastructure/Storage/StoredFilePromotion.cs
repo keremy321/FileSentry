@@ -31,6 +31,10 @@ public enum StoredFilePromotionStep
 // Tests register an observer to interrupt a promotion or to change storage at a known point.
 public delegate void StoredFilePromotionObserver(StoredFilePromotionStep step);
 
+// Its name reaches the log, where the types of filesystem exceptions are reported.
+public sealed class HardLinksNotSupportedException(int error)
+    : IOException("The filesystem does not support hard links.", error);
+
 // Filesystem steps of a promotion. The copy is written under a temporary name, checked, and
 // flushed before it gets its final name in one step, so the final name never refers to an
 // incomplete file, whether or not both areas are on one volume. A rename is not used even where
@@ -220,6 +224,23 @@ public static class StoredFilePromotion
         && StorageInspector.DescribeEntry(otherPath) is StorageEntryFacts other
         && entry.IsSameFile(other);
 
+    // True when a name belongs to the open file. Linux only; other platforms return false.
+    public static bool IsOpenFile(string path, SafeFileHandle handle)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return false;
+        }
+
+        if (StorageInspector.DescribeHandle(handle) is not StorageEntryFacts opened
+            || StorageInspector.DescribeEntry(path) is not StorageEntryFacts entry)
+        {
+            throw new IOException("A stored file could not be compared with its open handle.");
+        }
+
+        return entry.IsSameFile(opened);
+    }
+
     // Makes created and removed names in a storage area survive a power loss. Linux only.
     public static void FlushDirectory(string path)
     {
@@ -309,7 +330,8 @@ public static class StoredFilePromotion
         }
     }
 
-    private static bool TryLink(SafeFileHandle handle, string finalPath)
+    // Gives an open file another name. Returns false if something already has that name.
+    internal static bool TryLink(SafeFileHandle handle, string finalPath)
     {
         bool referenced = false;
         try
@@ -321,7 +343,13 @@ public static class StoredFilePromotion
                 return true;
             }
 
-            IOException exception = CreateException("The copy could not be given its final name.");
+            int error = Marshal.GetLastPInvokeError();
+            if (StorageErrors.IsHardLinkUnsupported(error))
+            {
+                throw new HardLinksNotSupportedException(error);
+            }
+
+            var exception = new IOException("The copy could not be given its final name.", error);
             return StorageErrors.IsDestinationExists(exception) ? false : throw exception;
         }
         finally

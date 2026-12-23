@@ -212,8 +212,11 @@ Then put the same value into `deploy/.env` and run `docker compose up --detach`.
   Quarantine contains files that can be malicious.
 - Exclude the volumes from virus scanners on the host. A scanner that deletes or changes files makes
   the database and the files disagree.
-- Keep the volumes on a local Linux filesystem, not on a network share. FileSentry needs reliable
-  file locks. Use disk encryption if the files are sensitive.
+- Keep the volumes on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS, not
+  on a network share, FAT, or exFAT. FileSentry needs reliable file locks and hard links; without
+  hard links every clean file ends as `ScanFailed`. Some bind mounts in Docker Desktop do not support
+  them either. Use disk encryption if the files are sensitive.
+- Never mount one volume or directory for both `quarantine` and `clean`. The API does not start then.
 
 ## Health checks and monitoring
 
@@ -236,6 +239,10 @@ curl --fail http://127.0.0.1:8080/health/ready
   readiness stays `200`. The API logs a warning that starts with `Free storage space is unknown or
   too low` at startup, and `Upload was rejected before streaming because free storage space is too low
   or unknown` later.
+- **Clean files that cannot be stored.** The API logs `Clean storage does not support hard links` at
+  startup, and `Promotion of clean-scanned file ... was deferred` while files wait because of low
+  space or unreadable storage. The second message appears at most every 10 minutes for each cause
+  and names one file, although more can be waiting. Neither changes readiness.
 - **Age of the virus signatures.** Failed updates do not change readiness. This prints the version and
   date:
 

@@ -195,6 +195,19 @@ public sealed class StoredFilePromotionTests : IDisposable
         Assert.DoesNotContain(_root, exception.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(31, true)]
+    [InlineData(38, true)]
+    [InlineData(95, true)]
+    [InlineData(13, false)]
+    [InlineData(17, false)]
+    [InlineData(28, false)]
+    public void MissingHardLinkSupport_IsRecognisedByItsErrorCode(int error, bool unsupported)
+    {
+        Assert.Equal(unsupported, StorageErrors.IsHardLinkUnsupported(error));
+    }
+
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private async Task<bool> CopyAsync(StoredFilePromotionObserver? observer = null)

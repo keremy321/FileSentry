@@ -243,8 +243,15 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   `StorageError`, and every file stays. The same happens when the original was replaced.
 - **Several workers.** The row lock allows one promotion per file. A worker that loses its
   database connection while it copies can continue for a moment. The next worker removes the
-  temporary name first, and a file without a name can no longer be linked. So the old copy is never
-  published, and at worst both workers publish the same verified content once.
+  temporary name first, and a file without a name can no longer be linked. So the old copy is not
+  published, and at worst both workers publish the same verified content once. Owner deletion removes
+  the temporary name before the final one for the same reason. One case remains: a worker that lost its
+  connection after opening the original, but before creating the copy, can still finish a copy of a
+  file that its owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
+  storage maintenance reports it as `DeletedRecordFile`.
+- **One directory for both areas.** If quarantine and clean storage lead to the same directory, for
+  example through a volume that is mounted twice, the verified copy is the original itself. The API does
+  not start with such storage, and a promotion compares the two files before it removes anything.
 - **Waiting instead of failing.** Too little space defers a promotion (see
   [Storage capacity](#storage-capacity)). Unreadable content defers it too, if a file may already
   be in clean storage, and so does an original that cannot be removed. The record then stays
@@ -253,7 +260,8 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   Recovery reads the original up to three times. Cancellation is checked for every block, and before
   the final name is given. A cancelled promotion removes its incomplete copy.
 - **Hard links.** Clean storage must support them, as the usual Linux filesystems (ext4, XFS,
-  Btrfs, ZFS, tmpfs) do. Other operating systems use a normal move for step 4 and compare no file
+  Btrfs, ZFS, tmpfs) do. The API tries it with an empty file at startup and logs an error if it
+  fails. There is no fallback, because a rename could replace an existing file. Other operating systems use a normal move for step 4 and compare no file
   identities; they are not deployment targets.
 
 If an incomplete copy cannot be removed, or its promotion is never resumed, it stays under its

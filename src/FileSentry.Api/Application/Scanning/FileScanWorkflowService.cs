@@ -432,6 +432,13 @@ public sealed class FileScanWorkflowService(
                     throw new IOException("The quarantined file is not the file that was uploaded.");
                 }
 
+                // Both areas can lead to one directory, for example through a volume that is
+                // mounted twice. The verified copy is then the original itself.
+                if (StoredFilePromotion.IsOpenFile(cleanPath, original.SafeFileHandle))
+                {
+                    throw new IOException("Quarantine and clean storage are the same directory.");
+                }
+
                 promotionObserver?.Invoke(StoredFilePromotionStep.RemovingOriginal);
                 if (!TryRemoveOriginal(record, original, quarantinePath))
                 {
@@ -862,8 +869,8 @@ public sealed class FileScanWorkflowService(
         {
             StoredFileRemover.DeleteAndConfirmAbsent(
                 storagePaths.GetQuarantinePath(record.StorageName),
-                storagePaths.GetCleanPath(record.StorageName),
-                storagePaths.GetPromotionPath(record.StorageName));
+                storagePaths.GetPromotionPath(record.StorageName),
+                storagePaths.GetCleanPath(record.StorageName));
             return true;
         }
         catch (Exception exception) when (
