@@ -77,18 +77,19 @@ stop_v1_api() {
 
 sql() { "${compose[@]}" exec -T postgresql psql --username "$database" --no-align --tuples-only --command "$1"; }
 
-# A run starts right after the API starts, because the override removes the delay.
+# A run starts right after the API starts, because the override removes the delay. The start and
+# the end must have the same id, because the log can also show the end of the run before the restart.
 check_storage_maintenance() {
-  local since deadline=$((SECONDS + 60)) log_lines="" completed='Storage maintenance run [^ ]* completed .* Findings=([^ ]*)'
-  since="$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
+  local since deadline=$((SECONDS + 60)) log_lines="" run
+  run='run ([0-9a-f]+) started in ReportOnly mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([a-zA-Z0-9=,]+)'
+  since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
   "${compose[@]}" restart api > /dev/null 2>&1
-  until [[ "$log_lines" =~ $completed ]]; do
-    ((SECONDS < deadline)) || fail "Storage maintenance did not complete a run."
+  until [[ "$log_lines" =~ $run ]]; do
+    ((SECONDS < deadline)) || fail "Storage maintenance did not complete a run in ReportOnly mode: $log_lines"
     sleep 1
     log_lines="$("${compose[@]}" logs --no-color --no-log-prefix --since "$since" api | grep 'Storage maintenance run' || true)"
   done
-  [[ "$log_lines" == *' started in ReportOnly mode.'* ]] || fail "Storage maintenance is not in ReportOnly mode."
-  [[ "${BASH_REMATCH[1]}" == none ]] || fail "Storage maintenance reported findings: ${BASH_REMATCH[1]}"
+  [[ "${BASH_REMATCH[2]}" == none ]] || fail "Storage maintenance reported findings: ${BASH_REMATCH[2]}"
   find_api_port
   wait_until_ready
 }
