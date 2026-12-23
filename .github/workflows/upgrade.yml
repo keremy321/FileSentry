@@ -1,0 +1,56 @@
+name: Upgrade test
+
+# Upgrades an installation of v1.0.0 with real data and rolls it back. It is too slow for
+# every pull request, so it runs weekly, on demand, and for changes that affect upgrades.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/upgrade.yml
+      - deploy/**
+      - scripts/**
+      - src/FileSentry.Api/Dockerfile
+      - src/FileSentry.Api/Persistence/Migrations/**
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upgrade-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_NOLOGO: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upgrade:
+    name: Upgrade from v1.0.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository with tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # v1.0.0 runs its API on the host and pins its own SDK. The new version is built in Docker.
+      - name: Read the SDK version of v1.0.0
+        run: git show v1.0.0:global.json > "$RUNNER_TEMP/global.json"
+
+      - name: Set up the .NET SDK of v1.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: ${{ runner.temp }}/global.json
+
+      - name: Test the upgrade
+        run: scripts/test-upgrade.sh
