@@ -1,5 +1,12 @@
 name: filesentry
 
+# Docker keeps logs without a limit by default. This keeps at most 100 MB per container.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 20m
+    max-file: "5"
+
 x-filesentry-build: &filesentry-build
   context: ..
   dockerfile: src/FileSentry.Api/Dockerfile
@@ -43,6 +50,7 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    logging: *logging
 
   clamav:
     image: clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7
@@ -51,6 +59,7 @@ services:
     volumes:
       - clamav-signatures:/var/lib/clamav
     restart: unless-stopped
+    logging: *logging
 
   migrate:
     image: filesentry-api:local
@@ -65,6 +74,7 @@ services:
       - filesentry-quarantine:/var/lib/filesentry/quarantine
       - filesentry-clean:/var/lib/filesentry/clean
     restart: "no"
+    logging: *logging
 
   api:
     image: filesentry-api:local
@@ -85,6 +95,7 @@ services:
       - filesentry-quarantine:/var/lib/filesentry/quarantine
       - filesentry-clean:/var/lib/filesentry/clean
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   postgres-data:
