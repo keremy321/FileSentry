@@ -13,4 +13,7 @@ public static class StorageErrors
     public static bool IsOutOfSpace(Exception exception) =>
         exception is IOException
         && exception.HResult is 28 or 122 or unchecked((int)0x80070027) or unchecked((int)0x80070070);
+
+    // EPERM, EMLINK, ENOSYS, or EOPNOTSUPP from linking a file the application itself just created.
+    public static bool IsHardLinkUnsupported(int error) => error is 1 or 31 or 38 or 95;
 }

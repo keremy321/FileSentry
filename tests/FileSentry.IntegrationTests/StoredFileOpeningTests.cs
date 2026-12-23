@@ -7,6 +7,7 @@ using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
+using FileSentry.Api.Infrastructure.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -49,6 +50,9 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
 
         // The recorded size, but other bytes.
         OtherContent,
+
+        // Too short to be the file, and not an incomplete copy of it either.
+        ShorterOtherContent,
 
         // A complete and correct copy.
         Valid
@@ -174,10 +178,10 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
     [InlineData(Entry.HardLink)]
     [InlineData(Entry.Fifo)]
     [InlineData(Entry.Directory)]
-    [InlineData(Entry.Shorter)]
+    [InlineData(Entry.ShorterOtherContent)]
+    [InlineData(Entry.Longer)]
     [InlineData(Entry.Unreadable)]
     [InlineData(Entry.OtherContent)]
-    [InlineData(Entry.Valid)]
     public async Task Promotion_NeverReplacesAnEntryInCleanStorage(Entry entry)
     {
         if (!CanCreate(entry))
@@ -195,6 +199,33 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         FileRecord failed = await AssertPromotionFailedAsync(record.Id, ScanFailureCode.StorageError);
         Assert.Equal(Expected, File.ReadAllBytes(_context.QuarantinePath(record.Id)));
         await AssertKeptAndChargedAsync(failed, cleanPath, before);
+    }
+
+    // The temporary name of the copy is occupied by something a promotion did not write.
+    [Theory]
+    [InlineData(Entry.SymbolicLink)]
+    [InlineData(Entry.DanglingLink)]
+    [InlineData(Entry.HardLink)]
+    [InlineData(Entry.Fifo)]
+    [InlineData(Entry.Directory)]
+    public async Task Promotion_NeverWritesThroughAnEntryWithTheTemporaryName(Entry entry)
+    {
+        if (!CanCreate(entry))
+        {
+            return;
+        }
+
+        FileRecord record = await InsertScannedCleanAsync();
+        WriteFile(_context.QuarantinePath(record.Id), Size);
+        string temporaryPath = _context.PromotionPath(record.Id);
+        string before = Create(entry, temporaryPath);
+
+        Assert.Equal(1, await PrepareAsync(new ManualTime()));
+
+        FileRecord failed = await AssertPromotionFailedAsync(record.Id, ScanFailureCode.StorageError);
+        Assert.False(File.Exists(_context.CleanPath(record.Id)));
+        Assert.Equal(Expected, File.ReadAllBytes(_context.QuarantinePath(record.Id)));
+        await AssertKeptAndChargedAsync(failed, temporaryPath, before);
     }
 
     // The state after a promotion moved the file but stopped before the database commit.
@@ -386,14 +417,21 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
     }
 
-    // The quarantined file is replaced after it was checked and before it is moved.
+    // The quarantined file is replaced after it was checked and before it is removed. The copy
+    // reads the checked file, so the replacement reaches clean storage in no case, cannot block the
+    // worker, and is not removed in place of the original either.
     [Theory]
-    [InlineData(Entry.SymbolicLink)]
-    [InlineData(Entry.HardLink)]
-    [InlineData(Entry.Fifo)]
-    [InlineData(Entry.Longer)]
-    [InlineData(Entry.OtherContent)]
-    public async Task Promotion_FileReplacedBeforeTheMove_IsNeverClean(Entry replacement)
+    [InlineData(Entry.SymbolicLink, StoredFilePromotionStep.Starting)]
+    [InlineData(Entry.HardLink, StoredFilePromotionStep.Starting)]
+    [InlineData(Entry.Fifo, StoredFilePromotionStep.Starting)]
+    [InlineData(Entry.Directory, StoredFilePromotionStep.Starting)]
+    [InlineData(Entry.Longer, StoredFilePromotionStep.Starting)]
+    [InlineData(Entry.OtherContent, StoredFilePromotionStep.Starting)]
+    [InlineData(Entry.Fifo, StoredFilePromotionStep.Copied)]
+    [InlineData(Entry.OtherContent, StoredFilePromotionStep.RemovingOriginal)]
+    public async Task Promotion_FileReplacedAfterItsCheck_IsNeverPromotedOrRemoved(
+        Entry replacement,
+        StoredFilePromotionStep replacedAt)
     {
         if (!CanCreate(replacement))
         {
@@ -401,25 +439,28 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         }
 
         FileRecord record = await InsertScannedCleanAsync();
-        WriteFile(_context.QuarantinePath(record.Id), Size);
+        string quarantinePath = WriteFile(_context.QuarantinePath(record.Id), Size);
+        string before = string.Empty;
 
-        int finalized = await PrepareAsync(new ManualTime(), (source, destination) =>
+        int finalized = await PrepareAsync(new ManualTime(), step =>
         {
-            File.Delete(source);
-            Create(replacement, source);
-            File.Move(source, destination);
+            if (step == replacedAt)
+            {
+                File.Delete(quarantinePath);
+                before = Create(replacement, quarantinePath);
+            }
         });
 
         Assert.Equal(1, finalized);
         FileRecord failed = await AssertPromotionFailedAsync(record.Id, ScanFailureCode.StorageError);
-        Assert.Null(failed.NextScanAttemptAtUtc);
-        Assert.Single(ListNames(factory.CleanRootPath));
-        Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
+        Assert.Equal([Path.GetFileName(quarantinePath)], ListNames(factory.CleanRootPath));
+        Assert.Equal(Expected, File.ReadAllBytes(_context.CleanPath(record.Id)));
+        await AssertKeptAndChargedAsync(failed, quarantinePath, before);
     }
 
     // A copy that fails must not remove an entry that did not come from it.
     [Fact]
-    public async Task Promotion_FailingMove_KeepsASpecialFileInCleanStorage()
+    public async Task Promotion_FailingCopy_KeepsASpecialFileInCleanStorage()
     {
         if (!CanCreate(Entry.Fifo))
         {
@@ -430,15 +471,20 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         WriteFile(_context.QuarantinePath(record.Id), Size);
         string cleanPath = _context.CleanPath(record.Id);
 
-        Assert.Equal(1, await PrepareAsync(new ManualTime(), (_, destination) =>
+        Assert.Equal(1, await PrepareAsync(new ManualTime(), step =>
         {
-            CreateFifo(destination);
+            if (step != StoredFilePromotionStep.Copying)
+            {
+                return;
+            }
+
+            CreateFifo(cleanPath);
             // Real filesystem exceptions carry the path too, and it must not reach the logs.
-            throw new IOException($"Simulated copy failure of '{destination}'.", 5);
+            throw new IOException($"Simulated copy failure of '{cleanPath}'.", 5);
         }));
 
         await AssertPromotionFailedAsync(record.Id, ScanFailureCode.StorageError);
-        Assert.True(File.Exists(cleanPath));
+        Assert.Equal([Path.GetFileName(cleanPath)], ListNames(factory.CleanRootPath));
         Assert.Equal(Expected, File.ReadAllBytes(_context.QuarantinePath(record.Id)));
     }
 
@@ -595,6 +641,9 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
             case Entry.OtherContent:
                 File.WriteAllBytes(path, Enumerable.Repeat((byte)1, Size).ToArray());
                 break;
+            case Entry.ShorterOtherContent:
+                File.WriteAllBytes(path, Enumerable.Repeat((byte)1, Size - 1).ToArray());
+                break;
             case Entry.Valid:
                 WriteFile(path, Size);
                 break;
@@ -654,27 +703,29 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
         var processor = ActivatorUtilities.CreateInstance<FileScanProcessor>(
             scope.ServiceProvider,
-            CreateWorkflow(scope, time, move: null),
+            CreateWorkflow(scope, time, observer: null),
             scanner);
         return await Task.Run(() => processor.ProcessNextAsync(default)).WaitAsync(BlockingLimit);
     }
 
-    private async Task<int> PrepareAsync(TimeProvider time, StoredFileMove? move = null)
+    private async Task<int> PrepareAsync(
+        TimeProvider time,
+        StoredFilePromotionObserver? observer = null)
     {
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        FileScanWorkflowService workflow = CreateWorkflow(scope, time, move);
+        FileScanWorkflowService workflow = CreateWorkflow(scope, time, observer);
         return await Task.Run(() => workflow.PrepareDurableWorkAsync(default)).WaitAsync(BlockingLimit);
     }
 
     private static FileScanWorkflowService CreateWorkflow(
         AsyncServiceScope scope,
         TimeProvider time,
-        StoredFileMove? move) =>
+        StoredFilePromotionObserver? observer) =>
         ActivatorUtilities.CreateInstance<FileScanWorkflowService>(
             scope.ServiceProvider,
             Options.Create(new ScannerWorkerOptions { MaximumAttempts = MaximumAttempts }),
             time,
-            move ?? File.Move);
+            observer ?? (_ => { }));
 
     private async Task<HttpResponseMessage> DownloadAsync(
         HttpClient client,
