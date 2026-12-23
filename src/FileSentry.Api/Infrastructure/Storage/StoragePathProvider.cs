@@ -55,6 +55,9 @@ public sealed class StoragePathProvider
 
     public const string TempNameSuffix = ".tmp";
 
+    // Added to a storage name for the copy in clean storage that a promotion is still writing.
+    public const string PromotionNameSuffix = ".promoting";
+
     // Generated names are a lowercase 32-digit "N"-format GUID followed by a fixed suffix.
     private const int GeneratedIdentifierLength = 32;
 
@@ -68,6 +71,10 @@ public sealed class StoragePathProvider
     // braces, hyphens, separators, whitespace, and additional suffixes are all rejected.
     public static bool TryParseStorageName(string? name, out Guid fileId) =>
         TryParseGeneratedName(name, StorageNameSuffix, out fileId);
+
+    // Accepts only the canonical storage name followed by the promotion suffix.
+    public static bool TryParsePromotionName(string? name, out Guid fileId) =>
+        TryParseGeneratedName(name, StorageNameSuffix + PromotionNameSuffix, out fileId);
 
     // Accepts only the exact canonical form produced by CreateTempPath.
     public static bool IsTempName(string? name) =>
@@ -86,6 +93,13 @@ public sealed class StoragePathProvider
     public string GetCleanPath(string storageName)
     {
         return GetContainedPath(CleanRootPath, storageName);
+    }
+
+    // The temporary name of the one copy a promotion of this file can be writing. It is fixed, so
+    // recovery and deletion find a leftover without listing the area.
+    public string GetPromotionPath(string storageName)
+    {
+        return GetContainedPath(CleanRootPath, storageName + PromotionNameSuffix);
     }
 
     private static string GetContainedPath(string rootPath, string storageName)

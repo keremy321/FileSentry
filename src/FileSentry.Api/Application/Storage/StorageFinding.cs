@@ -9,8 +9,8 @@ public enum StorageArea
 }
 
 // Report vocabulary for storage maintenance. Only ExpiredTempFile, OrphanedFile,
-// DeletedRecordFile, ExpiredFailedScan, and ExpiredDeletedRecord can be resolved by an action;
-// every other finding is report-only.
+// DeletedRecordFile, ExpiredFailedScan, ExpiredDeletedRecord, and InterruptedPromotion can be
+// resolved by an action; every other finding is report-only.
 public enum StorageFinding
 {
     // Never counted.
@@ -35,5 +35,8 @@ public enum StorageFinding
     ExpiredDeletedRecord = 18,
 
     // A retained copy has the recorded size but not the recorded SHA-256.
-    ContentMismatch = 19
+    ContentMismatch = 19,
+
+    // A retained record's promotion left its temporary copy in clean storage.
+    InterruptedPromotion = 20
 }

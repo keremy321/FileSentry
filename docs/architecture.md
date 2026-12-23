@@ -59,8 +59,8 @@ itself.
 
 The worker claims eligible jobs with PostgreSQL row locks, persists `Scanning` and
 attempt state, sends the quarantine stream through ClamAV `INSTREAM`, and classifies
-the complete response. Clean files are promoted, infected bytes are deleted, and
-inconclusive results fail closed. Retries are bounded and stale claims are
+the complete response. Clean files are [promoted](#promotion-to-clean-storage), infected
+bytes are deleted, and inconclusive results fail closed. Retries are bounded and stale claims are
 recoverable after process termination.
 
 ### Storage
@@ -96,6 +96,8 @@ most one run executes across processes. It then performs these passes in order:
 
 - expired temp files;
 - bytes with no record or a `Deleted` record;
+- a temporary copy that an interrupted promotion left next to a complete, verified copy in
+  the record's own area. It is not charged;
 - opted-in terminal failed scans past their retention. These are charged records:
   maintenance removes their bytes and releases the charge only after observing the
   expected copy in the record's own area;
@@ -197,6 +199,85 @@ as an orphan.
   destination alone. After any other move failure (for example a cross-device copy
   that failed part-way), the destination is assumed to be its own partial copy.
 
+## Promotion to clean storage
+
+A promotion can be interrupted at any point and still ends with one complete file. It works
+the same way whether quarantine and clean storage are on one volume or, as in Compose, on two.
+While it runs, the worker holds the record's row lock. The steps are:
+
+1. Open the original in quarantine and check it, as for every stored file.
+2. Copy it from that open file to `<storage name>.promoting` in clean storage, and compute the
+   SHA-256 of the copied bytes. The temporary file is created new, is readable only by the
+   application, and gets the original's permissions at the end.
+3. Compare size and SHA-256 with the record, and flush the copy to disk.
+4. Link the open copy to its final name, then remove the temporary name. The link is one step
+   that fails if anything already has the final name.
+5. Open the file in clean storage again, verify its SHA-256, and flush it and the directory.
+6. Remove the original, but only if the final name still belongs to the file verified in step 5,
+   that file is not the original itself, and the name in quarantine still belongs to the file that
+   was copied. Then flush that directory.
+7. Commit the record as `Clean`.
+
+The state in storage after an interruption decides what the next attempt does:
+
+| Interrupted | In storage | Next attempt |
+|---|---|---|
+| Before or during the copy (1-3) | Original, possibly an incomplete temporary copy | Verifies the original, removes the temporary copy, copies again |
+| After the copy, before its final name (4) | Original, complete temporary copy | The same |
+| Between the final name and the removal of the temporary one (4) | Original, one copy with two names | Removes the temporary name, then as below |
+| Before the original is removed (5-6) | Original, complete copy | Verifies both, removes the original |
+| After the original is removed, before the commit (7) | Complete copy | Verifies it |
+
+The record stays `Scanning`, charged once, and not downloadable until the commit. The existing
+recovery of completed scan attempts starts the next attempt, without a new scan.
+
+- **Power loss.** The flushes make the order above hold on disk too: the final name never refers to
+  an incomplete file, and the original is removed only after the copy and its name are on disk.
+  This relies on the filesystem and the disk keeping what they confirmed as flushed.
+- **Why no rename.** Even on one volume, a rename would move whatever has the original's name at
+  that moment. The copy reads the file that was checked, so an entry that is swapped in is never
+  promoted and, if it is a FIFO, cannot block the worker. The cost is one more write of at most
+  10 MiB, whose space was always reserved.
+- **Other content is kept.** Older versions copied directly to the final name. A file there is
+  removed only if the original is verified and the file is shorter than, and equal to the beginning
+  of, the original. A complete copy is accepted. Everything else makes the promotion fail with
+  `StorageError`, and every file stays. The same happens when the original was replaced.
+- **Leftover temporary copies.** They are compared before they are removed. Every 4 KiB block must
+  equal the original's or be all zeros, which a power loss can leave. Anything else was not written
+  by a promotion of this file: it stays, and the promotion fails, or only logs a warning if clean
+  storage already has the complete file.
+- **Several workers.** The row lock allows one promotion per file. A worker that loses its
+  database connection while it copies can continue for a moment. The next worker removes the
+  temporary name first, and a file without a name can no longer be linked. So the old copy is not
+  published, and at worst both workers publish the same verified content once. Owner deletion removes
+  the temporary name before the final one for the same reason. One case remains: a worker that lost its
+  connection after opening the original, but before creating the copy, can still finish a copy of a
+  file that its owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
+  storage maintenance reports it as `DeletedRecordFile`.
+- **One directory for both areas.** If quarantine and clean storage lead to the same directory, for
+  example through a volume that is mounted twice, the verified copy is the original itself. The API does
+  not start with such storage. A promotion keeps the verified file open and compares it with the
+  original directly before the removal, so a directory that is replaced in between does not matter.
+- **Waiting instead of failing.** Too little space defers a promotion (see
+  [Storage capacity](#storage-capacity)). Unreadable content defers it too, if a file may already
+  be in clean storage, and so does an original that cannot be removed. The record then stays
+  `Scanning`, no scan attempt is used, and the delays grow up to the configured maximum.
+- **Bounds.** A normal promotion reads the original once and the copy once, at most 10 MiB each.
+  Recovery reads the original up to three times. Cancellation is checked for every block, and before
+  the final name is given. A cancelled promotion removes its incomplete copy.
+- **Hard links.** Clean storage must support them, as the usual Linux filesystems (ext4, XFS,
+  Btrfs, ZFS, tmpfs) do. The API tries it with an empty file at startup, removes only the names
+  it created, and logs an error if it fails. There is no fallback, because a rename could replace an
+  existing file. Other operating systems use a normal move for step 4 and compare no file
+  identities; they are not deployment targets.
+
+If an incomplete copy cannot be removed, or its promotion is never resumed, it stays under its
+temporary name. Owner deletion and infected cleanup remove it together with the other copies. Storage
+maintenance reports it as `InterruptedPromotion` after the grace period. In `Enforce` it removes
+the copy, under the row lock, if no process has it open, the record's own copy has the recorded
+SHA-256, and the comparison above finds no other content (`ContentMismatch`). Retention of a failed
+scan waits until the copy is gone, because the charge covers those bytes too. Recent copies of retained records are normal and not reported.
+
 ## Storage capacity
 
 `StorageCapacityGuard` keeps `StorageCapacity:MinimumFreeBytes` available on every
@@ -223,8 +304,9 @@ uploads could all pass the check before any of them writes.
 - **Release.** A reservation is released exactly once, after the upload's cleanup has moved,
   deleted, or deliberately kept its bytes. This covers rejection, cancellation, failures, and
   an `Unknown` commit outcome, whose kept bytes then show up as used space.
-- **Promotion.** Without space for the second copy, or if a copy runs out of space, a partial
-  clean copy is removed and the promotion is deferred. The record stays `Scanning` with its
+- **Promotion.** The reservation is held until the original is removed. An incomplete copy from an
+  interrupted promotion is removed before the space is reserved. Without space for the second copy,
+  or if a copy runs out of space, the incomplete copy is removed and the promotion is deferred. The record stays `Scanning` with its
   completed clean attempt, its bytes in quarantine, and its charge. `NextScanAttemptAtUtc`
   holds the next promotion time, so the existing recovery of completed attempts resumes it,
   also after a restart. It is not treated as a scan failure, because retries would use up the
@@ -245,7 +327,8 @@ uploads could all pass the check before any of them writes.
   then at most every 10 minutes. Bytes that this process knowingly leaves behind are added
   at once. If the areas cannot be listed, uploads are rejected. The result can be too high until
   the next measurement: a file that was being stored or promoted may have been listed, and
-  leftovers that maintenance removes stay counted.
+  leftovers that maintenance or a resumed promotion removes stay counted. Copies left by a promotion
+  are measured like every other file, so they are counted after a restart as well.
 - **Warnings.** Too little space is logged at startup, and repeated warnings about the same
   condition are limited to one per 10 minutes. Readiness does not change, because downloads and
   deletes keep working.

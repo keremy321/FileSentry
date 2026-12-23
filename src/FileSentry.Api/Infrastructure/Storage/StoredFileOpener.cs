@@ -36,9 +36,11 @@ public static class StoredFileOpener
     // The stream reads the opened file, and disposing it closes the handle. Its asynchronous
     // reads run on the thread pool, as for every file stream on Linux. Unlike File.Open, the
     // Linux open takes no advisory lock: only temp uploads are coordinated through file locks.
+    //
+    // Without an expected size, a file of any size is available.
     public static StoredFileStatus TryOpenRead(
         string path,
-        long expectedSizeBytes,
+        long? expectedSizeBytes,
         int bufferSize,
         out FileStream? content)
     {
@@ -77,7 +79,7 @@ public static class StoredFileOpener
 
     private static StoredFileStatus OpenLinux(
         string path,
-        long expectedSizeBytes,
+        long? expectedSizeBytes,
         out SafeFileHandle? handle)
     {
         handle = null;
@@ -114,7 +116,7 @@ public static class StoredFileOpener
             // Removed or replaced since it was opened.
             { LinkCount: 0 } => StoredFileStatus.Unreadable,
             { LinkCount: > 1 } => StoredFileStatus.Unsafe,
-            { Length: long length } when length != expectedSizeBytes => StoredFileStatus.UnexpectedSize,
+            { Length: long length } when length != (expectedSizeBytes ?? length) => StoredFileStatus.UnexpectedSize,
             _ => StoredFileStatus.Available
         };
         if (status != StoredFileStatus.Available)
@@ -129,7 +131,7 @@ public static class StoredFileOpener
 
     internal static StoredFileStatus OpenPortable(
         string path,
-        long expectedSizeBytes,
+        long? expectedSizeBytes,
         out SafeFileHandle? handle)
     {
         handle = null;
@@ -149,7 +151,8 @@ public static class StoredFileOpener
                 FileAccess.Read,
                 FileShare.Read | FileShare.Delete,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
-            if (RandomAccess.GetLength(opened) != expectedSizeBytes)
+            long length = RandomAccess.GetLength(opened);
+            if (length != (expectedSizeBytes ?? length))
             {
                 return StoredFileStatus.UnexpectedSize;
             }
@@ -200,8 +203,8 @@ public static class StoredFileOpener
 
     // Linux flags; O_RDONLY is zero.
     private const int OpenNoControllingTerminal = 0x100;
-    private const int OpenNonBlocking = 0x800;
-    private const int OpenCloseOnExec = 0x80000;
+    internal const int OpenNonBlocking = 0x800;
+    internal const int OpenCloseOnExec = 0x80000;
 
     private const int Enoent = 2;
     private const int Eintr = 4;
@@ -210,5 +213,5 @@ public static class StoredFileOpener
     private const int Eloop = 40;
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true, CharSet = CharSet.Ansi)]
-    private static extern int Open(string path, int flags);
+    internal static extern int Open(string path, int flags);
 }

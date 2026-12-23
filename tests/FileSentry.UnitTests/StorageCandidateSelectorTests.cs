@@ -23,6 +23,7 @@ public sealed class StorageCandidateSelectorTests
 
         UnreferencedSelection selection = await StorageCandidateSelector.SelectUnreferencedAsync(
             StreamEntries(LargeEntryCount, index => StorageEntryFor(index, ".quarantine", -120)),
+            StorageArea.Quarantine,
             lookups.LookupAsync,
             Now,
             MinimumAge,
@@ -69,6 +70,7 @@ public sealed class StorageCandidateSelectorTests
 
         UnreferencedSelection selection = await StorageCandidateSelector.SelectUnreferencedAsync(
             entries,
+            StorageArea.Quarantine,
             new LookupRecorder(rows).LookupAsync,
             Now,
             MinimumAge,
@@ -85,6 +87,69 @@ public sealed class StorageCandidateSelectorTests
         Assert.Equal(1, counts[StorageFinding.FutureTimestamp]);
         Assert.Equal(4, counts[StorageFinding.UnexpectedEntry]);
         Assert.Equal(1, counts[StorageFinding.UnverifiableEntry]);
+    }
+
+    [Theory]
+    [InlineData(StorageArea.Clean)]
+    [InlineData(StorageArea.Quarantine)]
+    public async Task SelectUnreferenced_RecognizesPromotionCopies_OnlyInCleanStorage(StorageArea area)
+    {
+        string deletedName = $"{Guid.NewGuid():N}.quarantine";
+        string liveName = $"{Guid.NewGuid():N}.quarantine";
+        string recentName = $"{Guid.NewGuid():N}.quarantine";
+        string futureName = $"{Guid.NewGuid():N}.quarantine";
+        string orphanName = $"{Guid.NewGuid():N}.quarantine";
+        var rows = new Dictionary<string, FileStorageState>
+        {
+            [deletedName] = FileStorageState.Deleted,
+            [liveName] = FileStorageState.Clean,
+            [recentName] = FileStorageState.Quarantine,
+            [futureName] = FileStorageState.Quarantine
+        };
+        StorageEntry[] entries =
+        [
+            // The record's own bytes next to its leftover copy.
+            new(liveName, StorageEntryKind.RegularFile, 1, Now.AddHours(-2)),
+            new(liveName + ".promoting", StorageEntryKind.RegularFile, 1, Now.AddHours(-2)),
+            new(recentName + ".promoting", StorageEntryKind.RegularFile, 1, Now.AddMinutes(-1)),
+            new(futureName + ".promoting", StorageEntryKind.RegularFile, 1, Now.AddHours(1)),
+            new(deletedName + ".promoting", StorageEntryKind.RegularFile, 1, Now.AddHours(-2)),
+            new(orphanName + ".promoting", StorageEntryKind.RegularFile, 1, Now.AddHours(-2)),
+            new(orphanName + ".promoting.promoting", StorageEntryKind.RegularFile, 1, Now.AddHours(-2)),
+            new("other.promoting", StorageEntryKind.RegularFile, 1, Now.AddHours(-2))
+        ];
+        var counts = new FindingCounter();
+
+        UnreferencedSelection selection = await StorageCandidateSelector.SelectUnreferencedAsync(
+            entries,
+            area,
+            new LookupRecorder(rows).LookupAsync,
+            Now,
+            MinimumAge,
+            10,
+            (finding, _) => counts.Add(finding),
+            CancellationToken.None);
+
+        if (area == StorageArea.Quarantine)
+        {
+            Assert.Equal(0, selection.CandidateCount);
+            Assert.Equal(7, counts[StorageFinding.UnexpectedEntry]);
+            return;
+        }
+
+        Assert.Equal(1, selection.InterruptedPromotionCount);
+        Assert.Equal(1, selection.DeletedRecordFileCount);
+        Assert.Equal(1, selection.OrphanedCount);
+        Assert.Equal(3, selection.CandidateCount);
+        Assert.Equal([liveName, deletedName, orphanName], selection.Candidates.Select(candidate => candidate.StorageName));
+        Assert.All(selection.Candidates, candidate =>
+        {
+            Assert.True(candidate.IsPromotionCopy);
+            Assert.Equal(candidate.StorageName + ".promoting", candidate.EntryName);
+        });
+        Assert.Equal(1, counts[StorageFinding.FutureTimestamp]);
+        Assert.Equal(2, counts[StorageFinding.UnexpectedEntry]);
+        Assert.Equal(3, counts.Total);
     }
 
     [Fact]
@@ -110,6 +175,7 @@ public sealed class StorageCandidateSelectorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             StorageCandidateSelector.SelectUnreferencedAsync(
                 Entries(),
+                StorageArea.Quarantine,
                 new LookupRecorder(NoRows).LookupAsync,
                 Now,
                 MinimumAge,
@@ -238,6 +304,8 @@ public sealed class StorageCandidateSelectorTests
             TotalNames += names.Count;
             MaximumBatch = Math.Max(MaximumBatch, names.Count);
             IReadOnlyDictionary<string, FileStorageState> found = names
+                // A file and its promotion copy share one record, as in the database query.
+                .Distinct()
                 .Where(rows.ContainsKey)
                 .ToDictionary(name => name, name => rows[name], StringComparer.Ordinal);
             return Task.FromResult(found);

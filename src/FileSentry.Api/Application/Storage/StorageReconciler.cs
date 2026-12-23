@@ -6,12 +6,14 @@ using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Win32.SafeHandles;
 
 namespace FileSentry.Api.Application.Storage;
 
 // Detects inconsistencies between file records and stored bytes. The records pass only
-// reports; the entry passes remove only bytes that no charged record owns (no row, or a row
-// already marked Deleted), so reconciliation can never release or change charged usage.
+// reports; the entry passes remove only bytes that no record is charged for (no row, a row
+// already marked Deleted, or the temporary copy of an interrupted promotion), so reconciliation
+// can never release or change charged usage.
 public sealed class StorageReconciler(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
@@ -22,7 +24,6 @@ public sealed class StorageReconciler(
 
     private static readonly string QuarantineState = FileStorageState.Quarantine.ToString();
     private static readonly string CleanState = FileStorageState.Clean.ToString();
-    private static readonly string DeletedState = FileStorageState.Deleted.ToString();
     private static readonly string ScanningStatus = FileRecordStatus.Scanning.ToString();
     private static readonly string InfectedStatus = FileRecordStatus.Infected.ToString();
 
@@ -102,6 +103,7 @@ public sealed class StorageReconciler(
         {
             selection = await StorageCandidateSelector.SelectUnreferencedAsync(
                 StorageInspector.EnumerateEntries(root),
+                area,
                 LookupStorageStatesAsync,
                 run.StartedAtUtc,
                 run.MinimumAge,
@@ -155,6 +157,7 @@ public sealed class StorageReconciler(
             run.Count(StorageFinding.CircuitOpen);
             run.Count(StorageFinding.OrphanedFile, selection.OrphanedCount);
             run.Count(StorageFinding.DeletedRecordFile, selection.DeletedRecordFileCount);
+            run.Count(StorageFinding.InterruptedPromotion, selection.InterruptedPromotionCount);
             logger.LogWarning(
                 "Storage maintenance pass {StorageArea} found {CandidateCount} candidates above the per-pass limit {Limit}; no actions were taken. CorrelationId={CorrelationId}",
                 area,
@@ -168,6 +171,53 @@ public sealed class StorageReconciler(
         {
             cancellationToken.ThrowIfCancellationRequested();
             await ProcessCandidateAsync(run, area, candidate, cancellationToken);
+        }
+    }
+
+    // Decides whether the temporary copy of a promotion can be removed. The record's own bytes must
+    // be complete where the record says they are, or the copy could be the last complete one. And
+    // the copy must hold nothing else. Returns the finding to report, and null if it can be removed.
+    private async Task<StorageFinding?> FindReasonToKeepAsync(
+        FileRecord record,
+        string copyPath,
+        CancellationToken cancellationToken)
+    {
+        string path = record.StorageState == FileStorageState.Clean
+            ? storagePaths.GetCleanPath(record.StorageName)
+            : storagePaths.GetQuarantinePath(record.StorageName);
+        if (StoredFileOpener.TryOpenRead(path, record.SizeBytes, bufferSize: 0, out FileStream? own)
+            != StoredFileStatus.Available)
+        {
+            return StorageFinding.InterruptedPromotion;
+        }
+
+        await using FileStream ownContent = own!;
+        try
+        {
+            if (!await StoredFilePromotion.HasContentAsync(ownContent, record.Sha256, cancellationToken))
+            {
+                return StorageFinding.InterruptedPromotion;
+            }
+
+            if (StoredFileOpener.TryOpenRead(copyPath, expectedSizeBytes: null, bufferSize: 0, out FileStream? copy)
+                != StoredFileStatus.Available)
+            {
+                return StorageFinding.UnverifiableEntry;
+            }
+
+            await using FileStream copyContent = copy!;
+            return await StoredFilePromotion.IsPartOfAsync(
+                copyContent,
+                ownContent,
+                allowZeroBlocks: true,
+                cancellationToken)
+                    ? null
+                    : StorageFinding.ContentMismatch;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return StorageFinding.UnverifiableEntry;
         }
     }
 
@@ -265,9 +315,11 @@ public sealed class StorageReconciler(
         string path;
         try
         {
-            path = area == StorageArea.Quarantine
-                ? storagePaths.GetQuarantinePath(candidate.StorageName)
-                : storagePaths.GetCleanPath(candidate.StorageName);
+            path = candidate.IsPromotionCopy
+                ? storagePaths.GetPromotionPath(candidate.StorageName)
+                : area == StorageArea.Quarantine
+                    ? storagePaths.GetQuarantinePath(candidate.StorageName)
+                    : storagePaths.GetCleanPath(candidate.StorageName);
         }
         catch (InvalidOperationException)
         {
@@ -308,20 +360,25 @@ public sealed class StorageReconciler(
             .Where(record => record.StorageName == candidate.StorageName)
             .Select(record => new { record.Id, record.StorageState, record.Status })
             .SingleOrDefaultAsync(cancellationToken);
-        if (row is not null && row.StorageState != FileStorageState.Deleted)
+        if (row is not null
+            && row.StorageState != FileStorageState.Deleted
+            && !candidate.IsPromotionCopy)
         {
             // Committed since listing: a charged record owns these bytes.
             return;
         }
 
+        FileRecord? lockedRow = null;
         if (row is not null)
         {
-            FileRecord? lockedRow = await dbContext.FileRecords
+            // A promotion holds this lock while it copies.
+            string rowState = row.StorageState.ToString();
+            lockedRow = await dbContext.FileRecords
                 .FromSqlInterpolated($"""
                     SELECT f.*
                     FROM "FileRecords" AS f
                     WHERE f."Id" = {row.Id}
-                      AND f."StorageState" = {DeletedState}
+                      AND f."StorageState" = {rowState}
                     FOR UPDATE SKIP LOCKED
                     """)
                 .AsNoTracking()
@@ -353,14 +410,58 @@ public sealed class StorageReconciler(
             return;
         }
 
-        StorageFinding finding = StorageReconciliationPolicy.DecideUnreferencedEntry(
-            row?.StorageState,
-            probe.LastWriteUtc,
-            run.StartedAtUtc,
-            run.MinimumAge);
-        if (finding is not (StorageFinding.OrphanedFile or StorageFinding.DeletedRecordFile))
+        StorageFinding finding = candidate.IsPromotionCopy
+            ? StorageReconciliationPolicy.DecidePromotionEntry(
+                row?.StorageState,
+                probe.LastWriteUtc,
+                run.StartedAtUtc,
+                run.MinimumAge)
+            : StorageReconciliationPolicy.DecideUnreferencedEntry(
+                row?.StorageState,
+                probe.LastWriteUtc,
+                run.StartedAtUtc,
+                run.MinimumAge);
+        if (finding is not (StorageFinding.OrphanedFile
+            or StorageFinding.DeletedRecordFile
+            or StorageFinding.InterruptedPromotion))
         {
-            run.DetectObject(finding, area, candidate.FileId, StorageMaintenanceRun.ActionKept);
+            if (finding != StorageFinding.Consistent)
+            {
+                run.DetectObject(finding, area, candidate.FileId, StorageMaintenanceRun.ActionKept);
+            }
+
+            return;
+        }
+
+        // A worker that lost its database connection no longer holds the row lock, but it holds
+        // the copy open for as long as it writes.
+        SafeFileHandle? exclusiveHandle = null;
+        if (candidate.IsPromotionCopy)
+        {
+            ExclusiveOpenResult openResult =
+                StorageInspector.TryOpenExclusive(path, out exclusiveHandle);
+            if (openResult != ExclusiveOpenResult.Acquired)
+            {
+                if (openResult != ExclusiveOpenResult.Absent)
+                {
+                    run.DetectObject(
+                        openResult == ExclusiveOpenResult.InUse
+                            ? StorageFinding.InFlightEntry
+                            : StorageFinding.UnverifiableEntry,
+                        area,
+                        candidate.FileId,
+                        StorageMaintenanceRun.ActionKept);
+                }
+
+                return;
+            }
+        }
+
+        using SafeFileHandle? heldUntilRemoved = exclusiveHandle;
+        if (finding == StorageFinding.InterruptedPromotion
+            && await FindReasonToKeepAsync(lockedRow!, path, cancellationToken) is StorageFinding reason)
+        {
+            run.DetectObject(reason, area, candidate.FileId, StorageMaintenanceRun.ActionKept);
             return;
         }
 
