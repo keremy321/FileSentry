@@ -1,0 +1,286 @@
+# Deployment Guide
+
+This guide runs FileSentry on one Linux host with `deploy/docker-compose.yml` behind a TLS reverse
+proxy. Do the [README setup](../README.md#clean-clone-setup) first. The README also explains every
+setting for [quotas](../README.md#storage-quotas), [capacity](../README.md#storage-capacity), and
+[maintenance](../README.md#storage-maintenance); this guide only adds what matters in production.
+
+Backups are described in the [backup and restore guide](backup-restore.md), and updates in
+`docs/upgrading.md`. Kubernetes, cloud services, and more than one API process are not supported.
+
+```text
+Internet --443/TLS--> nginx --127.0.0.1:8080--> API --private network--> PostgreSQL, ClamAV
+```
+
+All commands are for Bash and run in the repository directory:
+
+```bash
+export COMPOSE_ENV_FILES=deploy/.env
+export COMPOSE_FILE=deploy/docker-compose.yml:deploy/docker-compose.production.yml
+```
+
+`deploy/docker-compose.production.yml` is your own file; the next section creates it.
+
+## Production override file
+
+Compose forwards only the settings listed in `deploy/.env.example`. All other settings need an
+override file. Create `deploy/docker-compose.production.yml` with this content:
+
+```yaml
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 20m
+    max-file: "5"
+
+services:
+  api:
+    environment:
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Warning
+    logging: *logging
+  postgresql:
+    logging: *logging
+  clamav:
+    logging: *logging
+```
+
+- `ASPNETCORE_FORWARDEDHEADERS_ENABLED` is explained under
+  [Client IP addresses](#client-ip-addresses-behind-the-proxy). Set it only when a proxy is the only
+  way to reach the API.
+- The logging lines protect the disk. By default the API logs every database command, about 500 MB
+  per day even without any requests, and Docker does not delete old logs. Changing the log settings
+  recreates the containers and removes their old logs.
+
+Do not put secrets into this file; keep them in `deploy/.env`. Check the result, then start:
+
+```bash
+docker compose config --quiet
+docker compose up --detach --build
+docker compose ps --all
+```
+
+## Network
+
+- Open only port 443 to clients, for the proxy.
+- Keep `FILESENTRY_API_BIND_ADDRESS=127.0.0.1`. The API speaks plain HTTP. Published Docker ports
+  can bypass host firewalls such as `ufw`, so do not rely on a firewall to hide an address you bind.
+- **Never publish the ClamAV port 3310.** It has no encryption and no authentication. PostgreSQL must
+  not be published either. In the Compose file neither has a host port; keep it that way in your
+  override file.
+- ClamAV needs outgoing internet access to download signatures.
+
+## TLS reverse proxy
+
+[`deploy/nginx/filesentry.conf`](../deploy/nginx/filesentry.conf) is an example for nginx on the
+same host. Copy it to `/etc/nginx/conf.d/` and replace the host name and the certificate paths. Only
+root should be able to read the private key. Test the file before you reload nginx:
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+You can also check it without installing nginx. `/path/to/tls` must contain `filesentry.crt` and
+`filesentry.key`:
+
+```bash
+docker run --rm --network none \
+  -v "$PWD/deploy/nginx/filesentry.conf:/etc/nginx/conf.d/filesentry.conf:ro" \
+  -v "/path/to/tls:/etc/nginx/tls:ro" \
+  nginx:1.30.9 nginx -t
+```
+
+The example proxies only `/api/`. If only backends with the service API key use FileSentry, also
+block `/api/v1/auth/`: anyone who can reach it can register an account, and there is no setting that
+turns registration off.
+
+The example does not listen on port 80, so a client that uses `http://` by mistake fails instead of
+sending its credentials twice. If your certificate tool needs port 80, answer only its requests
+there.
+
+### Upload size, buffering, and timeouts
+
+These proxy settings must fit the limits of the API:
+
+| nginx setting | Value | Reason |
+|---|---|---|
+| `client_max_body_size` | `11m` | FileSentry accepts files up to 10 MiB, plus the multipart data around them. The nginx default of 1 MiB rejects most files. The 10 MiB limit itself is not configurable. |
+| `proxy_request_buffering` | `off` | See below |
+| `client_body_timeout` | `60s` | Longest pause between two reads, not the total time. The API limits the total time to `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (300). |
+| `proxy_read_timeout` | `120s` | The API answers only after it has checked and stored the file. It does not wait for the virus scan. |
+| `proxy_max_temp_file_size` | `0` | Downloaded files are not written to the proxy's disk |
+
+**Do not let the proxy buffer uploads.** A buffering proxy, which is the nginx default, has two
+problems:
+
+- It writes files that were not scanned yet to its own disk, outside the quarantine and outside
+  FileSentry's size, quota, and free-space limits. If you must buffer, treat the proxy's temporary
+  directory like the quarantine: private, never served, never in a normal backup, and on a disk with
+  enough space.
+- It receives the whole upload before the API sees it. A slow client then escapes the API's time
+  limit of 300 seconds and its limit of 5 uploads at once per owner. Set limits in the proxy instead.
+
+If you use another proxy, look for the same settings: body size, request buffering, and timeouts.
+
+For uploads over the size limit, the client gets `413` in both cases, but only the API sends a JSON
+body with `FILE_TOO_LARGE`. Larger requests are stopped by nginx with an HTML page. Clients should
+therefore check the status code first. After a `502` or `504` for an upload, list the files before
+trying again: the file may have been stored.
+
+### Client IP addresses behind the proxy
+
+The API limits registration and login together to 10 requests per minute per client IP address. By
+default it does not read `X-Forwarded-For`. Behind a proxy it then sees the same address for every
+client, so **all clients share one limit**: after 10 login attempts from anyone, everyone gets `429
+AUTH_RATE_LIMITED` until the minute is over.
+
+`ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, a standard ASP.NET Core setting, fixes this. The API then
+takes the client address from the last entry of `X-Forwarded-For` and the scheme from
+`X-Forwarded-Proto`. The API trusts these headers from every sender and has no setting for a list of
+trusted proxies. Therefore:
+
+- keep the API port on `127.0.0.1`. Anyone who can reach it directly can invent an address and avoid
+  the limit;
+- let the proxy overwrite `X-Forwarded-For`, as the example does with `$remote_addr`;
+- if another proxy or load balancer is in front of nginx, `$remote_addr` is the address of that one.
+  Configure the nginx `realip` module for it first.
+
+Without this setting, limit the `/api/v1/auth/` requests per client in the proxy. The shared limit
+remains, and you can only raise it with `AuthenticationRateLimit__PermitLimit` (1 to 1000).
+
+Upload limits do not depend on the address. They count per user or service, so they work the same
+behind a proxy. All requests with the service API key share one limit of 10 uploads per minute. A
+busy backend can raise it with `UploadRateLimit__PermitLimit` (1 to 1000) in the `api` environment of
+the override file. All limits are held in memory and start again when the API restarts.
+
+At startup the API logs `Failed to determine the https port for redirect`. This is expected, because
+the proxy handles TLS.
+
+## Secrets
+
+`deploy/.env` holds the database password, the JWT signing key, and the service API key. Create each
+value separately:
+
+```bash
+openssl rand -hex 32
+```
+
+Hexadecimal values are the safest choice: characters such as `;` and `$` have a special meaning in
+the connection string or in `.env`.
+
+```bash
+chmod 600 deploy/.env
+```
+
+- Keep a copy in a password manager or secret store. It is not part of the backup.
+- Everyone who may use Docker on the host can read all secrets, for example with `docker inspect` or
+  `docker compose config`. Never paste the output of these commands into a ticket.
+- FileSentry reads its settings as environment variables only at startup. A secret store has to
+  write `deploy/.env`, or set the same variables, before you run Compose.
+
+### Key rotation
+
+FileSentry accepts one JWT signing key and one service API key at a time, so there is no overlap
+between old and new keys. Plan a short interruption, and rotate at once if a value may have leaked.
+
+| Secret | How to rotate | Effect |
+|---|---|---|
+| `FILESENTRY_JWT_SIGNING_KEY` | Change it in `deploy/.env`, then `docker compose up --detach` | All access tokens stop working at once and users log in again. Tokens expire after 15 minutes anyway |
+| `FILESENTRY_SERVICE_API_KEY` | The same, then change it in the calling service | The service gets `401` until it uses the new key |
+| `POSTGRES_PASSWORD` | See below | A short interruption |
+
+**Never change `FILESENTRY_SERVICE_ID`.** The files of the service belong to it. With another ID they
+are no longer accessible.
+
+PostgreSQL uses `POSTGRES_PASSWORD` only when it creates an empty database. Change the password in the
+database first. This command asks for it twice and does not show it:
+
+```bash
+docker compose exec postgresql \
+  sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --command "\password"'
+```
+
+Then put the same value into `deploy/.env` and run `docker compose up --detach`.
+
+## Host permissions
+
+- Allow only administrators to use Docker. Access to the Docker socket is the same as root access.
+- The API runs as the unprivileged user with UID 1654. It owns the directories `temp`, `quarantine`,
+  and `clean` under `/var/lib/filesentry`, which nobody else may read (mode `700`). The named volumes
+  get this automatically.
+- Never share, serve, or index the volume directories, and never mount them into the proxy or ClamAV.
+  Quarantine contains files that can be malicious.
+- Exclude the volumes from virus scanners on the host. A scanner that deletes or changes files makes
+  the database and the files disagree.
+- Keep the volumes on a local Linux filesystem, not on a network share. FileSentry needs reliable
+  file locks. Use disk encryption if the files are sensitive.
+
+## Health checks and monitoring
+
+The health endpoints need no login, and the example proxy does not publish them. Query them on the
+host:
+
+```bash
+curl --fail http://127.0.0.1:8080/health/live
+curl --fail http://127.0.0.1:8080/health/ready
+```
+
+| Endpoint | Meaning |
+|---|---|
+| `/health/live` | The process answers. Docker uses it for the container status. Docker does not restart an unhealthy container by itself |
+| `/health/ready` | PostgreSQL and ClamAV answer too. Otherwise the status is `503` |
+
+`Healthy` does not mean that everything is fine. Monitor these as well:
+
+- **Free disk space.** When it is low, uploads get `507` and scanned files stay in `Scanning`, but
+  readiness stays `200`. The API logs a warning that starts with `Free storage space is unknown or
+  too low` at startup, and `Upload was rejected before streaming because free storage space is too low
+  or unknown` later.
+- **Age of the virus signatures.** Failed updates do not change readiness. This prints the version and
+  date:
+
+  ```bash
+  docker compose exec clamav freshclam --version
+  ```
+
+- **Storage maintenance reports**, with `docker compose logs api | grep "Storage maintenance"`. They
+  should end with `Findings=none`.
+- **Files that end as `ScanFailed`**, the expiry date of the TLS certificate, and the age of the last
+  successful backup.
+
+## Sizing
+
+**Memory and CPU.** Plan at least 4 GB of memory and 2 CPU cores. ClamAV needs most of it. In a small
+test it used about 1 GB, the API about 110 MB, and PostgreSQL about 60 MB. ClamAV needs about twice as
+much for a short time when it loads new signatures; its
+[documentation](https://docs.clamav.net/manual/Installing/Docker.html) recommends 3 to 4 GiB. If the
+memory is too small, ClamAV can be stopped by the system. Files then wait or fail, but are never
+released without a scan.
+
+**Disk.** Add up:
+
+- the stored files. Set `FILESENTRY_MAXIMUM_TOTAL_BYTES`, because it is off by default and the quota
+  of 1 GiB applies per owner. Everyone who can register is an owner, so the quota alone does not limit
+  the total;
+- 1 GiB that always stays free (`FILESENTRY_MINIMUM_FREE_BYTES`), and 30 MiB more so that an upload is
+  accepted;
+- 20 MiB for each upload in progress;
+- about 5 GB for the container images, signatures, logs, and the database;
+- backups, if you keep them on the same disk for a short time.
+
+Example: with a limit of 50 GiB for all files, use a disk with at least 60 GiB.
+
+**Slow clients.** With 300 seconds, a 10 MiB file needs about 0.3 Mbit/s. For slower clients raise
+`FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (up to 3600). The timeouts in the example proxy can stay
+as they are.
+
+## Checklist
+
+- [ ] `https://<your-host>/api/v1/files` answers `401` without credentials.
+- [ ] `https://<your-host>/health/ready` answers `404`.
+- [ ] Ports 8080, 5432, and 3310 cannot be reached from another machine.
+- [ ] An upload of almost 10 MiB and its download work through the proxy.
+- [ ] `deploy/.env` has mode `600`, and a copy is in your secret store.
+- [ ] `FILESENTRY_MAXIMUM_TOTAL_BYTES` fits the disk.
+- [ ] The first maintenance report was reviewed, and the mode is still `ReportOnly` until then.
+- [ ] A backup was made and restored, following the [backup and restore guide](backup-restore.md).
