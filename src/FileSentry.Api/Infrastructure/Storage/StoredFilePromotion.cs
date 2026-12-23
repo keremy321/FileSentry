@@ -339,8 +339,9 @@ public static class StoredFilePromotion
         }
     }
 
-    // Makes created and removed names in a storage area survive a power loss. Linux only.
-    public static void FlushDirectory(string path)
+    // Makes created and removed names in a storage area survive a power loss. Linux only. Uploads
+    // pass their own flush.
+    public static void FlushDirectory(string path, Action<SafeFileHandle>? flush = null)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -357,10 +358,11 @@ public static class StoredFilePromotion
 
         using var handle = new SafeFileHandle(descriptor, ownsHandle: true);
         // Ignores only that a filesystem does not support this for directories.
-        RandomAccess.FlushToDisk(handle);
+        (flush ?? RandomAccess.FlushToDisk)(handle);
     }
 
-    private static async Task CopyContentAsync(
+    // Also used for uploads that enter quarantine.
+    internal static async Task CopyContentAsync(
         FileStream original,
         FileStream copy,
         long sizeBytes,

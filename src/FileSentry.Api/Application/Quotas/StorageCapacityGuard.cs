@@ -28,9 +28,7 @@ public sealed class StorageCapacityGuard(
     RepeatedWarningFilter warningFilter,
     ILogger<StorageCapacityGuard> logger)
 {
-    // The temp file plus a second full copy in quarantine. The move is a rename when both are on
-    // one mount, but separate mounts of the same filesystem need a copy, and neither device
-    // numbers nor free space reveal which applies. The copy is therefore always assumed.
+    // The temp file plus the full copy in quarantine, which exist at the same time.
     public const long UploadReservationBytes = 2 * FileIngestionService.MaximumFileSizeBytes;
 
     private const int AreaCount = 3;

@@ -155,8 +155,8 @@ never treated as clean.
 ## Ingestion and storage coordination
 
 Invariant: `FileRecords` rows are inserted only by ingestion, only while holding
-`pg_advisory_xact_lock(StorageLockKeys.GetFileKey(id))`, before any bytes for `id`
-exist under quarantine or clean. The orphan passes therefore act on a quarantine or
+`pg_advisory_xact_lock(StorageLockKeys.GetFileKey(id))`, before any file named for `id`
+exists in quarantine or clean storage. The orphan passes therefore act on a quarantine or
 clean file only after taking the same per-file lock non-blockingly and re-checking
 the row in a fresh READ COMMITTED snapshot. A committed record can never be treated
 as an orphan.
@@ -175,13 +175,14 @@ as an orphan.
     waits, and gives up after a timeout.
 
   With the cap enabled, uploads of all owners are serialized from the total-cap check to the
-  commit, which includes the move to quarantine. An upload that waits longer than the
-  database command timeout for a lock fails and releases its reservation.
+  commit. That includes one flush, of the quarantine directory; the bytes are written and
+  flushed earlier, without a lock. An upload that waits longer than the database command
+  timeout for a lock fails and releases its reservation.
 - **Live temp uploads.** The generated temp name is registered in the in-process
   `ActiveUploadRegistry` before the file is created, and stays registered until
   cleanup finishes. Right after `CreateNew`, ingestion opens a read-only lease
-  handle with shared access, and keeps it through validation, the lock waits, the
-  move to quarantine, and commit resolution. Temp retention requires an unregistered
+  handle with shared access, and keeps it through validation, the copy to quarantine, the
+  lock waits, and commit resolution. Temp retention requires an unregistered
   name, an age past the grace period, and a successful non-blocking `FileShare.None`
   open. It deletes while holding that handle. Only entries that a non-following
   `statx` identifies as regular files are considered. The open is read-write so a FIFO
@@ -194,10 +195,62 @@ as an orphan.
   `NotCommitted`. `Committed` returns the normal `202`. `Unknown` keeps the bytes
   for maintenance and returns `500`.
 - **Ownership of cleanup.** Ingestion deletes only a temp file it created with
-  `CreateNew`. If the move to quarantine fails because the destination already
-  exists, or because the source or a directory is missing, ingestion leaves the
-  destination alone. After any other move failure (for example a cross-device copy
-  that failed part-way), the destination is assumed to be its own partial copy.
+  `CreateNew`, and only a quarantine file it created itself. Both ways to create one, described
+  below, fail if anything has the name, so whatever is there after a failure is not this upload's.
+
+### Storing an accepted upload
+
+An upload is confirmed only after its bytes, their name in quarantine, and its record are on disk.
+It works the same way whether temp and quarantine are on one volume or, as in Compose, on two:
+
+1. Receive the body into the temp file and validate it.
+2. Copy it from the open temp file to a file without a name in quarantine (`O_TMPFILE`). Size and
+   SHA-256 of the copied bytes must match what was received.
+3. Flush the copy to disk.
+4. Take the database locks and insert the record.
+5. Link the copy to its quarantine name. This is one step that fails if anything has that name.
+6. Flush the quarantine directory, then delete the temp file.
+7. Commit, and answer the client.
+
+If any step before the commit fails, the upload is rejected: `507` if the disk or a disk quota is
+full, otherwise `500`. No record or charge remains, and the files are removed, or counted as
+uncharged bytes if that fails. A failed flush is never repeated, because Linux reports a write
+error only once, and a second flush can succeed although the data is lost.
+
+What a stopped process or a power loss leaves, and what handles it:
+
+| Interrupted | In storage | Handled by |
+|---|---|---|
+| Before the copy has its name (1-4) | Temp file. The unnamed copy disappears with the process | Removal of expired temp files |
+| Between the name and the removal of the temp file (5-6) | Temp file, complete file without a record | The same, and removal of orphaned files |
+| Before the commit (7) | Complete file without a record | Removal of orphaned files |
+| During the commit | Complete file, with or without a record | The record owns the file, or it is an orphan |
+| After the commit, before the answer | Complete file and its record | Normal processing. The client was not told, and a repeated upload is stored and charged separately |
+
+Maintenance removes these files only in `Enforce`; until then they count toward the total cap. A
+power loss can also bring back a removed temp file or the file of a rejected upload, because
+removals are not flushed. It is handled in the same way. No state has a file with two names, which
+could be neither scanned nor removed.
+
+- **Where the flushes are.** Writing and flushing up to 10 MiB can take long, so steps 2 and 3
+  happen before the transaction. The directory is flushed under the locks: the name may exist
+  only while the per-file lock is held, and must be on disk before the commit. The cost of the
+  early copy is that an upload that is rejected in step 4, for example by the owner's quota, was
+  written once more in vain. Owners that are already full are rejected before the body is read.
+- **Why always a copy.** With separate volumes there has to be one. On a single volume it costs
+  one more write, whose space was always reserved. Linking the temp file itself would leave it
+  with two names for a moment, and a rename that never replaces an entry is not available on
+  every filesystem.
+- **Without unnamed files.** ext4, XFS, Btrfs, ZFS, and tmpfs support them. If quarantine does
+  not, and on systems other than Linux, the copy is written directly under its new quarantine
+  name in step 5 and flushed there, so the locks are held longer. An interruption can then leave
+  an incomplete file, always without a record, which is an orphan like the others. Directories
+  are flushed only on Linux.
+- **Not guaranteed.** The flushes rely on the filesystem and the disk keeping what they confirmed
+  as flushed; a disk or virtual machine that ignores flushes can still lose confirmed uploads.
+  The record is only as durable as the PostgreSQL settings and its volume; the defaults flush
+  every commit. Uploads confirmed by versions without these flushes, and bytes that are damaged
+  later, are not covered: such a file is rejected when it is promoted.
 
 ## Promotion to clean storage
 
@@ -296,13 +349,12 @@ uploads could all pass the check before any of them writes.
   timeout ends with the body, so it never cancels the transaction or the commit. After the body
   was received, the reservation shrinks to the actual size in both areas. The temp share stays,
   because the total cap sees an upload in progress only through its reservation.
-- **Shared filesystem or renamable.** These are separate questions. Compose mounts three
-  named volumes that usually share one disk, yet a rename between them fails and becomes a
-  copy. Shared free space is detected by device number (Btrfs, ZFS, and bcachefs areas are
-  always treated as sharing their pool). Whether a rename would work is not detected: a
-  second copy is always reserved.
-- **Release.** A reservation is released exactly once, after the upload's cleanup has moved,
-  deleted, or deliberately kept its bytes. This covers rejection, cancellation, failures, and
+- **Shared filesystem.** Compose mounts three named volumes that usually share one disk. Shared
+  free space is detected by device number (Btrfs, ZFS, and bcachefs areas are always treated as
+  sharing their pool). Uploads and promotions always write a second copy, so both are reserved
+  wherever the areas are.
+- **Release.** A reservation is released exactly once, after the upload's cleanup has
+  deleted or deliberately kept its bytes. This covers rejection, cancellation, failures, and
   an `Unknown` commit outcome, whose kept bytes then show up as used space.
 - **Promotion.** The reservation is held until the original is removed. An incomplete copy from an
   interrupted promotion is removed before the space is reserved. Without space for the second copy,

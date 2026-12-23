@@ -295,13 +295,12 @@ meanwhile. In every case the upload leaves no record and no stored bytes, and th
 not say which limit was reached. Downloads, deletes, and maintenance keep working.
 
 **Minimum free space.** Before reading a body, the API reserves the most that upload can
-write: 10 MiB in temp storage and 10 MiB in quarantine. The second copy is always assumed,
-because moving a file between volumes copies it even when both are on the same disk, as with
-Compose's named volumes. Reservations for areas on the same filesystem add up; separate
-filesystems are checked separately. On the filesystem that holds clean storage, uploads also
-leave 10 MiB for finishing files that were already scanned. With everything on one disk, an
-upload therefore needs 30 MiB above the minimum. If free space cannot be read, the upload is
-rejected.
+write: 10 MiB in temp storage and 10 MiB in quarantine. An accepted file is always copied to
+quarantine, and for a moment both files exist. Reservations for areas on the same filesystem
+add up; separate filesystems are checked separately. On the filesystem that holds clean
+storage, uploads also leave 10 MiB for finishing files that were already scanned. With
+everything on one disk, an upload therefore needs 30 MiB above the minimum. If free space
+cannot be read, the upload is rejected.
 
 Moving a clean-scanned file from quarantine to clean storage reserves space in the same way.
 If there is too little, the file keeps the status `Scanning`, stays in quarantine, and stays
