@@ -328,7 +328,7 @@ builder.Services
         options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
         options.AddPolicy(AuthenticationRateLimitOptions.PolicyName, httpContext =>
             RateLimitPartition.GetFixedWindowLimiter(
-                httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                AuthenticationRateLimitOptions.PartitionKey(httpContext.Connection.RemoteIpAddress),
                 _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = authenticationRateLimitOptions.PermitLimit,
@@ -339,7 +339,7 @@ builder.Services
         options.AddPolicy(UploadRateLimitOptions.PolicyName, httpContext =>
             RateLimitPartition.GetFixedWindowLimiter(
                 httpContext.User.FindFirst("sub")?.Value
-                    ?? $"anonymous:{httpContext.Connection.RemoteIpAddress}",
+                    ?? $"anonymous:{AuthenticationRateLimitOptions.PartitionKey(httpContext.Connection.RemoteIpAddress)}",
                 _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = uploadRateLimitOptions.PermitLimit,
@@ -406,6 +406,7 @@ builder.Services
     .AddCheck<ClamAvHealthCheck>("clamav", tags: ["ready"]);
 
 var app = builder.Build();
+var trustedProxies = new TrustedProxyOptions(app.Configuration);
 
 _ = app.Services.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ClamAvOptions>>().Value;
@@ -438,6 +439,33 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseMiddleware<CorrelationIdMiddleware>();
+app.Use((context, next) =>
+{
+    if (trustedProxies.IsTrusted(context.Connection.RemoteIpAddress))
+    {
+        // Read exactly one hop. A missing or malformed final value must never expose an earlier one.
+        IHeaderDictionary headers = context.Request.Headers;
+        if (TrustedProxyOptions.ParseAddress(LastValue(headers["X-Forwarded-For"])) is { } client)
+        {
+            context.Connection.RemoteIpAddress = client;
+        }
+
+        string scheme = LastValue(headers["X-Forwarded-Proto"]);
+        if (string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase))
+        {
+            context.Request.Scheme = scheme;
+        }
+    }
+
+    return next(context);
+
+    static string LastValue(Microsoft.Extensions.Primitives.StringValues values)
+    {
+        string last = values.LastOrDefault() ?? string.Empty;
+        return last[(last.LastIndexOf(',') + 1)..].Trim();
+    }
+});
 app.UseHttpsRedirection();
 
 app.UseRouting();
