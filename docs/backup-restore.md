@@ -303,8 +303,9 @@ installation. Delete the old volumes only when the restored installation has bee
 
 A backup that was never restored is not reliable. Practise regularly, and after each upgrade,
 on another machine. You can also do it next to the running installation, if there is enough memory
-for a second one. Do not stop the old one then, but set another project name and another port before
-you start, and use this port in the `curl` commands:
+for a second one. Do not stop the old one then. Use a separate clone of the repository with its own
+`deploy/.env`, so that the checkout of the running installation does not change. Set another project
+name and another port before you start, and use them in the volume check and the `curl` commands:
 
 ```bash
 export COMPOSE_PROJECT_NAME=filesentry-practice
@@ -319,6 +320,15 @@ docker compose down --volumes
 ```
 
 `--volumes` permanently deletes all data of the project that is named there.
+
+Both installations use the image name `filesentry-api:local`, so building the copy replaced the
+image of the running installation. Build it again before you use Compose there, or its next
+`docker compose up` can start the version of the copy. In a new shell, in the repository directory
+of the running installation, run the commands from [Preparation](#preparation) and then:
+
+```bash
+docker compose build
+```
 
 ### Recorded test
 
