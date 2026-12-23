@@ -159,7 +159,7 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/doc
 ```
 
 If you use `COMPOSE_FILE`, put it directly after `deploy/docker-compose.yml`. Use the Compose files of
-the same version as the image.
+the same version as the image, and Docker Compose 2.24.4 or newer.
 
 With this file Compose only pulls, also with `--build`, and stops if the image is not available.
 Without the file it only builds, and it stops if `FILESENTRY_IMAGE` is set. So it never replaces one

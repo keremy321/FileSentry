@@ -355,7 +355,7 @@ compose() {
   env --unset=FILESENTRY_IMAGE "${@:2}" docker compose --env-file "$repository_root/deploy/.env.example" \
     --file "$repository_root/deploy/docker-compose.yml" ${1:+--file "$repository_root/deploy/$1"} config --format json
 }
-service() { jq --compact-output '.services | .api, .migrate | [.image, has("build"), .pull_policy]' <<< "$output"; }
+service() { jq --compact-output '.services | .api, .migrate | [.image, .build != null, .pull_policy]' <<< "$output"; }
 published=docker-compose.published.yml
 
 succeeds "Compose builds locally by default" compose ""

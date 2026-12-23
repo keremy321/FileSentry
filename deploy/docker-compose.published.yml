@@ -5,11 +5,15 @@
 #
 # The build section is removed, so Compose can only pull this image. If that fails, it stops;
 # it never builds a replacement, also not with --build.
-x-published-image: &published-image
-  image: ${FILESENTRY_IMAGE:?Set FILESENTRY_IMAGE in deploy/.env to a published image}
-  build: !reset null
-  pull_policy: missing
-
+#
+# The two services repeat their settings, because some Compose versions ignore "!reset" in a YAML
+# anchor and would build the image.
 services:
-  migrate: *published-image
-  api: *published-image
+  migrate:
+    image: ${FILESENTRY_IMAGE:?Set FILESENTRY_IMAGE in deploy/.env to a published image}
+    build: !reset null
+    pull_policy: missing
+  api:
+    image: ${FILESENTRY_IMAGE:?Set FILESENTRY_IMAGE in deploy/.env to a published image}
+    build: !reset null
+    pull_policy: missing
