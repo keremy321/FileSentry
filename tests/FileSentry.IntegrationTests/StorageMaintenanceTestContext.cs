@@ -388,6 +388,8 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
     public string CleanPath(Guid fileId) =>
         Path.Combine(factory.CleanRootPath, $"{fileId:N}{StoragePathProvider.StorageNameSuffix}");
 
+    public string PromotionPath(Guid fileId) => CleanPath(fileId) + StoragePathProvider.PromotionNameSuffix;
+
     public string NewTempPath() =>
         Path.Combine(factory.TempRootPath, $"{Guid.NewGuid():N}{StoragePathProvider.TempNameSuffix}");
 

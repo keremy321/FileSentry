@@ -302,7 +302,8 @@ public sealed class FileAccessService(
     {
         StoredFileRemover.DeleteAndConfirmAbsent(
             storagePaths.GetQuarantinePath(storageName),
-            storagePaths.GetCleanPath(storageName));
+            storagePaths.GetCleanPath(storageName),
+            storagePaths.GetPromotionPath(storageName));
     }
 
     private FileAccessException ContentUnavailable(Guid fileId)
