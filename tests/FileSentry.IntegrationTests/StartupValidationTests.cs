@@ -163,6 +163,84 @@ public sealed class StartupValidationTests(AuthenticationApiFactory factory)
             exception.Message);
     }
 
+    [Theory]
+    [InlineData("MinimumFreeBytes", "0")]
+    [InlineData("MinimumFreeBytes", "-1")]
+    [InlineData("MinimumFreeBytes", "1024")]
+    [InlineData("MaximumTotalBytes", "-1")]
+    [InlineData("MaximumTotalBytes", "20971519")]
+    public void InvalidStorageCapacity_FailsStartupClearly(string setting, string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"StorageCapacity:{setting}",
+            value);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.Contains(
+            $"StorageCapacity:{setting}",
+            exception.Message,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("MinimumFreeBytes", "1GiB")]
+    [InlineData("MinimumFreeBytes", "")]
+    [InlineData("MinimumFreeBytes", "9223372036854775808")]
+    [InlineData("MaximumTotalBytes", "100MiB")]
+    [InlineData("MaximumTotalBytes", "")]
+    [InlineData("MinimumFree", "1073741824")]
+    [InlineData("MaximumTotalByte", "1073741824")]
+    public void UnbindableStorageCapacity_FailsStartupInsteadOfFallingBackToDefault(
+        string setting,
+        string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"StorageCapacity:{setting}",
+            value);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.True(
+            exception.Message.Contains(setting, StringComparison.Ordinal)
+                || exception.Message.Contains("ErrorOnUnknownConfiguration", StringComparison.Ordinal),
+            exception.Message);
+    }
+
+    [Theory]
+    [InlineData("MaximumConcurrentPerOwner", "0")]
+    [InlineData("MaximumConcurrentPerOwner", "1001")]
+    [InlineData("MaximumReceiveSeconds", "9")]
+    [InlineData("MaximumReceiveSeconds", "3601")]
+    public void InvalidUploadLimit_FailsStartupClearly(string setting, string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"UploadLimits:{setting}",
+            value);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.Contains($"UploadLimits:{setting}", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("MaximumConcurrentPerOwner", "")]
+    [InlineData("MaximumReceiveSeconds", "5m")]
+    [InlineData("MaximumConcurrentPerOwners", "5")]
+    public void UnbindableUploadLimit_FailsStartupInsteadOfFallingBackToDefault(
+        string setting,
+        string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"UploadLimits:{setting}",
+            value);
+
+        Assert.Throws<InvalidOperationException>(() => _ = invalidFactory.Services);
+    }
+
     [Fact]
     public void StuckJobTimeoutNotLongerThanScanTimeout_FailsStartupClearly()
     {

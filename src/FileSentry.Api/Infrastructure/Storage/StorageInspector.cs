@@ -299,6 +299,21 @@ public static class StorageInspector
             && linkCount == 1;
     }
 
+    // The device number of the filesystem that holds the path, following links. Linux only.
+    // Throws when it cannot be read.
+    internal static string GetDeviceId(string path)
+    {
+        byte[] buffer = new byte[StatxBufferSize];
+        if (Statx(AtFdCwd, path, flags: 0, mask: StatxType, buffer) != 0)
+        {
+            throw new IOException("The filesystem of a storage area could not be identified.");
+        }
+
+        uint major = BitConverter.ToUInt32(buffer, StatxDeviceMajorOffset);
+        uint minor = BitConverter.ToUInt32(buffer, StatxDeviceMinorOffset);
+        return $"{major}:{minor}";
+    }
+
     private const int AtFdCwd = -100;
     private const int AtSymlinkNoFollow = 0x100;
     private const uint StatxType = 0x1;
@@ -307,6 +322,8 @@ public static class StorageInspector
     private const int StatxBufferSize = 256;
     private const int StatxMaskOffset = 0;
     private const int StatxModeOffset = 28;
+    private const int StatxDeviceMajorOffset = 136;
+    private const int StatxDeviceMinorOffset = 140;
     private const int FileTypeMask = 0xF000;
     private const int RegularFileType = 0x8000;
 

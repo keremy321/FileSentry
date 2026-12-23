@@ -19,6 +19,7 @@ using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using FileSentry.Api.Security;
 using FileSentry.Client;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -134,8 +135,13 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
         const int fittingUploads = 3;
         const int parallelUploads = 10;
         Guid ownerId = await CreateOwnerAsync();
-        using WebApplicationFactory<Program> quotaFactory = WithOverrides(
+        using WebApplicationFactory<Program> overrideFactory = WithOverrides(
             (ownerId, uploadSize * fittingUploads));
+        // All uploads must reach the quota check, not the limit on concurrent uploads.
+        using WebApplicationFactory<Program> quotaFactory = overrideFactory.WithWebHostBuilder(
+            builder => builder.UseSetting(
+                "UploadLimits:MaximumConcurrentPerOwner",
+                parallelUploads.ToString()));
         using HttpClient client = CreateClient(quotaFactory);
         string token = CreateToken(ownerId);
         HashSet<string> tempBefore = ExistingFiles(factory.TempRootPath);
@@ -677,6 +683,7 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
         var workflow = new FileScanWorkflowService(
             dbContext,
             scope.ServiceProvider.GetRequiredService<StoragePathProvider>(),
+            scope.ServiceProvider.GetRequiredService<StorageCapacityGuard>(),
             scope.ServiceProvider.GetRequiredService<AuditEventWriter>(),
             Options.Create(new ScannerWorkerOptions
             {

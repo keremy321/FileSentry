@@ -2,17 +2,20 @@ using System.Buffers;
 using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
+using System.Threading.RateLimiting;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
+using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using Microsoft.Win32.SafeHandles;
 
@@ -24,12 +27,17 @@ public sealed class FileIngestionService(
     FileFormatValidator formatValidator,
     AuditEventWriter auditWriter,
     StorageQuotaService quotaService,
+    StorageCapacityService capacityService,
     ActiveUploadRegistry activeUploads,
+    OwnerUploadLimiter ownerUploads,
     IngestionCommitResolver commitResolver,
+    IOptions<UploadLimitOptions> uploadLimits,
     TimeProvider timeProvider,
     ILogger<FileIngestionService> logger)
 {
     public const long MaximumFileSizeBytes = 10 * 1024 * 1024;
+    public const string ConcurrencyLimitedCode = "UPLOAD_CONCURRENCY_LIMITED";
+    public const string ReceiveTimeoutCode = "UPLOAD_TIMEOUT";
 
     private const int StreamBufferSize = 64 * 1024;
     private const int MaximumBoundaryLength = 128;
@@ -44,6 +52,10 @@ public sealed class FileIngestionService(
         string correlationId,
         CancellationToken cancellationToken)
     {
+        // Held longer than everything below, so an owner's reservations never exceed the limit.
+        using RateLimitLease uploadSlot = ownerUploads.TryAcquire(ownerId)
+            ?? throw TooManyConcurrentUploads(ownerId, correlationId);
+
         // The temp name is registered before its file exists and released only after the file
         // has been moved or deleted, so temp retention never treats this upload as abandoned.
         var tempUpload = new TempUpload(storagePaths.CreateTempPath());
@@ -52,17 +64,24 @@ public sealed class FileIngestionService(
         string? quarantinePath = null;
         Guid fileId = Guid.Empty;
         bool quarantineMoveAttempted = false;
+        long retainedBytes = 0;
         IngestionCommitOutcome commitOutcome = IngestionCommitOutcome.NotCommitted;
+
+        await quotaService.RejectIfNoCapacityAsync(ownerId, correlationId, cancellationToken);
+        // Taken before the body is read and released on every exit, after the cleanup below has
+        // moved, deleted, or deliberately kept this upload's bytes.
+        using StorageCapacityGuard.Reservation reservation =
+            await capacityService.ReserveUploadAsync(correlationId, cancellationToken);
 
         try
         {
-            await quotaService.RejectIfNoCapacityAsync(ownerId, correlationId, cancellationToken);
-
-            UploadedTempFile uploadedFile = await ReadMultipartFileAsync(
+            UploadedTempFile uploadedFile = await ReceiveBodyAsync(
                 requestBody,
                 requestContentType,
                 tempUpload,
+                correlationId,
                 cancellationToken);
+            reservation.ShrinkToFileSize(uploadedFile.SizeBytes);
 
             FileFormatValidationResult validation = await formatValidator.ValidateAsync(
                 uploadedFile.TempPath,
@@ -100,8 +119,13 @@ public sealed class FileIngestionService(
                 record.SizeBytes,
                 correlationId,
                 cancellationToken);
+            await capacityService.EnforceTotalCapWithinTransactionAsync(
+                record.SizeBytes,
+                correlationId,
+                cancellationToken);
             // Held until commit, rollback, or disconnect; it is the authoritative "upload in
-            // flight" signal for storage maintenance. Lock order is always owner, then file.
+            // flight" signal for storage maintenance. Lock order is always owner, then total
+            // capacity (only when the cap is enabled), then file.
             await dbContext.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock({StorageLockKeys.GetFileKey(fileId)})",
                 cancellationToken);
@@ -117,6 +141,7 @@ public sealed class FileIngestionService(
 
             // Set before the move: a cross-device move can copy and then fail.
             quarantineMoveAttempted = true;
+            retainedBytes = record.SizeBytes;
             try
             {
                 File.Move(uploadedFile.TempPath, quarantinePath, overwrite: false);
@@ -126,7 +151,7 @@ public sealed class FileIngestionService(
                 tempUpload.ReleaseOwnership();
             }
             catch (IOException exception) when (
-                IsDestinationExists(exception)
+                StorageErrors.IsDestinationExists(exception)
                 || exception is FileNotFoundException or DirectoryNotFoundException)
             {
                 // The destination already existed, or the source or destination directory was
@@ -188,6 +213,15 @@ public sealed class FileIngestionService(
                 record.Status.ToString(),
                 record.CreatedAtUtc);
         }
+        catch (IOException exception) when (StorageErrors.IsOutOfSpace(exception))
+        {
+            // Something outside FileSentry used the space this upload had reserved.
+            logger.LogError(
+                "Upload failed because storage ran out of space ({ExceptionType}). CorrelationId={CorrelationId}",
+                exception.GetType().Name,
+                correlationId);
+            throw StorageCapacityService.CapacityExceeded();
+        }
         finally
         {
             // A temp path this request never created (CreateNew failed or was never reached)
@@ -202,13 +236,60 @@ public sealed class FileIngestionService(
             // which removes them only once the file lock proves no committed row exists.
             if (quarantineMoveAttempted
                 && commitOutcome == IngestionCommitOutcome.NotCommitted
-                && quarantinePath is not null)
+                && quarantinePath is not null
+                && !TryRemoveUncommittedQuarantineBytes(fileId, quarantinePath, correlationId))
             {
-                TryRemoveUncommittedQuarantineBytes(fileId, quarantinePath, correlationId);
+                capacityService.RecordUnchargedBytes(retainedBytes);
+            }
+
+            if (commitOutcome == IngestionCommitOutcome.Unknown)
+            {
+                // If the row did commit, the bytes count twice until the next measurement.
+                capacityService.RecordUnchargedBytes(retainedBytes);
             }
 
             // Released after the temp file was moved or deleted.
             tempUpload.Dispose();
+        }
+    }
+
+    // Bounds the total time a body may take, because a client that keeps sending slowly would
+    // otherwise hold its reserved space for as long as it likes. The timeout exists only while
+    // the body is read, so it can never cancel the database transaction or a commit.
+    private async Task<UploadedTempFile> ReceiveBodyAsync(
+        Stream requestBody,
+        string? requestContentType,
+        TempUpload tempUpload,
+        string correlationId,
+        CancellationToken cancellationToken)
+    {
+        int maximumSeconds = uploadLimits.Value.MaximumReceiveSeconds;
+        using var timeout = new CancellationTokenSource(
+            TimeSpan.FromSeconds(maximumSeconds),
+            timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            timeout.Token);
+        try
+        {
+            return await ReadMultipartFileAsync(
+                requestBody,
+                requestContentType,
+                tempUpload,
+                linked.Token);
+        }
+        catch (OperationCanceledException) when (
+            timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogInformation(
+                "Upload was rejected because its body was not received within {MaximumReceiveSeconds} seconds. CorrelationId={CorrelationId}",
+                maximumSeconds,
+                correlationId);
+            throw new FileIngestionException(
+                StatusCodes.Status408RequestTimeout,
+                ReceiveTimeoutCode,
+                "Upload timed out",
+                "The upload was not received within the allowed time.");
         }
     }
 
@@ -539,6 +620,20 @@ public sealed class FileIngestionService(
         "File too large",
         "The uploaded file exceeds the 10 MiB limit.");
 
+    private FileIngestionException TooManyConcurrentUploads(Guid ownerId, string correlationId)
+    {
+        logger.LogInformation(
+            "Upload for owner {ActorUserId} was rejected because {MaximumConcurrentPerOwner} uploads are already in progress. CorrelationId={CorrelationId}",
+            ownerId,
+            uploadLimits.Value.MaximumConcurrentPerOwner,
+            correlationId);
+        return new FileIngestionException(
+            StatusCodes.Status429TooManyRequests,
+            ConcurrencyLimitedCode,
+            "Too many concurrent uploads",
+            "Wait until an upload in progress has finished.");
+    }
+
     private static FileIngestionException InvalidMultipart() => new(
         StatusCodes.Status400BadRequest,
         "INVALID_MULTIPART",
@@ -553,11 +648,6 @@ public sealed class FileIngestionService(
         }
     }
 
-    // EEXIST on Unix; ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS on Windows. In each case the
-    // move did not write to the existing destination.
-    private static bool IsDestinationExists(IOException exception) =>
-        exception.HResult is 17 or unchecked((int)0x80070050) or unchecked((int)0x800700B7);
-
     private void TryDeleteTempFile(string tempPath, string correlationId)
     {
         try
@@ -568,6 +658,8 @@ public sealed class FileIngestionService(
             exception is IOException or UnauthorizedAccessException)
         {
             // Expired temp files are removed by storage maintenance once unregistered and old.
+            // The size on disk is not known here, so the largest possible one is counted.
+            capacityService.RecordUnchargedBytes(MaximumFileSizeBytes);
             logger.LogError(
                 "A temporary upload file could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
                 exception.GetType().Name,
@@ -575,7 +667,7 @@ public sealed class FileIngestionService(
         }
     }
 
-    private void TryRemoveUncommittedQuarantineBytes(
+    private bool TryRemoveUncommittedQuarantineBytes(
         Guid storageObjectId,
         string quarantinePath,
         string correlationId)
@@ -583,6 +675,7 @@ public sealed class FileIngestionService(
         try
         {
             StoredFileRemover.DeleteAndConfirmAbsent(quarantinePath);
+            return true;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -592,6 +685,7 @@ public sealed class FileIngestionService(
                 storageObjectId,
                 exception.GetType().Name,
                 correlationId);
+            return false;
         }
     }
 

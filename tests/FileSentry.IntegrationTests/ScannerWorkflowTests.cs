@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
@@ -318,6 +319,7 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
         var workflow = new FileScanWorkflowService(
             dbContext,
             storagePaths,
+            scope.ServiceProvider.GetRequiredService<StorageCapacityGuard>(),
             scope.ServiceProvider.GetRequiredService<AuditEventWriter>(),
             Options.Create(workerOptions ?? CreateWorkerOptions()),
             effectiveTimeProvider,

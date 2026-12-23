@@ -270,6 +270,103 @@ Lowering a quota keeps existing files; new uploads are rejected until usage fall
 `GET /api/v1/files/usage` reports the caller's current usage; see
 [Storage usage](#storage-usage).
 
+### Storage capacity
+
+Quotas limit each owner. Two deployment-wide limits protect the disk itself, so it stays
+usable for PostgreSQL and maintenance however many owners or concurrent uploads there are.
+
+| Setting (`StorageCapacity:`) | Default | Range and meaning |
+|---|---|---|
+| `MinimumFreeBytes` | `1073741824` (1 GiB) | At least 10 MiB; free space FileSentry leaves on every filesystem it writes to |
+| `MaximumTotalBytes` | `0` (off) | `0` disables; otherwise at least 20 MiB; limit on everything FileSentry stores, across all owners |
+
+Compose forwards `FILESENTRY_MINIMUM_FREE_BYTES` and `FILESENTRY_MAXIMUM_TOTAL_BYTES`.
+Unknown or malformed keys fail startup.
+
+An upload that does not fit returns `507` ProblemDetails with `STORAGE_CAPACITY_EXCEEDED`,
+normally before its body is read. It can also come after the body was received: the total
+limit is checked again before the file is stored, and another program can fill the disk
+meanwhile. In every case the upload leaves no record and no stored bytes, and the response does
+not say which limit was reached. Downloads, deletes, and maintenance keep working.
+
+**Minimum free space.** Before reading a body, the API reserves the most that upload can
+write: 10 MiB in temp storage and 10 MiB in quarantine. The second copy is always assumed,
+because moving a file between volumes copies it even when both are on the same disk, as with
+Compose's named volumes. Reservations for areas on the same filesystem add up; separate
+filesystems are checked separately. On the filesystem that holds clean storage, uploads also
+leave 10 MiB for finishing files that were already scanned. With everything on one disk, an
+upload therefore needs 30 MiB above the minimum. If free space cannot be read, the upload is
+rejected.
+
+Moving a clean-scanned file from quarantine to clean storage reserves space in the same way.
+If there is too little, the file keeps the status `Scanning`, stays in quarantine, and stays
+charged. The API retries when space is available, also after a restart, without scanning
+again or using up a scan attempt.
+
+**Upgrading from v1.0.** The minimum applies as soon as the new version starts. On a host with
+less than about 1 GiB free, uploads return `507` and scanned files stay in `Scanning`, while
+`/health/ready` still reports healthy. The API logs a warning at startup in that case, and
+repeats warnings about a lasting shortage at most every 10 minutes. Before upgrading, check the
+free space, and free some or lower `MinimumFreeBytes`. The upload limits below are new
+too: a backend that sends more than five files at once with one service key must raise
+`MaximumConcurrentPerOwner`.
+
+**Limits per upload and owner.** An upload holds its reservation until it ends, so uploads in
+progress are limited, for JWT users and the service identity alike:
+
+| Setting (`UploadLimits:`) | Default | Range and meaning |
+|---|---|---|
+| `MaximumConcurrentPerOwner` | `5` | 1..1000; further uploads get `429` with `UPLOAD_CONCURRENCY_LIMITED` before their body is read |
+| `MaximumReceiveSeconds` | `300` | 10..3600; total time to receive one request body, however steadily it arrives. A slower upload gets `408` with `UPLOAD_TIMEOUT` |
+
+With the defaults, a 10 MiB file needs a connection of at least 0.3 Mbit/s. The time limit does
+not cover validation or storing the file. A client that stops sending completely is cut off
+after a few seconds and gets `400` with `INVALID_MULTIPART` instead. A service that uploads for
+many end users may need a higher concurrency limit. Compose forwards
+`FILESENTRY_MAXIMUM_CONCURRENT_UPLOADS_PER_OWNER` and
+`FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS`.
+
+After an upload was rejected early, the server accepts the rest of its body for about 5 seconds
+and then closes the connection. A client that reads the response only after sending everything,
+as .NET's `HttpClient` does, then reports a connection error (`HttpRequestException`) instead of
+the `408` or `429`.
+
+**Total limit.** `MaximumTotalBytes` counts:
+
+- the files of all owners that count toward their quotas;
+- stored bytes that belong to no record, such as leftovers of a crash. They are measured on
+  the first upload after startup and then at most every 10 minutes, not on every upload;
+- 20 MiB for every upload whose body is being received, and twice the file size from then until
+  it is stored. An upload is therefore rejected once less than 20 MiB of the limit is left, even
+  if the file itself is smaller;
+- the size of a file that is being moved to clean storage, for its second copy.
+
+The measured leftovers can be too high for up to 10 minutes, for example when a file was being
+stored during the measurement or maintenance has removed a leftover since. Uploads may then be
+rejected slightly too early.
+
+Moving a file to clean storage is not refused because of this limit, since it stores nothing
+additional. Its second copy can exceed the limit by one file (at most 10 MiB) until the move
+completes. Lowering the limit keeps existing files; new uploads are rejected until usage falls.
+
+What these limits do not cover:
+
+- Other programs, and PostgreSQL itself, can still fill the same disk. FileSentry then
+  rejects uploads but cannot free the space.
+- A deleted file whose download is still running keeps its disk space until the download ends.
+  The total limit no longer counts it; the minimum free space still does.
+- Sizes are file sizes. Filesystem metadata and block rounding are not counted; the free
+  reserve absorbs them.
+- Shared space is recognized by device number, and all Btrfs, ZFS, or bcachefs areas are
+  treated as sharing one pool. Separate filesystems whose storage is overcommitted
+  underneath, such as thin-provisioned volumes, look independent. So do an area in the
+  container's own overlay filesystem and one on a volume, even on the same disk. Put all three
+  areas on volumes, as Compose does.
+- Reservations are held in the API process. Run one API process per storage root. The total
+  limit for committed files is also enforced in PostgreSQL, but the free-space reserve and
+  uploads in progress are not coordinated between processes. The limits per owner are held in
+  the process, too.
+
 ### Storage maintenance
 
 An in-process background service reconciles PostgreSQL records with the stored bytes
@@ -519,7 +616,8 @@ Core backend are documented in [examples/README.md](examples/README.md).
 - Authentication defaults to 10 attempts per 60-second fixed window per client IP.
 - Upload defaults to 10 attempts per 60-second fixed window per authenticated user.
 - A rejected request returns `429` ProblemDetails with `AUTH_RATE_LIMITED` or
-  `UPLOAD_RATE_LIMITED`.
+  `UPLOAD_RATE_LIMITED`. Concurrent uploads are limited separately; see
+  [Storage capacity](#storage-capacity).
 
 These are in-process rate limiters suitable for this single-instance MVP, not a
 distributed quota system.
