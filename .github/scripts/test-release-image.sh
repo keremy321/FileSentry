@@ -231,6 +231,8 @@ check_jobs=("$release" check-required-jobs "$repository" "$commit")
 
 create_runs
 succeeds "all required jobs passed" "${check_jobs[@]}"
+# Without this filter, GitHub could also return jobs of earlier attempts.
+equals "$(grep --count '/runs/[0-9]*/jobs .*filter=latest' "$GH_FAKE/calls")" 4
 create_runs '.' '.[0].conclusion = "failure"'
 refuses "a required job failed" "1 required job(s) did not pass" "${check_jobs[@]}"
 create_runs '.' '.[0].conclusion = "skipped"'
@@ -318,12 +320,16 @@ refuses_environment() {
   refuses "$1" "$2" "${check_environment[@]}"
   refuses "an approval, but $1" "$2" "${check_approval[@]}"
 }
-not_reviewer="is not a required reviewer"
+not_reviewer="is not the only required reviewer"
 refuses_environment "the environment has no protection" "$not_reviewer" \
   '.protection_rules = [] | .deployment_branch_policy = null | .can_admins_bypass = true'
 refuses_environment "the reviewer rule is empty" "$not_reviewer" '.protection_rules[1].reviewers = []'
 refuses_environment "only another user is a reviewer" "$not_reviewer" \
   '.protection_rules[1].reviewers[0].reviewer.login = "someone"'
+refuses_environment "another user is a reviewer too" "$not_reviewer" \
+  '.protection_rules[1].reviewers += [{type: "User", reviewer: {login: "someone"}}]'
+refuses_environment "a team is a reviewer too" "$not_reviewer" \
+  '.protection_rules[1].reviewers += [{type: "Team", reviewer: {slug: "team"}}]'
 refuses_environment "administrators can bypass the environment" "Administrators can bypass" '.can_admins_bypass = true'
 refuses_environment "the bypass setting is unknown" "Administrators can bypass" 'del(.can_admins_bypass)'
 refuses_environment "all branches may use the environment" "not limited to selected branches" \
@@ -355,7 +361,7 @@ printf '%s\n' "$*" >> "$DOCKER_FAKE/calls"
 case "$*" in
   'buildx build '*)
     layout="$(sed 's/.*--output type=oci,dest=\([^,]*\),tar=false.*/\1/' <<< "$*")"
-    if [[ "$*" == *' --platform linux/amd64 '* ]]; then source=layout; else source=arm; fi
+    if [[ "$*" == *' --platform linux/amd64 '* ]]; then source="${BUILD_RESULT:-layout}"; else source=arm; fi
     mkdir -p "$(dirname "$layout")"
     cp --recursive "$DOCKER_FAKE/$source" "$layout"
     if [[ "$*" != *' --provenance=false '* || "$*" != *' --sbom=false '* ]]; then
@@ -376,8 +382,11 @@ arm="$(create_layout "$work_dir/arm" "arm content" arm64)"
 build=(with_fake_docker "$release" build)
 succeeds "a clean commit is built" "${build[@]}" "$work_dir/built/image"
 equals "$(grep --count '^buildx build ' "$work_dir/calls")" 1
-grep --quiet --fixed-strings -e "--label org.opencontainers.image.revision=$head " "$work_dir/calls" \
-  || fail "The image does not name its commit."
+for label in "revision=$head" source=https://github.com/keremy321/FileSentry; do
+  grep --quiet --fixed-strings -e "--label org.opencontainers.image.$label " "$work_dir/calls" \
+    || fail "The image has no label $label."
+done
+BUILD_RESULT=arm refuses "a build with an unusable result" "not for linux/amd64" "${build[@]}" "$work_dir/built/arm"
 refuses "a second build of the candidate" "is built only once" "${build[@]}" "$work_dir/built/image"
 echo change > "$fixture/untracked"
 refuses "a tree with other changes" "not part of the commit" "${build[@]}" "$work_dir/built/other"
@@ -399,6 +408,10 @@ scan=(with_fake_docker "$release" scan "$work_dir/layout" "$work_dir/scanned")
 create_reports
 succeeds "a clean image passes the scan" "${scan[@]}"
 equals "$output" "$digest"
+# "$*" shows the empty value of --config as two spaces.
+for option in ' image --config  --input /filesentry-api ' ' --scanners vuln,secret --ignore-unfixed '; do
+  grep --quiet --fixed-strings -e "$option" "$work_dir/calls" || fail "The scan does not use '$option'."
+done
 create_reports '.Results[0].Vulnerabilities = [{Severity: "HIGH", VulnerabilityID: "CVE-0000-0000"}]'
 refuses "an image with a fixable vulnerability" "1 fixable HIGH/CRITICAL" "${scan[@]}"
 create_reports '.Results = []'
@@ -430,12 +443,22 @@ refuses_layout() {
      mv "$1/new" "$1/index.json"'
   refuses_layout "a layout without its layer" "is missing from the OCI layout" \
     'rm "$1/blobs/sha256/$(jq --raw-output ".layers[0].digest" "$1/blobs/sha256/$2" | cut --characters=8-)"'
+  # Gives the changed manifest its right digest, so that only its content is wrong.
+  change_manifest='jq "$change" "$1/blobs/sha256/$2" > "$1/new"
+     new="$(sha256sum < "$1/new" | cut --delimiter=" " --fields=1)"
+     mv "$1/new" "$1/blobs/sha256/$new"
+     jq ".manifests[0].digest = \"sha256:$new\"" "$1/index.json" > "$1/new"; mv "$1/new" "$1/index.json"'
+  refuses_layout "a manifest with unreadable layers" "does not name a configuration and layers" \
+    "change='.layers = null'; $change_manifest"
+  refuses_layout "a manifest without layers" "does not name a configuration and layers" \
+    "change='.layers = []'; $change_manifest"
   refuses_layout "a layout without its manifest" "The manifest is missing" 'rm "$1/blobs/sha256/$2"'
 }
 
 mkdir "$work_dir/fake-curl"
 cat > "$work_dir/fake-curl/curl" << 'CURL'
 #!/usr/bin/env bash
+printf '%s\n' "$*" > "$0.call"
 while [[ "$1" != --output ]]; do shift; done
 echo 'another download' > "$2"
 CURL
@@ -443,6 +466,8 @@ chmod +x "$work_dir/fake-curl/curl"
 refuses "an ORAS download with another checksum" "ORAS has an unexpected checksum" \
   env "PATH=$work_dir/fake-curl:$PATH" "$release" install-oras "$work_dir/oras"
 [[ ! -e "$work_dir/oras" ]] || fail "The refused ORAS download was installed."
+grep --quiet --fixed-strings -e "--proto =https " "$work_dir/fake-curl/curl.call" \
+  || fail "A redirect of the ORAS download could leave HTTPS."
 
 # --- Candidate --------------------------------------------------------------------------------------------
 
@@ -479,6 +504,18 @@ equals "$output" "$other"
 attest "$digest" "$commit"
 refuses "a candidate that is read back with another digest" "The digests are not identical." \
   "$release" find-candidate "$repository" "$commit" "$image"
+# A registry whose copy has the right manifest but a changed layer.
+cat > "$work_dir/bin/oras" << ORAS
+#!/usr/bin/env bash
+"$real_oras" "\$@" || exit
+if [[ "\$*" == *--to-oci-layout* ]]; then
+  blob="\$(grep --files-with-matches --line-regexp "release content" "\${!#}"/blobs/sha256/*)"
+  chmod u+w "\$blob"
+  echo changed > "\$blob"
+fi
+ORAS
+refuses "a candidate that is read back with a changed layer" "does not match its digest" \
+  "$release" push-candidate "$work_dir/layout" "$image" "$digest"
 rm "$work_dir/bin/oras"
 refuses "a second build of the same commit" "already has the candidate" \
   "$release" push-candidate "$work_dir/other" "$image" "$other"
@@ -581,7 +618,9 @@ wired() {
 # The single quotes are deliberate: the workflows contain this text.
 # shellcheck disable=SC2016
 {
-  wired release-candidate.yml preflight 'check-commit "$COMMIT"' 'check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"' \
+  wired release-candidate.yml preflight \
+    'if [ "$GITHUB_REF" != refs/heads/main ] || [ "$COMMIT" != "$GITHUB_SHA" ]; then' 'exit 1' \
+    'check-commit "$COMMIT"' 'check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"' \
     'check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA"' \
     'check-environment "$GITHUB_REPOSITORY" container-release' '[ "$MODE" = dry-run ]' 'exit "$status"'
   wired release-candidate.yml build 'release-image.sh build ' 'release-image.sh scan ' \
@@ -591,6 +630,7 @@ wired() {
   wired release-candidate.yml publish \
     "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish'" \
     'needs: [preflight, build, rehearse]' 'environment: container-release' 'group: container-release-publish' \
+    'cancel-in-progress: false' \
     'check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"' \
     'check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"' 'check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA"' \
     'artifact-ids: ${{ needs.build.outputs.artifact }}' 'oras login' push-candidate \
@@ -599,6 +639,7 @@ wired() {
   wired release.yml verify 'check-tag "$GITHUB_REF_NAME"' 'check-commit "$(git rev-parse HEAD)"' \
     'check-environment "$GITHUB_REPOSITORY" container-release' find-candidate
   wired release.yml promote 'needs: verify' 'environment: container-release' 'group: container-release-publish' \
+    'cancel-in-progress: false' \
     'check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"' 'oras login' \
     'check-tag "$GITHUB_REF_NAME"' find-candidate 'compare-digests verified "$VERIFIED" candidate "$digest"' \
     'release-image.sh promote "$IMAGE" "$GITHUB_REF_NAME" "$digest"'
@@ -607,8 +648,9 @@ wired() {
 }
 equals "$(sed --quiet '/^on:/,/^permissions/p' "$workflows/release.yml" | grep --count '^ *- ')" 1
 grep --quiet --line-regexp '      - "v\*"' "$workflows/release.yml" || fail "release.yml does not run only for v* tags."
-! grep --quiet '^  \(push\|schedule\|workflow_run\|pull_request_target\):' "$workflows/release-candidate.yml" \
-  || fail "release-candidate.yml has a trigger that could publish by itself."
+# Any other trigger could publish by itself.
+equals "$(sed --quiet '/^on:/,/^permissions/s/^  \([^ ]*\):.*/\1/p' "$workflows/release-candidate.yml")" \
+  $'pull_request\nworkflow_dispatch'
 equals "$(cat "$workflows"/release*.yml | grep --count 'release-image.sh build ')" 1
 # Only these jobs can write anything.
 writers="$(for file in release-candidate.yml:preflight release-candidate.yml:build release-candidate.yml:rehearse \

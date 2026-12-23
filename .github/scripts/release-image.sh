@@ -66,7 +66,8 @@ required_scans=(
   'Trivy|trivy-image'
 )
 
-# The only account whose approval counts.
+# The only reviewer. Another one could approve a repeated run while the owner's earlier approval
+# of the same run still counts.
 release_approver=keremy321
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -209,9 +210,10 @@ check_environment() {
   local environment
   environment="$(gh api "repos/$1/environments/$2")" \
     || fail "The environment '$2' does not exist or cannot be read. Create it as docs/releasing.md describes."
-  jq --exit-status --arg approver "$release_approver" 'any(.protection_rules[];
-      .type == "required_reviewers" and any(.reviewers[]; .type == "User" and .reviewer.login == $approver))' \
-    <<< "$environment" > /dev/null || fail "$release_approver is not a required reviewer of the environment '$2'."
+  jq --exit-status --arg approver "$release_approver" '
+    [.protection_rules[] | select(.type == "required_reviewers") | .reviewers[] | [.type, .reviewer.login]]
+      == [["User", $approver]]' \
+    <<< "$environment" > /dev/null || fail "$release_approver is not the only required reviewer of the environment '$2'."
   jq --exit-status '.can_admins_bypass == false' <<< "$environment" > /dev/null \
     || fail "Administrators can bypass the protection of the environment '$2'."
   jq --exit-status '.deployment_branch_policy.custom_branch_policies == true' <<< "$environment" > /dev/null \
@@ -239,7 +241,7 @@ check_approval() {
 
 # Checks every blob against its digest and prints the digest of the only image in the layout.
 layout_digest() {
-  local layout="$1" digest manifest config blob
+  local layout="$1" digest manifest config blobs blob
   digest="$(jq --exit-status --raw-output '
     select((.manifests | length) == 1) | .manifests[0]
     | select(.mediaType == "application/vnd.oci.image.manifest.v1+json") | .digest' "$layout/index.json")" \
@@ -253,10 +255,12 @@ layout_digest() {
 
   manifest="$layout/blobs/sha256/${digest#sha256:}"
   [[ -f "$manifest" ]] || fail "The manifest is missing from the OCI layout."
+  blobs="$(jq --raw-output '.config.digest, (.layers | if length > 0 then .[].digest else error("no layers") end)' \
+    "$manifest")" || fail "The manifest does not name a configuration and layers."
   while read -r blob; do
     require_digest "$blob"
     [[ -f "$layout/blobs/sha256/${blob#sha256:}" ]] || fail "The blob $blob is missing from the OCI layout."
-  done < <(jq --raw-output '.config.digest, .layers[].digest' "$manifest")
+  done <<< "$blobs"
 
   config="$(jq --raw-output .config.digest "$manifest")"
   [[ "$(jq --raw-output '"\(.os)/\(.architecture)"' "$layout/blobs/sha256/${config#sha256:}")" == linux/amd64 ]] \
