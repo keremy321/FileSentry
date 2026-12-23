@@ -174,29 +174,50 @@ public sealed class StorageReconciler(
         }
     }
 
-    // Whether the record's bytes are complete where the record says they are.
-    private async Task<bool> HasCompleteCopyAsync(
+    // Decides whether the temporary copy of a promotion can be removed. The record's own bytes must
+    // be complete where the record says they are, or the copy could be the last complete one. And
+    // the copy must hold nothing else. Returns the finding to report, and null if it can be removed.
+    private async Task<StorageFinding?> FindReasonToKeepAsync(
         FileRecord record,
+        string copyPath,
         CancellationToken cancellationToken)
     {
         string path = record.StorageState == FileStorageState.Clean
             ? storagePaths.GetCleanPath(record.StorageName)
             : storagePaths.GetQuarantinePath(record.StorageName);
-        if (StoredFileOpener.TryOpenRead(path, record.SizeBytes, bufferSize: 0, out FileStream? opened)
+        if (StoredFileOpener.TryOpenRead(path, record.SizeBytes, bufferSize: 0, out FileStream? own)
             != StoredFileStatus.Available)
         {
-            return false;
+            return StorageFinding.InterruptedPromotion;
         }
 
-        await using FileStream content = opened!;
+        await using FileStream ownContent = own!;
         try
         {
-            return await StoredFilePromotion.HasContentAsync(content, record.Sha256, cancellationToken);
+            if (!await StoredFilePromotion.HasContentAsync(ownContent, record.Sha256, cancellationToken))
+            {
+                return StorageFinding.InterruptedPromotion;
+            }
+
+            if (StoredFileOpener.TryOpenRead(copyPath, expectedSizeBytes: null, bufferSize: 0, out FileStream? copy)
+                != StoredFileStatus.Available)
+            {
+                return StorageFinding.UnverifiableEntry;
+            }
+
+            await using FileStream copyContent = copy!;
+            return await StoredFilePromotion.IsPartOfAsync(
+                copyContent,
+                ownContent,
+                allowZeroBlocks: true,
+                cancellationToken)
+                    ? null
+                    : StorageFinding.ContentMismatch;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
         {
-            return false;
+            return StorageFinding.UnverifiableEntry;
         }
     }
 
@@ -438,10 +459,9 @@ public sealed class StorageReconciler(
 
         using SafeFileHandle? heldUntilRemoved = exclusiveHandle;
         if (finding == StorageFinding.InterruptedPromotion
-            && !await HasCompleteCopyAsync(lockedRow!, cancellationToken))
+            && await FindReasonToKeepAsync(lockedRow!, path, cancellationToken) is StorageFinding reason)
         {
-            // This could be the last complete copy, so only the owner may delete it.
-            run.DetectObject(finding, area, candidate.FileId, StorageMaintenanceRun.ActionKept);
+            run.DetectObject(reason, area, candidate.FileId, StorageMaintenanceRun.ActionKept);
             return;
         }
 

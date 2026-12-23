@@ -50,6 +50,9 @@ public static class StoredFilePromotion
 {
     private const int CopyBufferSize = 128 * 1024;
 
+    // The smallest unit that can be missing after a power loss. Divides the copy buffer size.
+    private const int FilesystemBlockSize = 4096;
+
     // Copies the original and gives the copy its final name. Returns false if something already
     // has that name; it is then unchanged and the copy is gone. Throws when the original does not
     // have the expected content or the copy fails. The copy is then removed again if possible,
@@ -137,46 +140,110 @@ public static class StoredFilePromotion
     // could leave one. Only a file that is shorter than the original and equal to its beginning
     // qualifies, so nothing is lost that the original does not contain. Returns false, and changes
     // nothing, for everything else. The caller has verified the original.
-    public static async Task<bool> TryRemoveIncompleteCopyAsync(
+    public static Task<bool> TryRemoveIncompleteCopyAsync(
         string path,
         FileStream original,
+        CancellationToken cancellationToken) =>
+        TryRemoveCopyAsync(path, original, isTemporary: false, cancellationToken);
+
+    // Removes what a promotion left under its temporary name. The caller has verified the complete
+    // file. After a power loss, blocks that were not flushed yet can read as zeros, so those count
+    // as part of a copy too. Returns false, and changes nothing, for any other content.
+    public static Task<bool> TryRemoveTemporaryCopyAsync(
+        string path,
+        FileStream complete,
+        CancellationToken cancellationToken) =>
+        TryRemoveCopyAsync(path, complete, isTemporary: true, cancellationToken);
+
+    private static async Task<bool> TryRemoveCopyAsync(
+        string path,
+        FileStream complete,
+        bool isTemporary,
         CancellationToken cancellationToken)
     {
-        StorageProbe probe = StorageInspector.Probe(path);
-        if (probe.Status != StorageProbeStatus.Present
-            || probe.Length >= original.Length
-            || StoredFileOpener.TryOpenRead(path, probe.Length, bufferSize: 0, out FileStream? opened)
-                != StoredFileStatus.Available)
+        // Of any size: a worker that lost its claim can still be writing a temporary copy.
+        StoredFileStatus status = StoredFileOpener.TryOpenRead(
+            path,
+            expectedSizeBytes: null,
+            bufferSize: 0,
+            out FileStream? opened);
+        if (opened is null)
+        {
+            // That worker may also have removed its copy in the meantime.
+            return status == StoredFileStatus.Missing;
+        }
+
+        await using FileStream copy = opened;
+        if ((!isTemporary && copy.Length >= complete.Length)
+            || !await IsPartOfAsync(copy, complete, allowZeroBlocks: isTemporary, cancellationToken)
+            || (OperatingSystem.IsLinux() && !IsOpenFile(path, copy.SafeFileHandle)))
         {
             return false;
         }
 
-        await using FileStream incomplete = opened!;
+        Remove(path);
+        return true;
+    }
+
+    // Whether everything in the copy is at the same place in the complete file.
+    public static async Task<bool> IsPartOfAsync(
+        FileStream copy,
+        FileStream complete,
+        bool allowZeroBlocks,
+        CancellationToken cancellationToken)
+    {
+        long length = copy.Length;
+        if (length > complete.Length)
+        {
+            return false;
+        }
+
         byte[] expected = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         byte[] actual = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         try
         {
-            original.Position = 0;
-            for (long remaining = probe.Length; remaining > 0;)
+            copy.Position = 0;
+            complete.Position = 0;
+            for (long remaining = length; remaining > 0;)
             {
                 int count = (int)Math.Min(remaining, CopyBufferSize);
-                await incomplete.ReadExactlyAsync(actual.AsMemory(0, count), cancellationToken);
-                await original.ReadExactlyAsync(expected.AsMemory(0, count), cancellationToken);
-                if (!actual.AsSpan(0, count).SequenceEqual(expected.AsSpan(0, count)))
+                await copy.ReadExactlyAsync(actual.AsMemory(0, count), cancellationToken);
+                await complete.ReadExactlyAsync(expected.AsMemory(0, count), cancellationToken);
+                if (!IsPart(actual.AsSpan(0, count), expected.AsSpan(0, count), allowZeroBlocks))
                 {
                     return false;
                 }
 
                 remaining -= count;
             }
+
+            return true;
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(expected);
             ArrayPool<byte>.Shared.Return(actual);
         }
+    }
 
-        return TryRemove(path, incomplete.SafeFileHandle, probe.Length);
+    private static bool IsPart(ReadOnlySpan<byte> actual, ReadOnlySpan<byte> expected, bool allowZeroBlocks)
+    {
+        if (actual.SequenceEqual(expected))
+        {
+            return true;
+        }
+
+        for (int offset = 0; allowZeroBlocks && offset < actual.Length; offset += FilesystemBlockSize)
+        {
+            int count = Math.Min(FilesystemBlockSize, actual.Length - offset);
+            ReadOnlySpan<byte> block = actual.Slice(offset, count);
+            if (!block.SequenceEqual(expected.Slice(offset, count)) && block.ContainsAnyExcept((byte)0))
+            {
+                return false;
+            }
+        }
+
+        return allowZeroBlocks;
     }
 
     // Removes the name of an open file. Returns false, and changes nothing, if the name now belongs
@@ -239,6 +306,37 @@ public static class StoredFilePromotion
         }
 
         return entry.IsSameFile(opened);
+    }
+
+    // The last check before the original is removed. The verified file must be another file than the
+    // original, and clean storage must still hold it under its name. Both areas can lead to one
+    // directory, for example through a volume that is mounted twice, and an area can be replaced
+    // while a promotion runs. Compares the open files, because names can change. Linux only.
+    public static void EnsureOriginalIsNotNeeded(
+        SafeFileHandle original,
+        string cleanPath,
+        SafeFileHandle verified)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        if (StorageInspector.DescribeHandle(original) is not StorageEntryFacts originalFacts
+            || StorageInspector.DescribeHandle(verified) is not StorageEntryFacts verifiedFacts)
+        {
+            throw new IOException("The stored files could not be compared.");
+        }
+
+        if (verifiedFacts.IsSameFile(originalFacts))
+        {
+            throw new IOException("Quarantine and clean storage hold the same file.");
+        }
+
+        if (!IsOpenFile(cleanPath, verified))
+        {
+            throw new IOException("The file in clean storage was replaced during its promotion.");
+        }
     }
 
     // Makes created and removed names in a storage area survive a power loss. Linux only.

@@ -457,6 +457,18 @@ public sealed class StorageRetentionService(
             return false;
         }
 
+        // The charge must not be released while a promotion's temporary copy holds the bytes too.
+        // The entry pass, or the owner, removes it first.
+        if (StorageInspector.Probe(storagePaths.GetPromotionPath(record.StorageName)).Status
+            != StorageProbeStatus.Absent)
+        {
+            run.DetectRecord(
+                StorageFinding.InterruptedPromotion,
+                record.Id,
+                StorageMaintenanceRun.ActionKept);
+            return false;
+        }
+
         StorageProbe quarantine = StorageInspector.Probe(quarantinePath);
         StorageProbe clean = StorageInspector.Probe(cleanPath);
         StorageFinding observed = StorageReconciliationPolicy.DecideRetainedBytes(

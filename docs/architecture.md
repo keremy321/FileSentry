@@ -213,8 +213,9 @@ While it runs, the worker holds the record's row lock. The steps are:
 4. Link the open copy to its final name, then remove the temporary name. The link is one step
    that fails if anything already has the final name.
 5. Open the file in clean storage again, verify its SHA-256, and flush it and the directory.
-6. Remove the original, but only if the name in quarantine still belongs to the file that was
-   copied, and flush that directory.
+6. Remove the original, but only if the final name still belongs to the file verified in step 5,
+   that file is not the original itself, and the name in quarantine still belongs to the file that
+   was copied. Then flush that directory.
 7. Commit the record as `Clean`.
 
 The state in storage after an interruption decides what the next attempt does:
@@ -241,6 +242,10 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   removed only if the original is verified and the file is shorter than, and equal to the beginning
   of, the original. A complete copy is accepted. Everything else makes the promotion fail with
   `StorageError`, and every file stays. The same happens when the original was replaced.
+- **Leftover temporary copies.** They are compared before they are removed. Every 4 KiB block must
+  equal the original's or be all zeros, which a power loss can leave. Anything else was not written
+  by a promotion of this file: it stays, and the promotion fails, or only logs a warning if clean
+  storage already has the complete file.
 - **Several workers.** The row lock allows one promotion per file. A worker that loses its
   database connection while it copies can continue for a moment. The next worker removes the
   temporary name first, and a file without a name can no longer be linked. So the old copy is not
@@ -251,7 +256,8 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   storage maintenance reports it as `DeletedRecordFile`.
 - **One directory for both areas.** If quarantine and clean storage lead to the same directory, for
   example through a volume that is mounted twice, the verified copy is the original itself. The API does
-  not start with such storage, and a promotion compares the two files before it removes anything.
+  not start with such storage. A promotion keeps the verified file open and compares it with the
+  original directly before the removal, so a directory that is replaced in between does not matter.
 - **Waiting instead of failing.** Too little space defers a promotion (see
   [Storage capacity](#storage-capacity)). Unreadable content defers it too, if a file may already
   be in clean storage, and so does an original that cannot be removed. The record then stays
@@ -260,15 +266,17 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   Recovery reads the original up to three times. Cancellation is checked for every block, and before
   the final name is given. A cancelled promotion removes its incomplete copy.
 - **Hard links.** Clean storage must support them, as the usual Linux filesystems (ext4, XFS,
-  Btrfs, ZFS, tmpfs) do. The API tries it with an empty file at startup and logs an error if it
-  fails. There is no fallback, because a rename could replace an existing file. Other operating systems use a normal move for step 4 and compare no file
+  Btrfs, ZFS, tmpfs) do. The API tries it with an empty file at startup, removes only the names
+  it created, and logs an error if it fails. There is no fallback, because a rename could replace an
+  existing file. Other operating systems use a normal move for step 4 and compare no file
   identities; they are not deployment targets.
 
 If an incomplete copy cannot be removed, or its promotion is never resumed, it stays under its
 temporary name. Owner deletion and infected cleanup remove it together with the other copies. Storage
 maintenance reports it as `InterruptedPromotion` after the grace period. In `Enforce` it removes
-the copy, under the row lock, if no process has it open and the record's own copy has the recorded
-SHA-256. Recent copies of retained records are normal and not reported.
+the copy, under the row lock, if no process has it open, the record's own copy has the recorded
+SHA-256, and the comparison above finds no other content (`ContentMismatch`). Retention of a failed
+scan waits until the copy is gone, because the charge covers those bytes too. Recent copies of retained records are normal and not reported.
 
 ## Storage capacity
 

@@ -422,7 +422,8 @@ retention period you enabled:
 - **Interrupted promotions.** A clean file is copied to clean storage under a temporary
   name (`.promoting`). Normally the API removes a leftover copy itself when it resumes. One
   that remains is reported as `InterruptedPromotion` after the grace period. It is removed
-  only if no process is writing it and the record's own copy has the recorded SHA-256.
+  only if no process is writing it, the record's own copy has the recorded SHA-256, and the
+  leftover holds nothing but parts of that file. Otherwise it is kept.
   It is not charged, so quota does not change. The removal is audited as
   `OrphanedStorageRemoved`, and the copies count toward the same per-pass limit.
 - **Failed-scan retention.** A terminal `ScanFailed` record older than its retention
@@ -462,7 +463,7 @@ file contents only to verify a SHA-256, in `ReportOnly` as well as `Enforce`: of
 eligible failed scan, and of the file whose interrupted promotion left a copy. It opens
 the failed scan's copies for read and write to keep writers out, so a copy maintenance
 cannot open that way is reported as unverifiable and stays charged. Content mismatches are
-reported only for failed scans. Every completed run logs a
+reported for failed scans and for such leftover copies. Every completed run logs a
 summary with its correlation ID and finding counts.
 
 Requirements and operating guidance:

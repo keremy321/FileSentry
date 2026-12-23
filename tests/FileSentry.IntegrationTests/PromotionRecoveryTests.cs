@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Quotas;
@@ -356,6 +357,89 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         await AssertPromotedAsync(host, record);
     }
 
+    public enum TemporaryContent
+    {
+        // What a power loss can leave: complete length, but blocks that were never written.
+        ZeroBlocks,
+
+        // Not from a copy of this file.
+        Other,
+        OtherByteInAZeroBlock,
+        Longer
+    }
+
+    private byte[] CreateTemporaryContent(TemporaryContent kind)
+    {
+        byte[] bytes = [.. _content];
+        switch (kind)
+        {
+            case TemporaryContent.ZeroBlocks:
+                bytes.AsSpan(4096, 4096).Clear();
+                bytes.AsSpan(BlockSize).Clear();
+                break;
+            case TemporaryContent.Other:
+                RandomNumberGenerator.Fill(bytes);
+                break;
+            case TemporaryContent.OtherByteInAZeroBlock:
+                bytes.AsSpan(BlockSize).Clear();
+                // Neither zero nor the byte of the original.
+                bytes[^1] = (byte)(_content[^1] == 1 ? 2 : 1);
+                break;
+            case TemporaryContent.Longer:
+                bytes = [.. bytes, 0];
+                break;
+        }
+
+        return bytes;
+    }
+
+    [Theory]
+    [InlineData(TemporaryContent.ZeroBlocks, true)]
+    [InlineData(TemporaryContent.Other, false)]
+    [InlineData(TemporaryContent.OtherByteInAZeroBlock, false)]
+    [InlineData(TemporaryContent.Longer, false)]
+    public async Task TemporaryFile_IsReplacedOnlyIfItCanBeAPartOfTheCopy(TemporaryContent kind, bool replaced)
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        byte[] temporary = CreateTemporaryContent(kind);
+        File.WriteAllBytes(TemporaryPath(record), temporary);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        Assert.Equal(1, await PrepareAsync(host));
+
+        if (replaced)
+        {
+            await AssertPromotedAsync(host, record);
+            return;
+        }
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(temporary, File.ReadAllBytes(TemporaryPath(record)));
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+    }
+
+    [Fact]
+    public async Task OtherContentUnderTheTemporaryName_NextToACompleteCleanFile_IsKept()
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        File.WriteAllBytes(CleanPath(record), _content);
+        byte[] other = CreateTemporaryContent(TemporaryContent.Other);
+        File.WriteAllBytes(TemporaryPath(record), other);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        Assert.Equal(1, await PrepareAsync(host));
+
+        Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(record.Id))!.Status);
+        Assert.Equal(other, File.ReadAllBytes(TemporaryPath(record)));
+        Assert.Equal(_content, File.ReadAllBytes(CleanPath(record)));
+        Assert.Empty(LengthOf(QuarantinePath(record)));
+        AssertNoPathsLogged();
+    }
+
     // ------------------------------------------------------------------ one directory for both areas
 
     // The file in clean storage is then the original itself, and removing it would lose the file.
@@ -381,6 +465,47 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
 
         await AssertFailedAsync(host, record);
         Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+    }
+
+    // Clean storage changes after its file was verified, which was the original itself or a real
+    // copy. The original is then the last file that is known to be good.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CleanStorageReplacedAfterTheVerification_KeepsTheOriginal(bool oneDirectoryBefore)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        string replacement = Path.Combine(_root, "replacement");
+        Directory.CreateDirectory(replacement);
+        byte[] other = RandomNumberGenerator.GetBytes(Size);
+        File.WriteAllBytes(Path.Combine(replacement, record.StorageName), other);
+        using WebApplicationFactory<Program> host = CreateHost();
+        _ = host.Services;
+        if (oneDirectoryBefore)
+        {
+            LinkAreas(cleanIsTheLink: true);
+        }
+
+        File.WriteAllBytes(QuarantinePath(record), _content);
+
+        Assert.Equal(1, await PrepareAsync(host, step =>
+        {
+            if (step == RemovingOriginal)
+            {
+                Directory.Move(CleanRoot, Path.Combine(_root, "before"));
+                Directory.Move(replacement, CleanRoot);
+            }
+        }));
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+        Assert.Equal(other, File.ReadAllBytes(CleanPath(record)));
     }
 
     [Theory]
@@ -486,7 +611,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
 
         lostPause.Continue();
         // Its transaction is gone, so it can store no result.
-        await Assert.ThrowsAnyAsync<Exception>(() => lost.WaitAsync(BlockingLimit));
+        await AssertLostItsTransactionAsync(lost);
 
         nextPause.Continue();
         Assert.Equal(1, await next.WaitAsync(BlockingLimit));
@@ -520,7 +645,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         using HttpResponseMessage response = await _context.SendAsync(
             client, HttpMethod.Delete, $"/api/v1/files/{record.Id}", record.OwnerId);
         pause.Continue();
-        await Assert.ThrowsAnyAsync<Exception>(() => lost.WaitAsync(BlockingLimit));
+        await AssertLostItsTransactionAsync(lost);
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         Assert.Equal(string.Empty, DescribeStorage());
@@ -677,6 +802,28 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(record.Id))!.Status);
     }
 
+    // While a copy has its temporary name, a worker without its lock can still give it the final
+    // one. So the final name must be removed last. The temporary name is made undeletable here.
+    [Fact]
+    public async Task OwnerDelete_RemovesTheFinalNameLast()
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = NewRecord(
+            await _context.CreateOwnerAsync(), FileRecordStatus.Clean, FileStorageState.Clean, Size);
+        await _context.InsertAsync(record);
+        File.WriteAllBytes(CleanPath(record), _content);
+        Directory.CreateDirectory(TemporaryPath(record));
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = _context.CreateClient(host);
+
+        using HttpResponseMessage response = await _context.SendAsync(
+            client, HttpMethod.Delete, $"/api/v1/files/{record.Id}", record.OwnerId);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal(_content, File.ReadAllBytes(CleanPath(record)));
+        Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
+    }
+
     [Fact]
     public async Task InfectedFile_IsRemovedTogetherWithAnInterruptedCopy()
     {
@@ -788,6 +935,69 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         AssertNoPathsLogged();
     }
 
+    [Fact]
+    public async Task Maintenance_KeepsOtherContentUnderTheTemporaryName()
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = NewRecord(
+            await _context.CreateOwnerAsync(), FileRecordStatus.Clean, FileStorageState.Clean, Size);
+        record.Sha256 = Convert.ToHexString(SHA256.HashData(_content)).ToLowerInvariant();
+        await _context.InsertAsync(record);
+        File.WriteAllBytes(CleanPath(record), _content);
+        byte[] other = CreateTemporaryContent(TemporaryContent.Other);
+        File.WriteAllBytes(TemporaryPath(record), other);
+        SetAge(TemporaryPath(record), Old);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        StorageMaintenanceReport report = await _context.EnforceAsync(services: host.Services);
+
+        Assert.Equal(1, report.Detected(StorageFinding.ContentMismatch));
+        Assert.Equal(0, report.TotalResolved);
+        Assert.Equal(other, File.ReadAllBytes(TemporaryPath(record)));
+        Assert.Equal(_content, File.ReadAllBytes(CleanPath(record)));
+    }
+
+    // Otherwise the charge would be gone while the bytes are still stored.
+    [Fact]
+    public async Task FailedScanRetention_WaitsWhileATemporaryCopyExists()
+    {
+        TryUseFilesystems(two: false);
+        DateTimeOffset expired = DateTimeOffset.UtcNow.AddDays(-2);
+        FileRecord record = NewRecord(
+            await _context.CreateOwnerAsync(),
+            FileRecordStatus.ScanFailed,
+            FileStorageState.Quarantine,
+            Size,
+            expired);
+        record.Sha256 = Convert.ToHexString(SHA256.HashData(_content)).ToLowerInvariant();
+        record.ScanCompletedAtUtc = expired;
+        record.LastScanFailureCode = ScanFailureCode.StorageError;
+        await _context.InsertAsync(record);
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        // Too recent for the pass that removes such copies.
+        File.WriteAllBytes(TemporaryPath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        StorageMaintenanceReport waiting = await _context.EnforceAsync(
+            options => options.ScanFailedRetentionDays = 1,
+            host.Services);
+
+        Assert.Equal(0, waiting.TotalResolved);
+        Assert.Equal(1, waiting.Detected(StorageFinding.InterruptedPromotion));
+        Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
+        Assert.Equal([Size], LengthOf(QuarantinePath(record)));
+
+        SetAge(TemporaryPath(record), Old);
+        StorageMaintenanceReport released = await _context.EnforceAsync(
+            options => options.ScanFailedRetentionDays = 1,
+            host.Services);
+
+        Assert.Equal(1, released.Resolved(StorageFinding.InterruptedPromotion));
+        Assert.Equal(1, released.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.Equal(0, await _context.GetChargedBytesAsync(record.OwnerId));
+        Assert.Equal(string.Empty, DescribeStorage());
+    }
+
     [Theory]
     [InlineData(true, StorageFinding.RecordBusy)]
     [InlineData(false, StorageFinding.InFlightEntry)]
@@ -820,7 +1030,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         }
         else
         {
-            await Assert.ThrowsAnyAsync<Exception>(() => running.WaitAsync(BlockingLimit));
+            await AssertLostItsTransactionAsync(running);
             Assert.Equal(1, await PrepareAsync(host));
         }
 
@@ -1001,6 +1211,19 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         {
             await Task.Delay(TimeSpan.FromMilliseconds(20), timeout.Token);
         }
+    }
+
+    // A timeout would mean that the worker is still blocked, not that it failed.
+    private static async Task AssertLostItsTransactionAsync(Task<int> worker)
+    {
+        Exception exception = await Assert.ThrowsAnyAsync<Exception>(() => worker.WaitAsync(BlockingLimit));
+        var causes = new List<Exception>();
+        for (Exception? cause = exception; cause is not null; cause = cause.InnerException)
+        {
+            causes.Add(cause);
+        }
+
+        Assert.Contains(causes, cause => cause is DbException);
     }
 
     private async Task AssertUnfinishedAsync(WebApplicationFactory<Program> host, FileRecord record)
