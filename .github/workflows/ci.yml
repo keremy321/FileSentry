@@ -125,6 +125,27 @@ jobs:
       - name: Verify formatting
         run: dotnet format FileSentry.slnx --verify-no-changes --no-restore
 
+  # Installs from a clean clone with the documented steps. The API image is built from the
+  # Dockerfile, so no .NET SDK is needed. The first ClamAV start downloads its signatures.
+  clean-install:
+    name: Clean install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint shell scripts
+        run: shellcheck --external-sources --source-path=scripts scripts/*.sh scripts/lib/*.sh
+
+      - name: Test a clean installation
+        run: scripts/test-clean-install.sh
+
   dependency-audit:
     name: Audit NuGet packages
     runs-on: ubuntu-24.04

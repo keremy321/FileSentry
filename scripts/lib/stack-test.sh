@@ -1,0 +1,288 @@
+# shellcheck shell=bash
+# Shared helpers for test-clean-install.sh and test-upgrade.sh. Source it; do not run it.
+#
+# Everything a test creates carries one disposable Compose project name: containers, volumes,
+# networks, the API image tag, and a temporary directory. The tests refuse to start when the
+# project already exists, and cleanup removes only what carries that name.
+
+set -Eeuo pipefail
+shopt -s inherit_errexit
+
+repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+project=""
+work_dir=""
+checkout=""
+compose=()
+base_url=""
+project_claimed=false
+background_pid=""
+samples=""
+declare -A file_ids=()
+
+log() { printf '[%(%H:%M:%S)T] %s\n' -1 "$*"; }
+
+fail() {
+  printf 'FAILED: %s\n' "$*" >&2
+  exit 1
+}
+
+require_commands() {
+  local command
+  for command in "$@"; do
+    command -v "$command" > /dev/null || fail "'$command' is required."
+  done
+  docker compose version > /dev/null || fail "Docker Compose v2 is required."
+}
+
+random_hex() { od --address-radix=n --format=x1 --read-bytes="$1" /dev/urandom | tr -d ' \n'; }
+
+# Usage: start_test <name>. FILESENTRY_TEST_PROJECT may set the project name, but only within
+# the test prefix, so a real deployment such as "filesentry" can never be selected.
+start_test() {
+  project="${FILESENTRY_TEST_PROJECT:-filesentry-test-$1-$(random_hex 4)}"
+  [[ "$project" =~ ^filesentry-test-[a-z0-9-]+$ ]] \
+    || fail "FILESENTRY_TEST_PROJECT must match 'filesentry-test-[a-z0-9-]+'."
+
+  # Exported variables would override the generated .env file.
+  local variable
+  for variable in "${!FILESENTRY_@}" "${!POSTGRES_@}" "${!CLAMAV_@}" "${!COMPOSE_@}"; do
+    unset "$variable"
+  done
+
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  local existing
+  existing="$(
+    docker ps --all --quiet --filter "label=com.docker.compose.project=$project"
+    docker ps --all --format '{{.Names}}' | grep "^${project}[-_]" || true
+    docker volume ls --quiet --filter "label=com.docker.compose.project=$project"
+    docker volume ls --quiet | grep "^${project}_" || true
+    docker network ls --quiet --filter "label=com.docker.compose.project=$project"
+    docker network ls --format '{{.Name}}' | grep "^${project}_" || true
+    docker image ls --quiet "filesentry-api:$project"
+  )"
+  [[ -z "$existing" ]] || fail "Project '$project' already exists. Nothing was changed."
+
+  work_dir="$(mktemp --directory --tmpdir "$project.XXXXXXXX")"
+  project_claimed=true
+  log "Using the disposable project '$project'."
+}
+
+cleanup() {
+  local exit_code=$?
+  trap - EXIT
+  trap '' INT TERM
+  set +e
+
+  if [[ -n "$background_pid" ]]; then
+    kill "$background_pid" 2> /dev/null
+    wait "$background_pid" 2> /dev/null
+  fi
+
+  if [[ "$project_claimed" == true ]]; then
+    if ((exit_code != 0)) && ((${#compose[@]} > 0)); then
+      printf '%s\n' '--- State at the failure ---' >&2
+      "${compose[@]}" ps --all >&2
+      "${compose[@]}" logs --no-color --tail 40 >&2
+      if [[ -f "$work_dir/v1-api.log" ]]; then
+        tail --lines=40 "$work_dir/v1-api.log" >&2
+      fi
+    fi
+
+    log "Removing the project '$project'."
+    local label="label=com.docker.compose.project=$project"
+    docker ps --all --quiet --filter "$label" | xargs --no-run-if-empty docker rm --force --volumes > /dev/null
+    docker volume ls --quiet --filter "$label" | xargs --no-run-if-empty docker volume rm > /dev/null
+    docker network ls --quiet --filter "$label" | xargs --no-run-if-empty docker network rm > /dev/null
+    if [[ -n "$(docker image ls --quiet "filesentry-api:$project")" ]]; then
+      docker image rm "filesentry-api:$project" > /dev/null
+    fi
+    rm --recursive --force -- "$work_dir"
+
+    if [[ -e "$work_dir" ]] \
+      || [[ -n "$(docker ps --all --quiet --filter "$label"; docker volume ls --quiet --filter "$label")" ]]; then
+      printf "FAILED: Cleanup of project '%s' is incomplete.\n" "$project" >&2
+      ((exit_code != 0)) || exit_code=1
+    fi
+  fi
+
+  if ((exit_code == 0)); then log "PASSED"; else log "FAILED (exit code $exit_code)"; fi
+  exit "$exit_code"
+}
+
+# Clones the repository, so the tests see only committed files and never the user's .env.
+clone_repository() {
+  checkout="$work_dir/checkout"
+  if [[ -n "$(git -C "$repository_root" status --porcelain)" ]]; then
+    log "WARNING: Uncommitted changes are not part of this test; it uses the last commit."
+  fi
+  git clone --quiet --no-checkout "$repository_root" "$checkout"
+}
+
+# Usage: set_env <key> <value>. Replaces a key that .env must already contain.
+set_env() {
+  local file="$checkout/deploy/.env"
+  grep --quiet "^$1=" "$file" || fail "deploy/.env has no setting '$1'."
+  sed --in-place "s|^$1=.*|$1=$2|" "$file"
+}
+
+# Fills in what the documentation asks the operator to replace.
+configure_current_settings() {
+  set_env FILESENTRY_SERVICE_ID "$(cat /proc/sys/kernel/random/uuid)"
+  set_env FILESENTRY_SERVICE_API_KEY "$(random_hex 32)"
+  set_env FILESENTRY_API_PORT 0 # Docker picks a free port.
+  ! grep --quiet 'replace-with' "$checkout/deploy/.env" \
+    || fail "deploy/.env still contains a placeholder."
+}
+
+# The override changes only what would collide with a real deployment on the same host (the
+# fixed image tag), and makes storage maintenance run at once instead of after 5 minutes.
+use_current_compose() {
+  cat > "$work_dir/current.override.yml" << YAML
+services:
+  migrate:
+    image: filesentry-api:$project
+  api:
+    image: filesentry-api:$project
+    environment:
+      StorageMaintenance__StartupDelaySeconds: "0"
+YAML
+  compose=(docker compose --project-name "$project" --env-file "$checkout/deploy/.env"
+    --file "$checkout/deploy/docker-compose.yml" --file "$work_dir/current.override.yml")
+}
+
+# The first start downloads the ClamAV signatures, which can take several minutes. Compose
+# starts the API only after ClamAV is healthy and the migration succeeded.
+start_current_stack() {
+  "${compose[@]}" up --detach --build --quiet-pull > "$work_dir/up.log" 2>&1 \
+    || { tail --lines=40 "$work_dir/up.log" >&2; fail "The stack did not start."; }
+  find_api_port
+  wait_until_ready
+}
+
+find_api_port() { base_url="http://$("${compose[@]}" port api 8080)"; }
+
+wait_until_ready() {
+  local deadline=$((SECONDS + 120))
+  until curl -q --silent --fail --noproxy '*' --max-time 10 --output /dev/null "$base_url/health/ready"; do
+    ((SECONDS < deadline)) || fail "The API did not become ready."
+    sleep 1
+  done
+}
+
+# Usage: request <expected-status> <method> <path> [curl arguments]. Leaves the response body
+# in $work_dir/body. Credentials are passed in files, never as arguments or output.
+request() {
+  local expected="$1" method="$2" path="$3" status
+  shift 3
+  status="$(curl -q --silent --show-error --noproxy '*' --max-time 120 --request "$method" \
+    --output "$work_dir/body" --write-out '%{http_code}' "$@" "$base_url$path")" \
+    || fail "$method $path did not complete."
+  [[ "$status" == "$expected" ]] \
+    || fail "$method $path returned HTTP $status instead of $expected ($(jq --raw-output '.code // empty' "$work_dir/body" 2> /dev/null))."
+}
+
+body_value() { jq --exit-status --raw-output "$1" "$work_dir/body"; }
+
+register_user() {
+  jq --null-input --arg email "$1@example.test" --arg password "Aa1!$(random_hex 16)" \
+    '{email: $email, password: $password}' > "$work_dir/$1.json"
+  request 201 POST /api/v1/auth/register --header 'Content-Type: application/json' --data "@$work_dir/$1.json"
+}
+
+# Writes the authorization header of the user to a file for later requests.
+login() {
+  request 200 POST /api/v1/auth/login --header 'Content-Type: application/json' --data "@$work_dir/$1.json"
+  printf 'Authorization: Bearer %s\n' "$(body_value .accessToken)" > "$work_dir/$1.header"
+}
+
+# Usage: as <user> <expected-status> <method> <path> [curl arguments]
+as() {
+  local user="$1" expected="$2" method="$3" path="$4"
+  shift 4
+  request "$expected" "$method" "$path" --header "@$work_dir/$user.header" "$@"
+}
+
+# The samples have random content, so every run and every file has its own SHA-256.
+create_samples() {
+  samples="$work_dir/samples"
+  mkdir "$samples"
+  create_pdf "$samples/report.pdf" "$(random_hex 2048)"
+  create_pdf "$samples/pending.pdf" "$(random_hex 2048)"
+  create_pdf "$samples/other-user.pdf" "$(random_hex 2048)"
+  { printf '\x89PNG\r\n\x1a\n'; head --bytes=$((8 * 1024 * 1024)) /dev/urandom; } > "$samples/image.png"
+  { printf '\xff\xd8\xff'; head --bytes=100000 /dev/urandom; printf '\xff\xd9'; } > "$samples/photo.jpg"
+  # The harmless EICAR test value, assembled here so that no file in the repository contains it.
+  # shellcheck disable=SC2016
+  create_pdf "$samples/infected.pdf" \
+    "$(printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE' '!$H+H*')"
+}
+
+create_pdf() {
+  printf '%%PDF-1.4\n1 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%%%EOF\n' \
+    "${#2}" "$2" > "$1"
+}
+
+sha256_of() { sha256sum "$1" | cut --delimiter=' ' --fields=1; }
+
+# Usage: upload <user> <sample>. Later calls refer to the file by its sample name.
+upload() {
+  as "$1" 202 POST /api/v1/files --form "file=@$samples/$2"
+  [[ "$(body_value .sha256)" == "$(sha256_of "$samples/$2")" ]] \
+    || fail "The upload of $2 returned a different SHA-256."
+  file_ids[$2]="$(body_value .fileId)"
+}
+
+# Usage: wait_for_status <user> <sample> <expected-status>
+wait_for_status() {
+  local status deadline=$((SECONDS + 180))
+  while true; do
+    as "$1" 200 GET "/api/v1/files/${file_ids[$2]}"
+    status="$(body_value .status)"
+    [[ "$status" != "$3" ]] || return 0
+    [[ "$status" =~ ^(PendingScan|Scanning)$ ]] || fail "$2 is '$status' instead of '$3'."
+    ((SECONDS < deadline)) || fail "$2 is still '$status' instead of '$3'."
+    sleep 1
+  done
+}
+
+# Usage: check_download <user> <sample>. Both the metadata and the bytes must match.
+check_download() {
+  local expected actual
+  expected="$(sha256_of "$samples/$2")"
+  as "$1" 200 GET "/api/v1/files/${file_ids[$2]}"
+  [[ "$(body_value .status)" == Clean ]] || fail "$2 is '$(body_value .status)' instead of 'Clean'."
+  [[ "$(body_value .sha256)" == "$expected" ]] || fail "$2 has a different SHA-256 in its metadata."
+  as "$1" 200 GET "/api/v1/files/${file_ids[$2]}/download"
+  actual="$(sha256_of "$work_dir/body")"
+  [[ "$actual" == "$expected" ]] || fail "$2 was downloaded with SHA-256 $actual instead of $expected."
+}
+
+# Usage: check_unavailable <user> <sample> <status>. The file has the status and no download.
+check_unavailable() {
+  wait_for_status "$1" "$2" "$3"
+  as "$1" 409 GET "/api/v1/files/${file_ids[$2]}/download"
+  [[ "$(body_value .code)" == FILE_NOT_CLEAN ]] || fail "The download of $2 failed with an unexpected code."
+}
+
+# Runs a shell command as root in a one-off container that has the storage volumes.
+# Usage: run_in_storage <command> [docker compose run arguments]
+run_in_storage() {
+  local command="$1"
+  shift
+  "${compose[@]}" run --rm --no-deps --user root --entrypoint sh "$@" migrate -c "$command"
+}
+
+# Usage: inject_fault <fault> <sample>. Damages the stored clean bytes, to prove that a test
+# notices it.
+inject_fault() {
+  local path="/var/lib/filesentry/clean/${file_ids[$2]//-/}.quarantine"
+  log "Injecting the fault '$1'. This test must now fail."
+  case "$1" in
+    corrupt) run_in_storage "test -f $path && printf '\\000' | dd of=$path bs=1 seek=100 conv=notrunc status=none" ;;
+    missing) run_in_storage "rm $path" ;;
+    orphan) run_in_storage "cp --preserve=ownership $path /var/lib/filesentry/clean/$(random_hex 16).quarantine" ;;
+  esac
+}
