@@ -430,6 +430,7 @@ if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordina
     return;
 }
 
+StorageLayoutCheck.Run(app.Services.GetRequiredService<StoragePathProvider>(), app.Logger);
 app.Services.GetRequiredService<StorageCapacityGuard>().WarnIfSpaceIsInsufficientAtStartup();
 
 if (app.Environment.IsDevelopment())

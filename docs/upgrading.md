@@ -32,6 +32,9 @@ These limits are new and apply as soon as the new version starts:
 The README explains them under [Storage quotas](../README.md#storage-quotas) and
 [Storage capacity](../README.md#storage-capacity).
 
+The Docker volumes must be on a filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS. This is
+normal for Docker on Linux. Without hard links, every clean file ends as `ScanFailed`.
+
 The disk must hold the backup, a second copy of all files, and the minimum free space at the same
 time. Compare the size of the files with the free space:
 

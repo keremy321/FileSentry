@@ -3,14 +3,25 @@ using FileSentry.Api.Infrastructure.Storage;
 
 namespace FileSentry.Api.Application.Storage;
 
-public sealed record UnreferencedCandidate(string StorageName, Guid FileId, StorageFinding Finding);
+// EntryName is the name found in the area. It differs from StorageName, the name of the record's
+// bytes, only for the temporary copy of a promotion.
+public sealed record UnreferencedCandidate(
+    string EntryName,
+    string StorageName,
+    Guid FileId,
+    StorageFinding Finding)
+{
+    public bool IsPromotionCopy => EntryName != StorageName;
+}
 
 public sealed record UnreferencedSelection(
     IReadOnlyList<UnreferencedCandidate> Candidates,
     long OrphanedCount,
-    long DeletedRecordFileCount)
+    long DeletedRecordFileCount,
+    long InterruptedPromotionCount)
 {
-    public long CandidateCount => OrphanedCount + DeletedRecordFileCount;
+    public long CandidateCount =>
+        OrphanedCount + DeletedRecordFileCount + InterruptedPromotionCount;
 }
 
 public sealed record TempSelection(
@@ -29,9 +40,11 @@ public static class StorageCandidateSelector
         CancellationToken cancellationToken);
 
     // Retains at most maximumActions + 1 candidates, which is enough for the circuit-breaker
-    // decision (CandidateCount > maximumActions) while the counts stay exact.
+    // decision (CandidateCount > maximumActions) while the counts stay exact. Temporary copies of
+    // promotions are expected only in clean storage.
     public static async Task<UnreferencedSelection> SelectUnreferencedAsync(
         IEnumerable<StorageEntry> entries,
+        StorageArea area,
         StorageStateLookup lookupStates,
         DateTimeOffset now,
         TimeSpan minimumAge,
@@ -44,7 +57,8 @@ public static class StorageCandidateSelector
         var candidates = new List<UnreferencedCandidate>(Math.Min(retainLimit, BatchSize));
         long orphanedCount = 0;
         long deletedRecordFileCount = 0;
-        var valid = new List<(StorageEntry Entry, Guid FileId)>(BatchSize);
+        long interruptedPromotionCount = 0;
+        var valid = new List<(StorageEntry Entry, string StorageName, Guid FileId)>(BatchSize);
         var names = new List<string>(BatchSize);
 
         foreach (StorageEntry[] batch in entries.Chunk(BatchSize))
@@ -58,15 +72,15 @@ public static class StorageCandidateSelector
                 {
                     onFinding(StorageFinding.UnverifiableEntry, null);
                 }
-                else if (entry.Kind != StorageEntryKind.RegularFile
-                    || !StoragePathProvider.TryParseStorageName(entry.Name, out Guid fileId))
+                else if (entry.Kind == StorageEntryKind.RegularFile
+                    && TryGetStorageName(entry.Name, area, out string storageName, out Guid fileId))
                 {
-                    onFinding(StorageFinding.UnexpectedEntry, null);
+                    valid.Add((entry, storageName, fileId));
+                    names.Add(storageName);
                 }
                 else
                 {
-                    valid.Add((entry, fileId));
-                    names.Add(entry.Name);
+                    onFinding(StorageFinding.UnexpectedEntry, null);
                 }
             }
 
@@ -77,34 +91,49 @@ public static class StorageCandidateSelector
 
             IReadOnlyDictionary<string, FileStorageState> states =
                 await lookupStates(names, cancellationToken);
-            foreach ((StorageEntry entry, Guid fileId) in valid)
+            foreach ((StorageEntry entry, string storageName, Guid fileId) in valid)
             {
-                FileStorageState? state = states.TryGetValue(entry.Name, out FileStorageState found)
+                FileStorageState? state = states.TryGetValue(storageName, out FileStorageState found)
                     ? found
                     : null;
-                StorageFinding finding = StorageReconciliationPolicy.DecideUnreferencedEntry(
-                    state,
-                    entry.LastWriteUtc,
-                    now,
-                    minimumAge);
+                StorageFinding finding = entry.Name == storageName
+                    ? StorageReconciliationPolicy.DecideUnreferencedEntry(
+                        state,
+                        entry.LastWriteUtc,
+                        now,
+                        minimumAge)
+                    : StorageReconciliationPolicy.DecidePromotionEntry(
+                        state,
+                        entry.LastWriteUtc,
+                        now,
+                        minimumAge);
                 switch (finding)
                 {
                     case StorageFinding.Consistent:
                         break;
                     case StorageFinding.OrphanedFile:
                     case StorageFinding.DeletedRecordFile:
+                    case StorageFinding.InterruptedPromotion:
                         if (finding == StorageFinding.OrphanedFile)
                         {
                             orphanedCount++;
                         }
-                        else
+                        else if (finding == StorageFinding.DeletedRecordFile)
                         {
                             deletedRecordFileCount++;
+                        }
+                        else
+                        {
+                            interruptedPromotionCount++;
                         }
 
                         if (candidates.Count < retainLimit)
                         {
-                            candidates.Add(new UnreferencedCandidate(entry.Name, fileId, finding));
+                            candidates.Add(new UnreferencedCandidate(
+                                entry.Name,
+                                storageName,
+                                fileId,
+                                finding));
                         }
 
                         break;
@@ -115,7 +144,33 @@ public static class StorageCandidateSelector
             }
         }
 
-        return new UnreferencedSelection(candidates, orphanedCount, deletedRecordFileCount);
+        return new UnreferencedSelection(
+            candidates,
+            orphanedCount,
+            deletedRecordFileCount,
+            interruptedPromotionCount);
+    }
+
+    private static bool TryGetStorageName(
+        string entryName,
+        StorageArea area,
+        out string storageName,
+        out Guid fileId)
+    {
+        storageName = entryName;
+        if (StoragePathProvider.TryParseStorageName(entryName, out fileId))
+        {
+            return true;
+        }
+
+        if (area != StorageArea.Clean
+            || !StoragePathProvider.TryParsePromotionName(entryName, out fileId))
+        {
+            return false;
+        }
+
+        storageName = entryName[..^StoragePathProvider.PromotionNameSuffix.Length];
+        return true;
     }
 
     // Keeps the maximumActions oldest expired temp files in a bounded max-heap, so selection

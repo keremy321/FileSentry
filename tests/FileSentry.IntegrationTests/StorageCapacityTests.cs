@@ -600,6 +600,7 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     [InlineData("orphan")]
     [InlineData("deleted")]
     [InlineData("duplicate")]
+    [InlineData("promoting")]
     public async Task TotalCap_CountsUnchargedLeftovers(string kind)
     {
         const long cap = 30 * MiB;
@@ -625,7 +626,9 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
                 sizeBytes: 16);
             await _context.InsertAsync(record);
             charged = deleted ? 0 : 16;
-            path = _context.CleanPath(record.Id);
+            path = kind == "promoting"
+                ? _context.PromotionPath(record.Id)
+                : _context.CleanPath(record.Id);
         }
 
         WriteFile(path, leftover);
@@ -791,15 +794,19 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         byte[] pdf = SizedPdf(4096);
         Guid fileId = await UploadAcceptedAsync(client, ownerId, pdf);
         var time = new ManualTime();
-        StoredFileMove outOfSpace = FailingCopy(errno: 28);
+        StoredFilePromotionObserver outOfSpace = FailingCopy(errno: 28);
 
         Assert.False(await ScanCleanAsync(host, time, outOfSpace));
         for (int retry = 0; retry < 5; retry++)
         {
             await AssertDeferredAsync(client, fileId, ownerId, pdf);
+            Assert.Empty(ListNames(factory.CleanRootPath));
             time.Now += TimeSpan.FromMinutes(5);
             Assert.Equal(0, await PrepareAsync(host, time, outOfSpace));
         }
+
+        Assert.Equal(0, Guard(host).ReservedBytes);
+        Assert.Equal(0, Guard(host).Uncharged.CurrentBytes);
 
         Assert.Equal(1, await PrepareAsync(host, time += TimeSpan.FromMinutes(5)));
         Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(fileId))!.Status);
@@ -807,54 +814,44 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     }
 
     [Fact]
-    public async Task Promotion_HoldsItsReservationThroughTheCopy()
+    public async Task Promotion_HoldsItsReservationUntilTheOriginalIsRemoved()
     {
         using WebApplicationFactory<Program> host = CreateHost(SimulatedDisk.Shared(long.MaxValue));
         using HttpClient client = _context.CreateClient(host);
         Guid fileId = await UploadAcceptedAsync(client, await _context.CreateOwnerAsync(), SizedPdf(4096));
-        long reservedBeforeCopy = 0;
-        long reservedAfterCopy = 0;
+        var reserved = new Dictionary<StoredFilePromotionStep, long>();
 
-        Assert.True(await ScanCleanAsync(host, new ManualTime(), (source, destination) =>
-        {
-            reservedBeforeCopy = Guard(host).ReservedBytes;
-            File.Move(source, destination);
-            reservedAfterCopy = Guard(host).ReservedBytes;
-        }));
+        Assert.True(await ScanCleanAsync(
+            host,
+            new ManualTime(),
+            step => reserved[step] = Guard(host).ReservedBytes));
 
-        Assert.Equal(4096, reservedBeforeCopy);
-        Assert.Equal(4096, reservedAfterCopy);
+        Assert.Equal(Enum.GetValues<StoredFilePromotionStep>(), reserved.Keys);
+        Assert.All(reserved.Values, bytes => Assert.Equal(4096, bytes));
         Assert.Equal(0, Guard(host).ReservedBytes);
+        Assert.Equal(0, Guard(host).Uncharged.CurrentBytes);
         Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(fileId))!.Status);
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(100)]
-    public async Task PromotionFailingWithoutACompleteOriginal_KeepsTheCleanCopy(int originalBytesLeft)
+    [Fact]
+    public async Task PromotionWithoutACompleteOriginalAtTheEnd_KeepsAndCountsBothFiles()
     {
         using WebApplicationFactory<Program> host = CreateHost(SimulatedDisk.Shared(long.MaxValue));
         using HttpClient client = _context.CreateClient(host);
         byte[] pdf = SizedPdf(4096);
         Guid fileId = await UploadAcceptedAsync(client, await _context.CreateOwnerAsync(), pdf);
 
-        // The copy is complete when the move fails while removing the original.
-        await ScanCleanAsync(host, new ManualTime(), (source, destination) =>
+        // Something shortens the original after it was copied, so it is not the uploaded file.
+        await ScanCleanAsync(host, new ManualTime(), step =>
         {
-            File.Copy(source, destination);
-            if (originalBytesLeft == 0)
+            if (step == StoredFilePromotionStep.RemovingOriginal)
             {
-                File.Delete(source);
+                File.WriteAllBytes(_context.QuarantinePath(fileId), pdf[..100]);
             }
-            else
-            {
-                File.WriteAllBytes(source, pdf[..originalBytesLeft]);
-            }
-
-            throw new IOException("Simulated failure after the copy.", 5);
         });
 
         Assert.Equal(pdf, File.ReadAllBytes(_context.CleanPath(fileId)));
+        Assert.Equal(pdf[..100], File.ReadAllBytes(_context.QuarantinePath(fileId)));
         FileRecord record = (await _context.LoadRecordAsync(fileId))!;
         Assert.Equal(FileRecordStatus.ScanFailed, record.Status);
         Assert.NotEqual(FileStorageState.Deleted, record.StorageState);
@@ -892,16 +889,41 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         Guid fileId = await UploadAcceptedAsync(client, ownerId, SizedPdf(4096));
         string cleanPath = _context.CleanPath(fileId);
 
-        // The destination appears after the check that it is absent, so the real move fails.
-        await ScanCleanAsync(host, new ManualTime(), (source, destination) =>
+        // The final name is taken after the check that it is free, and just before it is used.
+        await ScanCleanAsync(host, new ManualTime(), step =>
         {
-            File.WriteAllText(destination, "someone else's bytes");
-            File.Move(source, destination);
+            if (step == StoredFilePromotionStep.Copied)
+            {
+                File.WriteAllText(cleanPath, "someone else's bytes");
+            }
         });
 
         Assert.Equal("someone else's bytes", File.ReadAllText(cleanPath));
+        Assert.Equal([Path.GetFileName(cleanPath)], ListNames(factory.CleanRootPath));
         Assert.True(File.Exists(_context.QuarantinePath(fileId)));
         Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(fileId))!.Status);
+    }
+
+    [Fact]
+    public async Task InterruptedCopy_IsRemovedBeforeItsSpaceIsNeededAgain()
+    {
+        // Room for the original and one copy, but not for an incomplete one as well.
+        const int size = 4096;
+        SimulatedDisk disk = SimulatedDisk.Shared(MinimumFree + 2 * size);
+        using WebApplicationFactory<Program> host = CreateHost(disk);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        var time = new ManualTime();
+        FileRecord record = await InsertScanningAsync(
+            ownerId, time.Now.AddHours(-1), ScanAttemptResult.Clean, size);
+        WriteFile(_context.QuarantinePath(record.Id), size);
+        WriteFile(_context.PromotionPath(record.Id), size - 1);
+
+        Assert.Equal(1, await PrepareAsync(host, time));
+
+        Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(record.Id))!.Status);
+        Assert.Equal([Path.GetFileName(_context.CleanPath(record.Id))], ListNames(factory.CleanRootPath));
+        Assert.Equal(size, await _context.GetChargedBytesAsync(ownerId));
+        Assert.Equal(0, Guard(host).ReservedBytes);
     }
 
     [Fact]
@@ -1262,10 +1284,10 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     private static async Task<bool> ScanCleanAsync(
         WebApplicationFactory<Program> host,
         ManualTime time,
-        StoredFileMove? move = null)
+        StoredFilePromotionObserver? observer = null)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
-        FileScanWorkflowService workflow = CreateWorkflow(scope, time, move);
+        FileScanWorkflowService workflow = CreateWorkflow(scope, time, observer);
         FileScanJob job = await workflow.TryClaimNextAsync(default)
             ?? throw new InvalidOperationException("No file was claimable.");
         return await workflow.CompleteAndFinalizeAsync(job, ClamAvScanResult.Clean(), default);
@@ -1274,28 +1296,29 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     private static async Task<int> PrepareAsync(
         WebApplicationFactory<Program> host,
         ManualTime time,
-        StoredFileMove? move = null)
+        StoredFilePromotionObserver? observer = null)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
-        return await CreateWorkflow(scope, time, move).PrepareDurableWorkAsync(default);
+        return await CreateWorkflow(scope, time, observer).PrepareDurableWorkAsync(default);
     }
 
     private static FileScanWorkflowService CreateWorkflow(
         AsyncServiceScope scope,
         ManualTime time,
-        StoredFileMove? move) =>
+        StoredFilePromotionObserver? observer) =>
         ActivatorUtilities.CreateInstance<FileScanWorkflowService>(
             scope.ServiceProvider,
             Options.Create(new ScannerWorkerOptions { MaximumAttempts = 2 }),
             time,
-            move ?? File.Move);
+            observer ?? (_ => { }));
 
-    // Copies half of the file, like a move between volumes that fails part-way.
-    private static StoredFileMove FailingCopy(int errno) => (source, destination) =>
+    // Fails after a block of the copy was written.
+    private static StoredFilePromotionObserver FailingCopy(int errno) => step =>
     {
-        byte[] bytes = File.ReadAllBytes(source);
-        File.WriteAllBytes(destination, bytes[..(bytes.Length / 2)]);
-        throw new IOException("Simulated copy failure.", errno);
+        if (step == StoredFilePromotionStep.Copying)
+        {
+            throw new IOException("Simulated copy failure.", errno);
+        }
     };
 
     private sealed class ManualTime : TimeProvider

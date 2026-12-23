@@ -131,6 +131,29 @@ public static class StorageReconciliationPolicy
             : StorageFinding.DeletedRecordFile;
     }
 
+    // Classifies an entry with the temporary name of a promotion. A recent one next to a retained
+    // record is normal: its promotion is running, or will be resumed and then removes it.
+    public static StorageFinding DecidePromotionEntry(
+        FileStorageState? rowState,
+        DateTimeOffset lastWriteUtc,
+        DateTimeOffset now,
+        TimeSpan minimumAge)
+    {
+        if (rowState is null or FileStorageState.Deleted)
+        {
+            return DecideUnreferencedEntry(rowState, lastWriteUtc, now, minimumAge);
+        }
+
+        if (IsFutureTimestamp(lastWriteUtc, now))
+        {
+            return StorageFinding.FutureTimestamp;
+        }
+
+        return IsOldEnough(lastWriteUtc, now, minimumAge)
+            ? StorageFinding.InterruptedPromotion
+            : StorageFinding.Consistent;
+    }
+
     public static StorageFinding DecideTempEntry(
         DateTimeOffset lastWriteUtc,
         DateTimeOffset now,

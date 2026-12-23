@@ -51,8 +51,18 @@ public enum ExclusiveOpenResult
     Unverifiable = 3
 }
 
-// Length is meaningful only when it was requested.
-internal readonly record struct StorageEntryFacts(bool IsRegularFile, uint LinkCount, long Length);
+internal readonly record struct StorageEntryFacts(
+    bool IsRegularFile,
+    uint LinkCount,
+    long Length,
+    ulong Inode,
+    uint DeviceMajor,
+    uint DeviceMinor)
+{
+    // True for two names of one file, or for a name and a handle of it.
+    public bool IsSameFile(StorageEntryFacts other) =>
+        Inode == other.Inode && DeviceMajor == other.DeviceMajor && DeviceMinor == other.DeviceMinor;
+}
 
 // Read-only filesystem inspection for storage maintenance. It never follows links when
 // classifying entries and never reads file contents; the only mutation maintenance performs is
@@ -272,40 +282,19 @@ public static class StorageInspector
     // because removing one name would not remove its bytes. Any failure, including a vanished
     // entry, returns false so the entry is treated as unverifiable. Other platforms are not
     // deployment targets and get no equivalent guarantee.
-    internal static bool IsSingleLinkRegularFile(string path)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return true;
-        }
+    internal static bool IsSingleLinkRegularFile(string path) =>
+        !OperatingSystem.IsLinux()
+        || DescribeEntry(path) is { IsRegularFile: true, LinkCount: 1 };
 
+    // Facts about the entry itself, not about a link target. Linux only. Returns null when they
+    // cannot be read, which includes a missing entry.
+    internal static StorageEntryFacts? DescribeEntry(string path)
+    {
         byte[] buffer = new byte[StatxBufferSize];
         try
         {
-            if (Statx(AtFdCwd, path, AtSymlinkNoFollow, StatxType | StatxNlink, buffer) != 0)
-            {
-                return false;
-            }
-        }
-        catch (Exception exception) when (
-            exception is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return false;
-        }
-
-        return ReadFacts(buffer, StatxType | StatxNlink) is { IsRegularFile: true, LinkCount: 1 };
-    }
-
-    // The same facts for a file that is already open, so they cannot belong to an entry that was
-    // swapped in later. Linux only. Returns null when they cannot be read.
-    internal static StorageEntryFacts? DescribeHandle(SafeFileHandle handle)
-    {
-        const uint mask = StatxType | StatxNlink | StatxSize;
-        byte[] buffer = new byte[StatxBufferSize];
-        try
-        {
-            return Statx(handle, string.Empty, AtEmptyPath, mask, buffer) == 0
-                ? ReadFacts(buffer, mask)
+            return Statx(AtFdCwd, path, AtSymlinkNoFollow, StatxFacts, buffer) == 0
+                ? ReadFacts(buffer)
                 : null;
         }
         catch (Exception exception) when (
@@ -315,11 +304,29 @@ public static class StorageInspector
         }
     }
 
-    private static StorageEntryFacts? ReadFacts(byte[] buffer, uint requiredMask)
+    // The same facts for a file that is already open, so they cannot belong to an entry that was
+    // swapped in later. Linux only. Returns null when they cannot be read.
+    internal static StorageEntryFacts? DescribeHandle(SafeFileHandle handle)
+    {
+        byte[] buffer = new byte[StatxBufferSize];
+        try
+        {
+            return Statx(handle, string.Empty, AtEmptyPath, StatxFacts, buffer) == 0
+                ? ReadFacts(buffer)
+                : null;
+        }
+        catch (Exception exception) when (
+            exception is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static StorageEntryFacts? ReadFacts(byte[] buffer)
     {
         // statx fields are in native byte order.
         uint returnedMask = BitConverter.ToUInt32(buffer, StatxMaskOffset);
-        if ((returnedMask & requiredMask) != requiredMask)
+        if ((returnedMask & StatxFacts) != StatxFacts)
         {
             return null;
         }
@@ -328,7 +335,10 @@ public static class StorageInspector
         return new StorageEntryFacts(
             (mode & FileTypeMask) == RegularFileType,
             BitConverter.ToUInt32(buffer, StatxNlinkOffset),
-            BitConverter.ToInt64(buffer, StatxSizeOffset));
+            BitConverter.ToInt64(buffer, StatxSizeOffset),
+            BitConverter.ToUInt64(buffer, StatxInodeOffset),
+            BitConverter.ToUInt32(buffer, StatxDeviceMajorOffset),
+            BitConverter.ToUInt32(buffer, StatxDeviceMinorOffset));
     }
 
     // The device number of the filesystem that holds the path, following links. Linux only.
@@ -351,11 +361,14 @@ public static class StorageInspector
     private const int AtEmptyPath = 0x1000;
     private const uint StatxType = 0x1;
     private const uint StatxNlink = 0x4;
+    private const uint StatxInode = 0x100;
     private const uint StatxSize = 0x200;
+    private const uint StatxFacts = StatxType | StatxNlink | StatxInode | StatxSize;
     private const int StatxNlinkOffset = 16;
     private const int StatxBufferSize = 256;
     private const int StatxMaskOffset = 0;
     private const int StatxModeOffset = 28;
+    private const int StatxInodeOffset = 32;
     private const int StatxSizeOffset = 40;
     private const int StatxDeviceMajorOffset = 136;
     private const int StatxDeviceMinorOffset = 140;
