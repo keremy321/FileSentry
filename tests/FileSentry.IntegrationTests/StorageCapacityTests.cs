@@ -21,6 +21,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using static FileSentry.IntegrationTests.StorageMaintenanceTestContext;
 
@@ -51,9 +52,10 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     public async Task PausedUploads_CannotTogetherUseTheReservedSpace(bool sharedFilesystem)
     {
         // Room for exactly two uploads. On one shared filesystem each needs both copies there;
-        // on separate ones each filesystem holds one copy.
+        // on separate ones each filesystem holds one copy. Clean storage shares only the first
+        // one, where uploads also leave 10 MiB for a promotion.
         SimulatedDisk disk = sharedFilesystem
-            ? SimulatedDisk.Shared(MinimumFree + 41 * MiB)
+            ? SimulatedDisk.Shared(MinimumFree + 51 * MiB)
             : SimulatedDisk.Separate(MinimumFree + 21 * MiB, MinimumFree + 21 * MiB, MinimumFree);
         using WebApplicationFactory<Program> host = CreateHost(disk);
         using HttpClient client = _context.CreateClient(host);
@@ -117,7 +119,7 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     [Fact]
     public async Task ConcurrentUploads_NeverPushFreeSpaceBelowTheMinimum()
     {
-        SimulatedDisk disk = SimulatedDisk.Shared(MinimumFree + 50 * MiB);
+        SimulatedDisk disk = SimulatedDisk.Shared(MinimumFree + 70 * MiB);
         using WebApplicationFactory<Program> host = CreateHost(disk);
         using HttpClient client = _context.CreateClient(host);
         byte[] pdf = SizedPdf((int)(6 * MiB));
@@ -126,7 +128,9 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         HttpResponseMessage[] responses = await Task.WhenAll(
             owners.Select(owner => _context.UploadAsync(client, owner, pdf)));
 
-        await AssertAcceptedOrRejectedAsync(responses);
+        // One upload needs at most 30 MiB and leaves at most 12 MiB more in use while it runs, so
+        // the first two always fit. After seven accepted files the space is gone.
+        Assert.InRange(await AssertAcceptedOrRejectedAsync(responses), 2, 7);
         Assert.True(disk.Read(factory.TempRootPath).AvailableBytes >= MinimumFree);
         Assert.Empty(ListNames(factory.TempRootPath));
         Assert.Equal(
@@ -274,7 +278,172 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         Assert.Equal(size, Guard(host).Uncharged.CurrentBytes);
     }
 
+    [Fact]
+    public async Task Reservation_IsHeldUntilCleanupEnds_AndATempFileThatStaysIsCounted()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        StorageCapacityGuard? guard = null;
+        long? reservedDuringCleanup = null;
+        long? countedDuringCleanup = null;
+        using WebApplicationFactory<Program> host = CreateHost(
+            SimulatedDisk.Shared(long.MaxValue),
+            services: services => services.AddSingleton<ILoggerProvider>(
+                new CallbackLoggerProvider((_, message) =>
+                {
+                    // Logged by the cleanup itself, after it failed to delete the file.
+                    if (message.StartsWith("A temporary upload file could not be removed", StringComparison.Ordinal))
+                    {
+                        reservedDuringCleanup = guard!.ReservedBytes;
+                        countedDuringCleanup = guard.Uncharged.CurrentBytes;
+                    }
+                })));
+        guard = Guard(host);
+        using HttpClient client = _context.CreateClient(host);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        const int size = 4096;
+        // Not a valid file. The trailing field holds the request open after the temp file was
+        // written, so the directory can be made read-only before the cleanup.
+        MultipartBody body = MultipartBody.Create(new byte[size], withTrailingField: true);
+        GatedContent content = body.ToGatedContent(body.TrailingFieldValueStart + 4);
+        Task<HttpResponseMessage> upload = StartUploadAsync(client, ownerId, content);
+        try
+        {
+            await WaitUntilAsync(() => TempLengths().Contains(size), "the temp file is complete");
+            SetDirectoryMode(factory.TempRootPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            content.Release();
+
+            Assert.Equal(HttpStatusCode.BadRequest, (await upload).StatusCode);
+        }
+        finally
+        {
+            content.Release();
+            RestoreDirectoryMode(factory.TempRootPath);
+        }
+
+        Assert.Single(ListNames(factory.TempRootPath));
+        Assert.Equal(2 * size, reservedDuringCleanup);
+        // Its size is not known to the cleanup, so the largest possible one is counted, and
+        // before the reservation ends.
+        Assert.Equal(FileIngestionService.MaximumFileSizeBytes, countedDuringCleanup);
+        Assert.Equal(FileIngestionService.MaximumFileSizeBytes, guard.Uncharged.CurrentBytes);
+        Assert.Equal(0, guard.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task UncommittedQuarantineBytesThatCannotBeRemoved_AreCounted()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        const int size = 4096;
+        var fault = new CommitFaultInterceptor(CommitFault.RollBackThenFail, _ =>
+        {
+            SetDirectoryMode(
+                factory.QuarantineRootPath,
+                UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            return Task.CompletedTask;
+        });
+        using WebApplicationFactory<Program> host = CreateHost(
+            SimulatedDisk.Shared(long.MaxValue),
+            interceptors: fault);
+        using HttpClient client = _context.CreateClient(host);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        try
+        {
+            Assert.Equal(
+                HttpStatusCode.InternalServerError,
+                (await _context.UploadAsync(client, ownerId, SizedPdf(size))).StatusCode);
+        }
+        finally
+        {
+            RestoreDirectoryMode(factory.QuarantineRootPath);
+        }
+
+        Assert.True(File.Exists(_context.QuarantinePath(fault.FileId!.Value)));
+        await AssertNothingStoredAsync(ownerId);
+        Assert.Equal(size, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(0, Guard(host).ReservedBytes);
+    }
+
     // ------------------------------------------------------------------ total cap
+
+    [Fact]
+    public async Task TotalCap_UploadFinishingDuringTheCheck_IsNeverMissed()
+    {
+        // The first upload is reserved when the second one is checked, and stored when that
+        // check ends. The check runs its query, waits here, and then decides: had it read the
+        // reservations after the query, it would have seen the first upload in neither.
+        bool secondUploadStarted = false;
+        var totalQuery = new CommandPauseInterceptor(
+            command => Volatile.Read(ref secondUploadStarted)
+                && command.CommandText.Contains("sum(", StringComparison.OrdinalIgnoreCase)
+                && !command.CommandText.Contains("OwnerId", StringComparison.Ordinal),
+            afterExecution: true);
+        using WebApplicationFactory<Program> host = CreateHost(
+            SimulatedDisk.Shared(long.MaxValue),
+            maximumTotalBytes: 2 * UploadReservation - 1,
+            interceptors: totalQuery);
+        using HttpClient client = _context.CreateClient(host);
+        Guid[] owners = await CreateOwnersAsync(2);
+        MultipartBody body = MultipartBody.Create(SizedPdf(4096));
+        GatedContent content = body.ToGatedContent(body.FileStart + 1);
+        Task<HttpResponseMessage> first = StartUploadAsync(client, owners[0], content);
+        Task<HttpResponseMessage> second;
+        try
+        {
+            await WaitUntilAsync(
+                () => ListNames(factory.TempRootPath).Count == 1,
+                "the first upload was admitted");
+            Volatile.Write(ref secondUploadStarted, true);
+            second = _context.UploadAsync(client, owners[1], SizedPdf(4096));
+            await totalQuery.Gate.WaitUntilReachedAsync();
+
+            content.Release();
+            Assert.Equal(HttpStatusCode.Accepted, (await first).StatusCode);
+        }
+        finally
+        {
+            content.Release();
+            totalQuery.Gate.Release();
+        }
+
+        await AssertCapacityProblemAsync(await second);
+        Assert.Equal(0, Guard(host).ReservedBytes);
+    }
+
+    [Fact]
+    public async Task TotalCap_CountsLeftoversThatAppearedWhileTheBodyWasRead()
+    {
+        const long cap = 30 * MiB;
+        using WebApplicationFactory<Program> host = CreateHost(SimulatedDisk.Shared(long.MaxValue), cap);
+        using HttpClient client = _context.CreateClient(host);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        MultipartBody body = MultipartBody.Create(SizedPdf(4096));
+        GatedContent content = body.ToGatedContent(body.FileStart + 1);
+        Task<HttpResponseMessage> upload = StartUploadAsync(client, ownerId, content);
+        try
+        {
+            await WaitUntilAsync(
+                () => ListNames(factory.TempRootPath).Count == 1,
+                "the upload was admitted");
+            Guard(host).Uncharged.Add(cap - 4095);
+        }
+        finally
+        {
+            content.Release();
+        }
+
+        await AssertCapacityProblemAsync(await upload);
+        await AssertNothingStoredAsync(ownerId);
+        Assert.Empty(ListNames(factory.QuarantineRootPath));
+        Assert.Equal(0, Guard(host).ReservedBytes);
+    }
 
     [Fact]
     public async Task TotalCap_HoldsAcrossOwnersAndProcesses_ThroughTheDatabaseLock()
@@ -582,6 +751,14 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
             Assert.Equal(0, await PrepareAsync(host, time));
         }
 
+        // Not due yet: space alone does not start another attempt.
+        SimulatedDisk ample = SimulatedDisk.Shared(long.MaxValue);
+        using (WebApplicationFactory<Program> early = CreateHost(ample))
+        {
+            Assert.Equal(0, await PrepareAsync(early, time));
+            await AssertDeferredAsync(client, fileId, ownerId, pdf);
+        }
+
         StorageMaintenanceReport report = await _context.EnforceAsync(services: host.Services);
         Assert.Equal(0, report.TotalResolved);
         await AssertDeferredAsync(client, fileId, ownerId, pdf);
@@ -627,6 +804,62 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         Assert.Equal(1, await PrepareAsync(host, time += TimeSpan.FromMinutes(5)));
         Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(fileId))!.Status);
         Assert.Equal(pdf, File.ReadAllBytes(_context.CleanPath(fileId)));
+    }
+
+    [Fact]
+    public async Task Promotion_HoldsItsReservationThroughTheCopy()
+    {
+        using WebApplicationFactory<Program> host = CreateHost(SimulatedDisk.Shared(long.MaxValue));
+        using HttpClient client = _context.CreateClient(host);
+        Guid fileId = await UploadAcceptedAsync(client, await _context.CreateOwnerAsync(), SizedPdf(4096));
+        long reservedBeforeCopy = 0;
+        long reservedAfterCopy = 0;
+
+        Assert.True(await ScanCleanAsync(host, new ManualTime(), (source, destination) =>
+        {
+            reservedBeforeCopy = Guard(host).ReservedBytes;
+            File.Move(source, destination);
+            reservedAfterCopy = Guard(host).ReservedBytes;
+        }));
+
+        Assert.Equal(4096, reservedBeforeCopy);
+        Assert.Equal(4096, reservedAfterCopy);
+        Assert.Equal(0, Guard(host).ReservedBytes);
+        Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(fileId))!.Status);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(100)]
+    public async Task PromotionFailingWithoutACompleteOriginal_KeepsTheCleanCopy(int originalBytesLeft)
+    {
+        using WebApplicationFactory<Program> host = CreateHost(SimulatedDisk.Shared(long.MaxValue));
+        using HttpClient client = _context.CreateClient(host);
+        byte[] pdf = SizedPdf(4096);
+        Guid fileId = await UploadAcceptedAsync(client, await _context.CreateOwnerAsync(), pdf);
+
+        // The copy is complete when the move fails while removing the original.
+        await ScanCleanAsync(host, new ManualTime(), (source, destination) =>
+        {
+            File.Copy(source, destination);
+            if (originalBytesLeft == 0)
+            {
+                File.Delete(source);
+            }
+            else
+            {
+                File.WriteAllBytes(source, pdf[..originalBytesLeft]);
+            }
+
+            throw new IOException("Simulated failure after the copy.", 5);
+        });
+
+        Assert.Equal(pdf, File.ReadAllBytes(_context.CleanPath(fileId)));
+        FileRecord record = (await _context.LoadRecordAsync(fileId))!;
+        Assert.Equal(FileRecordStatus.ScanFailed, record.Status);
+        Assert.NotEqual(FileStorageState.Deleted, record.StorageState);
+        Assert.Equal(pdf.Length, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(0, Guard(host).ReservedBytes);
     }
 
     [Fact]
@@ -719,6 +952,87 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         Assert.Equal(FileRecordStatus.Infected, (await _context.LoadRecordAsync(infected.Id))!.Status);
         Assert.False(File.Exists(_context.QuarantinePath(infected.Id)));
         Assert.Equal(FileRecordStatus.ScanFailed, (await _context.LoadRecordAsync(stale.Id))!.Status);
+    }
+
+    [Fact]
+    public async Task DeferredPromotions_StopTheBatch_ButNeverStarveASmallerFile()
+    {
+        // Only the smallest and youngest file fits.
+        const int large = 8192;
+        const int small = 1024;
+        SimulatedDisk disk = SimulatedDisk.Shared(MinimumFree + 3 * large + 2 * small);
+        using WebApplicationFactory<Program> host = CreateHost(disk);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        var time = new ManualTime();
+        var files = new List<Guid>();
+        foreach (int size in new[] { large, large, large, small })
+        {
+            FileRecord record = await InsertScanningAsync(
+                ownerId,
+                time.Now.AddHours(files.Count - 5),
+                ScanAttemptResult.Clean);
+            WriteFile(_context.QuarantinePath(record.Id), size);
+            files.Add(record.Id);
+        }
+
+        for (int poll = 0; poll < 3; poll++)
+        {
+            Assert.Equal(0, await PrepareAsync(host, time));
+            for (int index = 0; index < files.Count; index++)
+            {
+                // Each poll tries one file and starts where the previous one stopped.
+                FileRecord record = (await _context.LoadRecordAsync(files[index]))!;
+                Assert.Equal(index <= poll, record.NextScanAttemptAtUtc is not null);
+                Assert.Equal(FileRecordStatus.Scanning, record.Status);
+            }
+        }
+
+        Assert.Equal(1, await PrepareAsync(host, time));
+        Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(files[3]))!.Status);
+    }
+
+    // ------------------------------------------------------------------ warnings
+
+    [Fact]
+    public async Task LowSpace_WarnsAtStartupAndOncePerCondition_WhileReadinessStaysHealthy()
+    {
+        var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        SimulatedDisk disk = SimulatedDisk.Shared(MinimumFree - 1);
+        using WebApplicationFactory<Program> host = CreateHost(
+            disk,
+            services: services => services.AddSingleton<ILoggerProvider>(
+                new CallbackLoggerProvider((level, message) =>
+                {
+                    if (level >= LogLevel.Warning
+                        && message.Contains("free storage space", StringComparison.OrdinalIgnoreCase))
+                    {
+                        warnings.Enqueue(message);
+                    }
+                })));
+        using HttpClient client = _context.CreateClient(host);
+        string startup = Assert.Single(warnings);
+        Assert.Contains("UploadsAccepted=False, CleanFilesFinished=False", startup, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/ready")).StatusCode);
+
+        Guid ownerId = await _context.CreateOwnerAsync();
+        var time = new ManualTime();
+        for (int index = 0; index < 3; index++)
+        {
+            await AssertCapacityProblemAsync(await _context.UploadAsync(client, ownerId, SizedPdf(1024)));
+            FileRecord waiting = await InsertScanningAsync(ownerId, time.Now.AddHours(-1), ScanAttemptResult.Clean);
+            WriteFile(_context.QuarantinePath(waiting.Id), 16);
+        }
+
+        for (int poll = 0; poll < 3; poll++)
+        {
+            await PrepareAsync(host, time);
+        }
+
+        Assert.Single(warnings, message => message.StartsWith("Upload was rejected", StringComparison.Ordinal));
+        Assert.Single(warnings, message => message.StartsWith("Promotion of", StringComparison.Ordinal));
+        Assert.Equal(3, warnings.Count);
+        Assert.DoesNotContain(warnings, message =>
+            message.Contains(factory.StorageRootPath, StringComparison.Ordinal));
     }
 
     // ------------------------------------------------------------------ real separate devices

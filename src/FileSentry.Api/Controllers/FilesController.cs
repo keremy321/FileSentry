@@ -127,7 +127,7 @@ public sealed class FilesController(
         try
         {
             FileUploadResponse response = await ingestionService.IngestAsync(
-                Request.Body,
+                new CancelableBodyStream(Request.BodyReader),
                 Request.ContentType,
                 ownerId,
                 HttpContext.TraceIdentifier,

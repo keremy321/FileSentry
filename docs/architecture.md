@@ -209,6 +209,12 @@ uploads could all pass the check before any of them writes.
   reservations of the areas that share a filesystem, and grants the reservation only if the
   minimum stays free. Bytes already written are counted twice until the reservation is
   released, which is conservative. Unreadable free space grants nothing.
+- **Bounds on uploads in progress.** `OwnerUploadLimiter` grants an owner
+  `UploadLimits:MaximumConcurrentPerOwner` slots. A slot is taken before the reservation and
+  freed after it. Receiving the body is limited to `UploadLimits:MaximumReceiveSeconds`; that
+  timeout ends with the body, so it never cancels the transaction or the commit. After the body
+  was received, the reservation shrinks to the actual size in both areas. The temp share stays,
+  because the total cap sees an upload in progress only through its reservation.
 - **Shared filesystem or renamable.** These are separate questions. Compose mounts three
   named volumes that usually share one disk, yet a rename between them fails and becomes a
   copy. Shared free space is detected by device number (Btrfs, ZFS, and bcachefs areas are
@@ -222,7 +228,14 @@ uploads could all pass the check before any of them writes.
   completed clean attempt, its bytes in quarantine, and its charge. `NextScanAttemptAtUtc`
   holds the next promotion time, so the existing recovery of completed attempts resumes it,
   also after a restart. It is not treated as a scan failure, because retries would use up the
-  bounded scan attempts and leave a clean file terminally failed.
+  bounded scan attempts and leave a clean file terminally failed. The first deferral ends a
+  recovery batch. The deferred file moves behind all files that are already due, so every file
+  gets its turn and a large one cannot starve smaller ones.
+- **Room for promotions.** On the filesystem of clean storage, an upload is admitted only if
+  10 MiB, the largest file, stays available besides all reservations. Uploads that only reserve
+  space therefore cannot hold up promotions. Bytes that unfinished uploads have really written
+  can still use that room, until those uploads end. Promotions themselves never go below the
+  minimum free space.
 - **Total cap.** `StorageCapacity:MaximumTotalBytes` counts retained record sizes, uncharged
   bytes, and all reservations. It is checked before the body is read, which bounds uploads in
   progress within this process, and again under the total-capacity lock before the record is
@@ -230,7 +243,12 @@ uploads could all pass the check before any of them writes.
   retained records of all owners.
 - **Uncharged bytes.** They are measured by listing the storage areas on the first upload and
   then at most every 10 minutes. Bytes that this process knowingly leaves behind are added
-  at once. If the areas cannot be listed, uploads are rejected.
+  at once. If the areas cannot be listed, uploads are rejected. The result can be too high until
+  the next measurement: a file that was being stored or promoted may have been listed, and
+  leftovers that maintenance removes stay counted.
+- **Warnings.** Too little space is logged at startup, and repeated warnings about the same
+  condition are limited to one per 10 minutes. Readiness does not change, because downloads and
+  deletes keep working.
 
 Downloads, deletes, and maintenance never ask the guard.
 

@@ -2,17 +2,20 @@ using System.Buffers;
 using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
+using System.Threading.RateLimiting;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
+using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using Microsoft.Win32.SafeHandles;
 
@@ -26,11 +29,15 @@ public sealed class FileIngestionService(
     StorageQuotaService quotaService,
     StorageCapacityService capacityService,
     ActiveUploadRegistry activeUploads,
+    OwnerUploadLimiter ownerUploads,
     IngestionCommitResolver commitResolver,
+    IOptions<UploadLimitOptions> uploadLimits,
     TimeProvider timeProvider,
     ILogger<FileIngestionService> logger)
 {
     public const long MaximumFileSizeBytes = 10 * 1024 * 1024;
+    public const string ConcurrencyLimitedCode = "UPLOAD_CONCURRENCY_LIMITED";
+    public const string ReceiveTimeoutCode = "UPLOAD_TIMEOUT";
 
     private const int StreamBufferSize = 64 * 1024;
     private const int MaximumBoundaryLength = 128;
@@ -45,6 +52,10 @@ public sealed class FileIngestionService(
         string correlationId,
         CancellationToken cancellationToken)
     {
+        // Held longer than everything below, so an owner's reservations never exceed the limit.
+        using RateLimitLease uploadSlot = ownerUploads.TryAcquire(ownerId)
+            ?? throw TooManyConcurrentUploads(ownerId, correlationId);
+
         // The temp name is registered before its file exists and released only after the file
         // has been moved or deleted, so temp retention never treats this upload as abandoned.
         var tempUpload = new TempUpload(storagePaths.CreateTempPath());
@@ -64,11 +75,13 @@ public sealed class FileIngestionService(
 
         try
         {
-            UploadedTempFile uploadedFile = await ReadMultipartFileAsync(
+            UploadedTempFile uploadedFile = await ReceiveBodyAsync(
                 requestBody,
                 requestContentType,
                 tempUpload,
+                correlationId,
                 cancellationToken);
+            reservation.ShrinkToFileSize(uploadedFile.SizeBytes);
 
             FileFormatValidationResult validation = await formatValidator.ValidateAsync(
                 uploadedFile.TempPath,
@@ -237,6 +250,46 @@ public sealed class FileIngestionService(
 
             // Released after the temp file was moved or deleted.
             tempUpload.Dispose();
+        }
+    }
+
+    // Bounds the total time a body may take, because a client that keeps sending slowly would
+    // otherwise hold its reserved space for as long as it likes. The timeout exists only while
+    // the body is read, so it can never cancel the database transaction or a commit.
+    private async Task<UploadedTempFile> ReceiveBodyAsync(
+        Stream requestBody,
+        string? requestContentType,
+        TempUpload tempUpload,
+        string correlationId,
+        CancellationToken cancellationToken)
+    {
+        int maximumSeconds = uploadLimits.Value.MaximumReceiveSeconds;
+        using var timeout = new CancellationTokenSource(
+            TimeSpan.FromSeconds(maximumSeconds),
+            timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            timeout.Token);
+        try
+        {
+            return await ReadMultipartFileAsync(
+                requestBody,
+                requestContentType,
+                tempUpload,
+                linked.Token);
+        }
+        catch (OperationCanceledException) when (
+            timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogInformation(
+                "Upload was rejected because its body was not received within {MaximumReceiveSeconds} seconds. CorrelationId={CorrelationId}",
+                maximumSeconds,
+                correlationId);
+            throw new FileIngestionException(
+                StatusCodes.Status408RequestTimeout,
+                ReceiveTimeoutCode,
+                "Upload timed out",
+                "The upload was not received within the allowed time.");
         }
     }
 
@@ -566,6 +619,20 @@ public sealed class FileIngestionService(
         "FILE_TOO_LARGE",
         "File too large",
         "The uploaded file exceeds the 10 MiB limit.");
+
+    private FileIngestionException TooManyConcurrentUploads(Guid ownerId, string correlationId)
+    {
+        logger.LogInformation(
+            "Upload for owner {ActorUserId} was rejected because {MaximumConcurrentPerOwner} uploads are already in progress. CorrelationId={CorrelationId}",
+            ownerId,
+            uploadLimits.Value.MaximumConcurrentPerOwner,
+            correlationId);
+        return new FileIngestionException(
+            StatusCodes.Status429TooManyRequests,
+            ConcurrencyLimitedCode,
+            "Too many concurrent uploads",
+            "Wait until an upload in progress has finished.");
+    }
 
     private static FileIngestionException InvalidMultipart() => new(
         StatusCodes.Status400BadRequest,

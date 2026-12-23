@@ -22,20 +22,17 @@ public sealed class StorageSpaceProbe : IStorageSpaceProbe
         return new StorageSpace(GetFilesystemId(directoryPath, drive), availableBytes);
     }
 
-    private static string GetFilesystemId(string directoryPath, DriveInfo drive)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            // Not a deployment target: treating every area as one filesystem is always safe,
-            // because it can only make reservations add up that need not.
-            return "shared";
-        }
+    private static string GetFilesystemId(string directoryPath, DriveInfo drive) =>
+        // Other systems are not a deployment target. Treating every area as one filesystem is
+        // always safe there, because it can only make reservations add up that need not.
+        OperatingSystem.IsLinux()
+            ? GetFilesystemId(drive.DriveFormat, StorageInspector.GetDeviceId(directoryPath))
+            : "shared";
 
-        // Subvolumes and datasets of these filesystems have their own device number but draw on
-        // one common pool, so device numbers alone would miss that they share free space.
-        string format = drive.DriveFormat;
-        return format is "btrfs" or "zfs" or "bcachefs"
+    // Subvolumes and datasets of the listed filesystems have their own device number but draw on
+    // one common pool, so device numbers alone would miss that they share free space.
+    public static string GetFilesystemId(string format, string deviceId) =>
+        format is "btrfs" or "zfs" or "bcachefs"
             ? $"pool:{format}"
-            : $"device:{StorageInspector.GetDeviceId(directoryPath)}";
-    }
+            : $"device:{deviceId}";
 }

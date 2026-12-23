@@ -22,6 +22,7 @@ public sealed class StorageCapacityService(
     ActiveUploadRegistry activeUploads,
     IOptions<StorageCapacityOptions> options,
     TimeProvider timeProvider,
+    RepeatedWarningFilter warningFilter,
     ILogger<StorageCapacityService> logger)
 {
     public const string CapacityExceededCode = "STORAGE_CAPACITY_EXCEEDED";
@@ -45,7 +46,8 @@ public sealed class StorageCapacityService(
         StorageCapacityGuard.Reservation? reservation = guard.TryReserveUpload();
         if (reservation is null)
         {
-            logger.LogWarning(
+            logger.Log(
+                warningFilter.GetLevel("upload-space", LogLevel.Warning, LogLevel.Information),
                 "Upload was rejected before streaming because free storage space is too low or unknown. CorrelationId={CorrelationId}",
                 correlationId);
             throw CapacityExceeded();
@@ -132,7 +134,8 @@ public sealed class StorageCapacityService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            logger.LogError(
+            logger.Log(
+                warningFilter.GetLevel("stored-bytes-unreadable", LogLevel.Error, LogLevel.Information),
                 "Upload was rejected because stored bytes could not be measured ({ExceptionType}). CorrelationId={CorrelationId}",
                 exception.GetType().Name,
                 correlationId);
@@ -232,7 +235,8 @@ public sealed class StorageCapacityService(
         long additionalBytes,
         long maximumTotalBytes,
         string correlationId) =>
-        logger.LogWarning(
+        logger.Log(
+            warningFilter.GetLevel("total-cap", LogLevel.Warning, LogLevel.Information),
             "Upload was rejected because {StoredBytes} stored bytes plus {AdditionalBytes} bytes exceed the {MaximumTotalBytes}-byte total storage limit. CorrelationId={CorrelationId}",
             storedBytes,
             additionalBytes,

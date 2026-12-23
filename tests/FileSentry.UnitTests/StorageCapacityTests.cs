@@ -4,6 +4,7 @@ using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -13,6 +14,9 @@ public sealed class StorageCapacityTests : IDisposable
 {
     private const long MiB = 1024 * 1024;
     private const long MinimumFree = 100 * MiB;
+
+    // Uploads leave this much room in clean storage for a promotion.
+    private const long Headroom = 10 * MiB;
 
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
@@ -29,9 +33,9 @@ public sealed class StorageCapacityTests : IDisposable
     // ------------------------------------------------------------------ reservations
 
     [Fact]
-    public void SharedFilesystem_UploadNeedsBothCopies_AndTheBoundaryIsExact()
+    public void SharedFilesystem_UploadNeedsBothCopiesAndTheHeadroom_AndTheBoundaryIsExact()
     {
-        var probe = new FakeProbe { Shared = MinimumFree + 20 * MiB };
+        var probe = new FakeProbe { Shared = MinimumFree + 20 * MiB + Headroom };
         StorageCapacityGuard guard = CreateGuard(probe);
 
         probe.Shared--;
@@ -47,7 +51,7 @@ public sealed class StorageCapacityTests : IDisposable
     [Fact]
     public void SharedFilesystem_ReservationsAddUp_UntilReleased()
     {
-        StorageCapacityGuard guard = CreateGuard(new FakeProbe { Shared = MinimumFree + 40 * MiB });
+        StorageCapacityGuard guard = CreateGuard(new FakeProbe { Shared = MinimumFree + 40 * MiB + Headroom });
 
         StorageCapacityGuard.Reservation first = guard.TryReserveUpload()!;
         using StorageCapacityGuard.Reservation? second = guard.TryReserveUpload();
@@ -90,13 +94,14 @@ public sealed class StorageCapacityTests : IDisposable
     [Fact]
     public void PromotionAndUploads_ShareSpaceOnlyOnTheSameFilesystem()
     {
-        var probe = new FakeProbe { Shared = MinimumFree + 25 * MiB };
+        var probe = new FakeProbe { Shared = MinimumFree + 25 * MiB + Headroom };
         StorageCapacityGuard guard = CreateGuard(probe);
         using (StorageCapacityGuard.Reservation? upload = guard.TryReserveUpload())
         {
             Assert.NotNull(upload);
-            Assert.Null(guard.TryReservePromotion(5 * MiB + 1));
-            using StorageCapacityGuard.Reservation? promotion = guard.TryReservePromotion(5 * MiB);
+            Assert.Null(guard.TryReservePromotion(5 * MiB + Headroom + 1));
+            using StorageCapacityGuard.Reservation? promotion =
+                guard.TryReservePromotion(5 * MiB + Headroom);
             Assert.NotNull(promotion);
         }
 
@@ -111,6 +116,126 @@ public sealed class StorageCapacityTests : IDisposable
         }
 
         Assert.Equal(0, guard.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("temp")]
+    [InlineData("quarantine")]
+    [InlineData("neither")]
+    public void UploadsThatOnlyReserveSpace_LeaveRoomToPromoteTheLargestFile(string separateArea)
+    {
+        var probe = new FakeProbe { Shared = MinimumFree + 95 * MiB };
+        if (separateArea != "neither")
+        {
+            probe.Separate(separateArea, MinimumFree + 95 * MiB);
+        }
+
+        StorageCapacityGuard guard = CreateGuard(probe);
+        while (guard.TryReserveUpload() is not null)
+        {
+        }
+
+        Assert.NotEqual(0, guard.ReservedBytes);
+        using StorageCapacityGuard.Reservation? promotion =
+            guard.TryReservePromotion(FileIngestionService.MaximumFileSizeBytes);
+        Assert.NotNull(promotion);
+        // Promotions keep the minimum free, too.
+        Assert.Null(guard.TryReservePromotion(FileIngestionService.MaximumFileSizeBytes));
+    }
+
+    [Theory]
+    [InlineData("temp")]
+    [InlineData("quarantine")]
+    [InlineData("clean")]
+    public void OneFilesystemReportingDifferentFreeSpace_CountsTheLowestValue(string lowestArea)
+    {
+        // Directory quotas can do this. The other areas have plenty.
+        var probe = new FakeProbe { Shared = long.MaxValue };
+        probe.SharedWithOwnLimit(lowestArea, MinimumFree + 20 * MiB + Headroom - 1);
+        StorageCapacityGuard guard = CreateGuard(probe);
+
+        Assert.Null(guard.TryReserveUpload());
+        Assert.Null(guard.TryReservePromotion(20 * MiB + Headroom));
+
+        probe.SharedWithOwnLimit(lowestArea, MinimumFree + 20 * MiB + Headroom);
+        using StorageCapacityGuard.Reservation? reservation = guard.TryReserveUpload();
+        Assert.NotNull(reservation);
+    }
+
+    [Fact]
+    public void Shrinking_ReturnsWhatTheActualSizeDoesNotNeed_AndNeverGrows()
+    {
+        StorageCapacityGuard guard = CreateGuard(
+            new FakeProbe { Shared = MinimumFree + 26 * MiB + Headroom });
+        StorageCapacityGuard.Reservation reservation = guard.TryReserveUpload()!;
+        Assert.Null(guard.TryReserveUpload());
+
+        reservation.ShrinkToFileSize(3 * MiB);
+        Assert.Equal(6 * MiB, guard.ReservedBytes);
+        using (StorageCapacityGuard.Reservation? second = guard.TryReserveUpload())
+        {
+            Assert.NotNull(second);
+        }
+
+        reservation.ShrinkToFileSize(5 * MiB);
+        Assert.Equal(6 * MiB, guard.ReservedBytes);
+        reservation.Dispose();
+        reservation.ShrinkToFileSize(1);
+        Assert.Equal(0, guard.ReservedBytes);
+    }
+
+    // ------------------------------------------------------------------ startup warning
+
+    [Theory]
+    [InlineData(long.MaxValue, long.MaxValue, null, null)]
+    [InlineData(MinimumFree - 1, MinimumFree - 1, "UploadsAccepted=False", "CleanFilesFinished=False")]
+    [InlineData(MinimumFree + 15 * MiB, MinimumFree + 15 * MiB, "UploadsAccepted=False", "CleanFilesFinished=True")]
+    [InlineData(long.MaxValue, MinimumFree, "UploadsAccepted=True", "CleanFilesFinished=False")]
+    public void Startup_WarnsOnce_WhenSpaceIsTooLow_WithoutPaths(
+        long uploadAreas,
+        long clean,
+        string? uploads,
+        string? promotions)
+    {
+        var probe = new FakeProbe { Shared = uploadAreas };
+        if (clean != uploadAreas)
+        {
+            probe.Separate("clean", clean);
+        }
+
+        var logger = new ListLogger();
+        StorageCapacityGuard guard = CreateGuard(probe, logger);
+
+        guard.WarnIfSpaceIsInsufficientAtStartup();
+
+        Assert.Equal(0, guard.ReservedBytes);
+        if (uploads is null)
+        {
+            Assert.Empty(logger.Entries);
+            return;
+        }
+
+        (LogLevel level, string message) = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains(uploads, message, StringComparison.Ordinal);
+        Assert.Contains(promotions!, message, StringComparison.Ordinal);
+        Assert.DoesNotContain(_root, message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnreadableFreeSpace_IsReportedAsAnErrorOnlyOnce()
+    {
+        var logger = new ListLogger();
+        StorageCapacityGuard guard = CreateGuard(new FakeProbe { UnreadableArea = "temp" }, logger);
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            Assert.Null(guard.TryReserveUpload());
+        }
+
+        Assert.Equal(
+            [LogLevel.Error, LogLevel.Debug, LogLevel.Debug],
+            logger.Entries.Select(entry => entry.Level));
     }
 
     [Theory]
@@ -150,7 +275,7 @@ public sealed class StorageCapacityTests : IDisposable
         const int fitting = 7;
         StorageCapacityGuard guard = CreateGuard(new FakeProbe
         {
-            Shared = MinimumFree + fitting * StorageCapacityGuard.UploadReservationBytes + MiB
+            Shared = MinimumFree + fitting * StorageCapacityGuard.UploadReservationBytes + Headroom + MiB
         });
 
         StorageCapacityGuard.Reservation?[] reservations = await Task.WhenAll(
@@ -165,7 +290,7 @@ public sealed class StorageCapacityTests : IDisposable
         // The first upload writes its bytes and ends while the second one is being decided. A
         // decision that combined the old free space with the already released reservation would
         // count those bytes nowhere.
-        var probe = new FakeProbe { Shared = MinimumFree + 20 * MiB };
+        var probe = new FakeProbe { Shared = MinimumFree + 20 * MiB + Headroom };
         StorageCapacityGuard guard = CreateGuard(probe);
         StorageCapacityGuard.Reservation first = guard.TryReserveUpload()!;
         Task? release = null;
@@ -214,6 +339,21 @@ public sealed class StorageCapacityTests : IDisposable
         {
             Assert.NotEqual(space.FilesystemId, probe.Read("/dev/shm").FilesystemId);
         }
+    }
+
+    [Theory]
+    [InlineData("btrfs", true)]
+    [InlineData("zfs", true)]
+    [InlineData("bcachefs", true)]
+    [InlineData("ext4", false)]
+    [InlineData("xfs", false)]
+    public void PooledFilesystems_ShareSpaceAcrossDeviceNumbers(string format, bool shared)
+    {
+        string first = StorageSpaceProbe.GetFilesystemId(format, "0:41");
+
+        Assert.Equal(first, StorageSpaceProbe.GetFilesystemId(format, "0:41"));
+        Assert.Equal(shared, first == StorageSpaceProbe.GetFilesystemId(format, "0:42"));
+        Assert.NotEqual(first, StorageSpaceProbe.GetFilesystemId("tmpfs", "0:42"));
     }
 
     [Fact]
@@ -329,18 +469,40 @@ public sealed class StorageCapacityTests : IDisposable
     private static ValidateOptionsResult Validate(StorageCapacityOptions options) =>
         new StorageCapacityOptionsValidator().Validate(Options.DefaultName, options);
 
-    private StorageCapacityGuard CreateGuard(FakeProbe probe) => new(
+    private StorageCapacityGuard CreateGuard(
+        FakeProbe probe,
+        ILogger<StorageCapacityGuard>? logger = null) => new(
         new StoragePathProvider(
             Options.Create(new StorageOptions { RootPath = _root }),
             new TestEnvironment(_root)),
         probe,
         Options.Create(new StorageCapacityOptions { MinimumFreeBytes = MinimumFree }),
-        NullLogger<StorageCapacityGuard>.Instance);
+        new RepeatedWarningFilter(new ManualTime()),
+        logger ?? NullLogger<StorageCapacityGuard>.Instance);
+
+    private sealed class ListLogger : ILogger<StorageCapacityGuard>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
 
     // Reports one shared filesystem unless an area was given its own.
     private sealed class FakeProbe : IStorageSpaceProbe
     {
         private readonly Dictionary<string, long> _separate = [];
+        private readonly Dictionary<string, long> _ownLimits = [];
 
         public long Shared { get; set; }
 
@@ -350,6 +512,10 @@ public sealed class StorageCapacityTests : IDisposable
         public Action? AfterRead { get; set; }
 
         public void Separate(string area, long availableBytes) => _separate[area] = availableBytes;
+
+        // On the shared filesystem, but with its own amount of free space.
+        public void SharedWithOwnLimit(string area, long availableBytes) =>
+            _ownLimits[area] = availableBytes;
 
         public StorageSpace Read(string directoryPath)
         {
@@ -361,7 +527,7 @@ public sealed class StorageCapacityTests : IDisposable
 
             StorageSpace space = _separate.TryGetValue(area, out long availableBytes)
                 ? new StorageSpace(area, availableBytes)
-                : new StorageSpace("shared", Shared);
+                : new StorageSpace("shared", _ownLimits.GetValueOrDefault(area, Shared));
             if (area == "clean")
             {
                 AfterRead?.Invoke();

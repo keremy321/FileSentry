@@ -209,6 +209,38 @@ public sealed class StartupValidationTests(AuthenticationApiFactory factory)
             exception.Message);
     }
 
+    [Theory]
+    [InlineData("MaximumConcurrentPerOwner", "0")]
+    [InlineData("MaximumConcurrentPerOwner", "1001")]
+    [InlineData("MaximumReceiveSeconds", "9")]
+    [InlineData("MaximumReceiveSeconds", "3601")]
+    public void InvalidUploadLimit_FailsStartupClearly(string setting, string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"UploadLimits:{setting}",
+            value);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.Contains($"UploadLimits:{setting}", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("MaximumConcurrentPerOwner", "")]
+    [InlineData("MaximumReceiveSeconds", "5m")]
+    [InlineData("MaximumConcurrentPerOwners", "5")]
+    public void UnbindableUploadLimit_FailsStartupInsteadOfFallingBackToDefault(
+        string setting,
+        string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"UploadLimits:{setting}",
+            value);
+
+        Assert.Throws<InvalidOperationException>(() => _ = invalidFactory.Services);
+    }
+
     [Fact]
     public void StuckJobTimeoutNotLongerThanScanTimeout_FailsStartupClearly()
     {

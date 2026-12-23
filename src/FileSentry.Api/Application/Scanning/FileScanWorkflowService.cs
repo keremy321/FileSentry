@@ -117,7 +117,8 @@ public sealed class FileScanWorkflowService(
     {
         bool persisted = await PersistScanResultAsync(job, result, cancellationToken);
         return persisted
-            && await FinalizeCompletedAttemptAsync(job.FileRecordId, cancellationToken);
+            && await FinalizeCompletedAttemptAsync(job.FileRecordId, cancellationToken)
+                == FinalizationOutcome.Finalized;
     }
 
     private async Task<bool> PersistScanResultAsync(
@@ -167,8 +168,8 @@ public sealed class FileScanWorkflowService(
         dbContext.ChangeTracker.Clear();
         DateTimeOffset now = timeProvider.GetUtcNow();
         DateTimeOffset staleBefore = now.AddSeconds(-options.Value.StuckJobTimeoutSeconds);
-        // Includes promotions deferred for lack of space, once they are due again. Ordering by
-        // due time keeps a long queue of them from starving other completed attempts.
+        // Includes promotions deferred for lack of space, once they are due again. Clean results
+        // come last, because only they can be deferred and end the loop below.
         List<Guid> completedIds = await (
                 from record in dbContext.FileRecords.AsNoTracking()
                 join attempt in dbContext.ScanAttempts.AsNoTracking()
@@ -176,16 +177,26 @@ public sealed class FileScanWorkflowService(
                 where record.Status == FileRecordStatus.Scanning
                     && attempt.CompletedAtUtc != null
                     && (record.NextScanAttemptAtUtc == null || record.NextScanAttemptAtUtc <= now)
-                orderby record.NextScanAttemptAtUtc ?? attempt.CompletedAtUtc
+                orderby attempt.Result == ScanAttemptResult.Clean,
+                    record.NextScanAttemptAtUtc ?? attempt.CompletedAtUtc
                 select record.Id)
             .Take(RecoveryBatchSize)
             .ToListAsync(cancellationToken);
         int recovered = 0;
         foreach (Guid fileRecordId in completedIds)
         {
-            if (await FinalizeCompletedAttemptAsync(fileRecordId, cancellationToken))
+            FinalizationOutcome outcome =
+                await FinalizeCompletedAttemptAsync(fileRecordId, cancellationToken);
+            if (outcome == FinalizationOutcome.Finalized)
             {
                 recovered++;
+            }
+            else if (outcome == FinalizationOutcome.PromotionDeferred)
+            {
+                // The rest would most likely not fit either. This cannot starve a smaller file:
+                // the deferred one moves behind every file that is already due, so each poll
+                // starts with the next one.
+                break;
             }
         }
 
@@ -265,7 +276,7 @@ public sealed class FileScanWorkflowService(
         return true;
     }
 
-    private async Task<bool> FinalizeCompletedAttemptAsync(
+    private async Task<FinalizationOutcome> FinalizeCompletedAttemptAsync(
         Guid fileRecordId,
         CancellationToken cancellationToken)
     {
@@ -277,7 +288,7 @@ public sealed class FileScanWorkflowService(
             || record.Status != FileRecordStatus.Scanning
             || record.ActiveScanAttemptId is not Guid attemptId)
         {
-            return false;
+            return FinalizationOutcome.NotFinalized;
         }
 
         ScanAttempt? attempt = await dbContext.ScanAttempts.SingleOrDefaultAsync(
@@ -285,7 +296,7 @@ public sealed class FileScanWorkflowService(
             cancellationToken);
         if (attempt?.CompletedAtUtc is null)
         {
-            return false;
+            return FinalizationOutcome.NotFinalized;
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -297,7 +308,7 @@ public sealed class FileScanWorkflowService(
                     // Persists only the time of the next promotion attempt.
                     await dbContext.SaveChangesAsync(cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
-                    return false;
+                    return FinalizationOutcome.PromotionDeferred;
                 }
 
                 break;
@@ -308,7 +319,7 @@ public sealed class FileScanWorkflowService(
                 ApplyFailure(record, attempt, now);
                 break;
             default:
-                return false;
+                return FinalizationOutcome.NotFinalized;
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -321,7 +332,7 @@ public sealed class FileScanWorkflowService(
             GetDurationMilliseconds(attempt),
             attempt.FailureCode,
             record.CorrelationId);
-        return true;
+        return FinalizationOutcome.Finalized;
     }
 
     // Returns false when promotion was deferred because clean storage lacks space.
@@ -467,10 +478,12 @@ public sealed class FileScanWorkflowService(
             (now - (attempt.CompletedAtUtc ?? now)).TotalSeconds,
             configuredOptions.InitialRetryDelaySeconds,
             configuredOptions.MaximumRetryDelaySeconds);
-        bool firstDeferral = record.NextScanAttemptAtUtc is null;
         record.NextScanAttemptAtUtc = now.AddSeconds(delaySeconds);
         logger.Log(
-            firstDeferral ? LogLevel.Warning : LogLevel.Debug,
+            capacityGuard.WarningFilter.GetLevel(
+                "promotion-space",
+                LogLevel.Warning,
+                LogLevel.Debug),
             "Promotion of clean-scanned file {FileRecordId} was deferred because free storage space is too low or unknown. CorrelationId={CorrelationId}",
             record.Id,
             record.CorrelationId);
@@ -674,5 +687,13 @@ public sealed class FileScanWorkflowService(
                 .Select(character => char.IsControl(character) ? '_' : character)
                 .Take(256)
                 .ToArray());
+    }
+
+    private enum FinalizationOutcome
+    {
+        // Another worker holds the record, or it no longer waits for this step.
+        NotFinalized,
+        Finalized,
+        PromotionDeferred
     }
 }

@@ -216,6 +216,18 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services
+    .AddOptions<UploadLimitOptions>()
+    .Bind(
+        builder.Configuration.GetSection(UploadLimitOptions.SectionName),
+        // Fail startup on unknown or malformed keys instead of silently running with defaults.
+        binder => binder.ErrorOnUnknownConfiguration = true)
+    .Validate(options => options.MaximumConcurrentPerOwner is >= 1 and <= 1000,
+        $"{UploadLimitOptions.SectionName}:MaximumConcurrentPerOwner must be between 1 and 1000.")
+    .Validate(options => options.MaximumReceiveSeconds is >= 10 and <= 3600,
+        $"{UploadLimitOptions.SectionName}:MaximumReceiveSeconds must be between 10 and 3600.")
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<StorageOptions>()
     .Bind(builder.Configuration.GetSection(StorageOptions.SectionName))
     .Validate(options => !string.IsNullOrWhiteSpace(options.RootPath),
@@ -366,9 +378,11 @@ builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
 builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IStorageSpaceProbe, StorageSpaceProbe>();
+builder.Services.AddSingleton<RepeatedWarningFilter>();
 builder.Services.AddSingleton<StorageCapacityGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ActiveUploadRegistry>();
+builder.Services.AddSingleton<OwnerUploadLimiter>();
 builder.Services.AddSingleton<IngestionCommitResolver>();
 builder.Services.AddScoped<AuditEventWriter>();
 builder.Services.AddScoped<StorageQuotaService>();
@@ -399,6 +413,7 @@ _ = app.Services.GetRequiredService<IOptions<JwtOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ServiceAuthenticationOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<AuthenticationRateLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<UploadRateLimitOptions>>().Value;
+_ = app.Services.GetRequiredService<IOptions<UploadLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageQuotaOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageCapacityOptions>>().Value;
@@ -413,6 +428,8 @@ if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordina
     await migrationRunner.RunAsync(CancellationToken.None);
     return;
 }
+
+app.Services.GetRequiredService<StorageCapacityGuard>().WarnIfSpaceIsInsufficientAtStartup();
 
 if (app.Environment.IsDevelopment())
 {
