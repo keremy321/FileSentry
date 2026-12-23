@@ -1,5 +1,8 @@
 # Releasing
 
+This guide covers the container image. The C# client has its own guide,
+[Release the FileSentry.Client preview](releasing-client.md).
+
 ## Container image
 
 The API image is published as `ghcr.io/keremy321/filesentry-api`, for `linux/amd64` only. A release
@@ -25,14 +28,15 @@ Only `v*` tags start a container release. Tags of the C# client start with `clie
 Do this before the first candidate:
 
 1. Open **Settings > Environments > New environment** and create `container-release`:
-   - Select **Required reviewers** and add yourself. Leave **Prevent self-review** off if you are the
-     only reviewer, or you cannot approve your own runs.
+   - Select **Required reviewers** and add only `keremy321`. Leave **Prevent self-review** off, or you
+     cannot approve your own runs.
    - Clear **Allow administrators to bypass configured protection rules**.
    - Under **Deployment branches and tags**, choose **Selected branches and tags**. Add the branch
      `main` and the tag `v*`.
 
-   GitHub silently creates a missing environment without protection. The workflows therefore stop if
-   the environment does not exist or has no required reviewer.
+   GitHub silently creates a missing environment without protection. The workflows therefore check
+   these settings, and stop if one is missing. Right before publishing they also check that
+   `keremy321` approved the run.
 2. Recommended: under **Settings > Rules > Rulesets**, create a tag ruleset for `v*` with **Restrict
    updates** and **Restrict deletions**, so that a version tag cannot move.
 
@@ -40,8 +44,9 @@ No secrets are needed. The workflows use only the `GITHUB_TOKEN` of the run.
 
 ### 1. Publish the candidate
 
-Choose the release commit. It must be the current commit of `main`; if anything is merged afterwards,
-start again with the new commit.
+Choose the release commit. It must be the current commit of `main`. If the C# client is released from
+the same commit, **merge nothing until both are published**: the client workflow refuses a commit that
+is no longer the current one. If anything is merged before that, start again with the new commit.
 
 ```bash
 git fetch origin
@@ -49,7 +54,8 @@ commit="$(git rev-parse origin/main)"
 ```
 
 CI, the security scans, and CodeQL run on `main` by themselves. Start the upgrade test yourself and
-wait for it, because a candidate needs it too:
+wait for it, because a candidate needs it too. The CodeQL and Trivy results of the commit in code
+scanning must also be empty:
 
 ```bash
 gh workflow run upgrade.yml --ref main
@@ -84,12 +90,14 @@ Open the package from your GitHub profile under **Packages > filesentry-api > Pa
 Log in once with `gh auth login`, and check the origin of the image:
 
 ```bash
-image=ghcr.io/keremy321/filesentry-api@sha256:<digest>
+digest=<digest from the summary, with "sha256:">
+image="ghcr.io/keremy321/filesentry-api@$digest"
 gh attestation verify "oci://$image" \
   --repo keremy321/FileSentry \
   --signer-workflow keremy321/FileSentry/.github/workflows/release-candidate.yml \
   --source-ref refs/heads/main \
-  --source-digest "$commit"
+  --source-digest "$commit" \
+  --deny-self-hosted-runners
 ```
 
 Add `--predicate-type https://cyclonedx.org/bom` to verify the SBOM. With `--format json` the output
@@ -132,7 +140,9 @@ docker buildx imagetools inspect ghcr.io/keremy321/filesentry-api:v1.1.0
 |---|---|
 | The commit is not the current commit of `main` | Choose the new commit and start again. |
 | A required job is missing or failed | Run or fix it on `main`. A fix needs a new commit. For a temporary failure, re-run the failed job. |
-| The environment is missing or has no reviewer | Finish the one-time setup, then start the run again. |
+| A scan result is missing or not clean | Fix the finding, or check why the scan did not upload its result. Dismissing an alert is not enough. |
+| The environment is not protected | Finish the one-time setup, then start the run again. |
+| The approval is missing | Someone else approved the run, or the environment was created again. Check the environment, then start a new run. |
 | The scan finds a vulnerability | Nothing was published. Fix it on `main` and use the new commit. |
 | The publish job fails before the candidate tag | Use **Re-run failed jobs**, which publishes the same bytes. The image in GHCR has no tag and is never promoted. |
 | The commit already has another candidate | Use the existing candidate. Do not build a second one for the same commit. |
@@ -140,6 +150,10 @@ docker buildx imagetools inspect ghcr.io/keremy321/filesentry-api:v1.1.0
 | The attestation is not valid | Do not release. Find out who pushed the image. |
 | The version already exists with another digest | It is never overwritten. Use the next version number. |
 | The draft release fails | Use **Re-run failed jobs**. If a release for the tag already exists, the run changes nothing; its summary contains the text to copy. |
+
+Every attempt of a run needs a new approval. GitHub does not tell which attempt an approval belongs to,
+so the workflows accept an earlier one only while the same environment is still protected, because
+GitHub then asks again by itself.
 
 Run only one publication at a time. If a third one starts while a second one is waiting, GitHub
 cancels the second one.
@@ -186,5 +200,5 @@ failure cases against a local registry. It runs together with a complete dry run
 that changes the release files.
 
 These steps could not be tried without publishing: the first push to GHCR and the visibility of the
-new package, the approval of the environment, the signing in GitHub Actions, and the creation of the
+new package, the approval of the environment and reading it with the token of the run, the signing in GitHub Actions, and the creation of the
 draft release. Watch them closely in the first release.
