@@ -27,10 +27,17 @@ The first successful publication claims the ID. A dry run cannot reserve it.
    | Field | Value |
    | --- | --- |
    | Policy name | `filesentry-client-preview` |
+   | Package Owner | The individual NuGet profile set in `NUGET_USER` |
+   | CI/CD Provider | GitHub Actions |
    | Repository owner | `keremy321` |
    | Repository | `FileSentry` |
    | Workflow file | `nuget-preview.yml` |
    | Environment | `nuget-preview` |
+   | Select Scopes | Push → Push new packages and package versions |
+   | Glob Patterns and Packages | `FileSentry.Client` on its own line, without wildcards |
+
+   Leave unlisting and staging unchecked. After the first successful upload, narrow
+   the push scope to **Push only new package versions** for the same ID.
 
    If the policy shows a pending activation window, check that it is active before
    tagging. Restart the window if necessary. Do not create a stored NuGet API key.
@@ -71,7 +78,7 @@ package is already owned.
    Use the same full commit SHA for the container and client. Check the client project
    version, README and release notes before choosing it. Wait for successful CI, CodeQL
    and security runs on that exact `main` push and a green manual dry run. The workflow
-   requires the six required jobs and zero reported results in the CodeQL and both
+   requires all six mandatory jobs and zero reported results in the CodeQL and both
    Trivy analyses. If `main` advances, choose a new commit and repeat verification.
 2. With the owner's explicit tag approval, create and push only the client tag.
    Substitute the recorded 40-character SHA for `FINAL_SHA`.
