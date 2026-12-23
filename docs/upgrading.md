@@ -1,0 +1,196 @@
+# Upgrading from v1.0.0
+
+This guide moves a v1.0.0 installation to the current version. The database stays in its
+volume and is migrated. The files are copied once, by hand, from the host into Docker volumes.
+
+| | v1.0.0 | Current version |
+|---|---|---|
+| API and scanner | `dotnet run` on the host, port 5029 | Container, port 8080 on `127.0.0.1` |
+| Stored files | `data/` in the repository | Volumes `filesentry-temp`, `filesentry-quarantine`, and `filesentry-clean` |
+| Database | Volume `postgres-data` | The same volume, with new migrations |
+| Secrets | .NET User Secrets or environment variables | `deploy/.env` |
+| PostgreSQL and ClamAV ports | Published on `127.0.0.1` | Not published |
+
+Users keep their accounts, passwords, and files. The API is unavailable during the upgrade.
+Files that still wait for a scan are scanned afterwards.
+
+Run the commands in Bash, in the root of your existing v1.0.0 checkout. They assume the default
+database name and user `filesentry` and the default storage directory `data/`. If you changed
+`Storage:RootPath`, use that directory instead of `data`.
+
+## 1. Check the new limits
+
+These limits are new and apply as soon as the new version starts:
+
+| Setting in `deploy/.env` | Default | What to check |
+|---|---|---|
+| `FILESENTRY_MINIMUM_FREE_BYTES` (`StorageCapacity:MinimumFreeBytes`) | 1 GiB | With less free space, uploads return `507` and scanned files stay in `Scanning`, although `/health/ready` reports healthy. |
+| `FILESENTRY_DEFAULT_OWNER_QUOTA_BYTES` (`StorageQuota:DefaultOwnerQuotaBytes`) | 1 GiB | Existing files count. Owners above the limit keep their files, but new uploads return `409`. |
+| `FILESENTRY_MAXIMUM_CONCURRENT_UPLOADS_PER_OWNER` (`UploadLimits:MaximumConcurrentPerOwner`) | 5 | Further simultaneous uploads of one owner return `429`. |
+| `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (`UploadLimits:MaximumReceiveSeconds`) | 300 | An upload that takes longer to arrive returns `408`. |
+
+The README explains them under [Storage quotas](../README.md#storage-quotas) and
+[Storage capacity](../README.md#storage-capacity).
+
+The disk must hold the backup, a second copy of all files, and the minimum free space at the same
+time. Compare the size of the files with the free space:
+
+```bash
+du -sh data
+df -h . "$(docker info --format '{{.DockerRootDir}}')"
+```
+
+## 2. Stop v1.0.0 and back up
+
+Stop the API first (Ctrl+C), so that the database and the files match. Then save both outside the
+repository:
+
+```bash
+mkdir -m 700 ../filesentry-backup
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec -T postgresql pg_dump --username filesentry --format custom --file /tmp/filesentry.dump filesentry
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml cp postgresql:/tmp/filesentry.dump ../filesentry-backup/filesentry.dump
+tar --create --gzip --file ../filesentry-backup/filesentry-data.tar.gz data
+```
+
+Also save `deploy/.env` and your JWT signing key. The backup contains user data and files that were
+not scanned or not found clean, so protect it like the original.
+
+**Do not continue without this backup.** It is the only supported way back to v1.0.0.
+
+Stop the old containers. Never add `--volumes`, which deletes the database.
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml down
+```
+
+## 3. Get the new version and add its settings
+
+Check out the new version in the same directory. Git ignores `deploy/.env` and `data/`, so both
+stay where they are. Then add the new settings to your existing `deploy/.env`:
+
+```bash
+git fetch --tags
+git checkout <new-version>
+{ echo; grep '^FILESENTRY_' deploy/.env.example; } >> deploy/.env
+```
+
+Edit `deploy/.env`:
+
+- Keep `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. The existing database still uses
+  them; a different password does not change it.
+- Set `FILESENTRY_JWT_SIGNING_KEY` to the `Jwt:SigningKey` of v1.0.0, or to a new random value of at
+  least 32 bytes. With a new value, users only have to log in again.
+- Set `FILESENTRY_SERVICE_ID` to a new GUID and keep it from then on. Set `FILESENTRY_SERVICE_API_KEY`
+  to its own random value of at least 32 bytes. Compose always enables this service login.
+- Change the limits from step 1 if needed.
+- `POSTGRES_PORT` and `CLAMAV_PORT` are no longer used.
+
+Compose passes only the settings in `deploy/docker-compose.yml` to the API. If you changed others,
+for example the scanner timeouts, add them in a Compose override file.
+
+## 4. Copy the files
+
+The API container runs as the unprivileged user `$APP_UID` (1654), not as the user who ran v1.0.0.
+It can use the files only if they belong to that user. This command copies them, compares the
+copies with the originals, and sets the ownership and permissions:
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml build
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --user root --entrypoint sh --volume "$PWD/data:/old-data:ro" migrate -c 'set -eu
+cd /var/lib/filesentry
+for area in quarantine clean; do
+  if [ -n "$(ls -A $area)" ]; then echo "The $area volume is not empty." >&2; exit 1; fi
+  cp -r --preserve=timestamps /old-data/$area/. $area/
+  diff -r /old-data/$area $area
+  find $area -type f -exec chmod 600 {} +
+  chown -R "$APP_UID:$APP_UID" $area
+done'
+```
+
+The second command must finish without an error or a reported difference. It does not copy `temp/`,
+which holds only unfinished uploads, and it does not change `data/`. If it fails part way, fix the
+cause, remove the new storage volumes as shown under [Roll back](#roll-back), and run it again.
+
+## 5. Start the new version
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --detach --build
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps --all
+```
+
+The `migrate` service updates the database before the API starts and must show `Exited (0)`. It only
+replaces and adds indexes on the files table. Building them, including the one for paging, blocks
+writes to that table for a short time that grows with the number of files. Nothing else writes to it
+while the API is stopped.
+
+## 6. Check the result
+
+1. `http://127.0.0.1:8080/health/ready` reports `Healthy`. Point your clients to the new port.
+2. Log in with an existing account, download an older file, and compare its SHA-256 with the
+   `sha256` value in its metadata.
+3. Storage maintenance first runs 5 minutes after the start. It must find nothing:
+
+   ```bash
+   docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs api | grep 'Storage maintenance run'
+   ```
+
+   The completed run must end with `Findings=none`. Bytes that are missing, or that v1.0.0 left
+   behind after a crash, are listed there. Keep `FILESENTRY_STORAGE_MAINTENANCE_MODE=ReportOnly`
+   until you can explain every finding. The
+   [backup and restore guide](backup-restore.md#5-review-the-maintenance-report) describes them.
+
+From now on, back up as described in the [backup and restore guide](backup-restore.md).
+
+Keep `data/` and the v1.0.0 backup until you are sure that you will not go back. Then delete both,
+because they still contain user files, also ones that users have deleted since.
+
+## Roll back
+
+Rolling back means restoring the backup from step 2. **Everything that changed after the upgrade is
+lost**, including new accounts and files.
+
+Do not start v1.0.0 on the upgraded database instead. It starts without an error, but it cannot undo
+the newer migrations, and its `data/` directory no longer matches: files that were uploaded or
+scanned after the upgrade exist only in the new volumes, and downloading them fails.
+
+Stop the new version and check out v1.0.0 again:
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml down
+git checkout v1.0.0
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --detach --wait
+```
+
+Replace the database with the backup:
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml cp ../filesentry-backup/filesentry.dump postgresql:/tmp/filesentry.dump
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec -T postgresql dropdb --username filesentry filesentry
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec -T postgresql createdb --username filesentry filesentry
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec -T postgresql pg_restore --username filesentry --dbname filesentry --exit-on-error /tmp/filesentry.dump
+```
+
+`data/` is unchanged unless you edited or deleted it. In that case, restore it before you start the
+API:
+
+```bash
+mv data data-replaced
+tar --extract --gzip --file ../filesentry-backup/filesentry-data.tar.gz
+```
+
+Then start the API as described in the README of v1.0.0. Its User Secrets are still in place.
+
+Before you try the upgrade again, make a new backup and remove the copied files. This deletes only
+the new storage volumes, not the database:
+
+```bash
+docker volume rm filesentry_filesentry-temp filesentry_filesentry-quarantine filesentry_filesentry-clean
+```
+
+## How this is tested
+
+[`scripts/test-upgrade.sh`](../scripts/test-upgrade.sh) runs these steps with real data in a separate,
+disposable Compose project: it creates accounts and files with v1.0.0, upgrades, compares every
+SHA-256, requires `Findings=none`, and rolls back. It runs weekly and for changes that affect
+upgrades. [`scripts/test-clean-install.sh`](../scripts/test-clean-install.sh) tests a new installation
+in every pull request.
