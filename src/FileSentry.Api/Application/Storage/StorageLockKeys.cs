@@ -14,6 +14,11 @@ public static class StorageLockKeys
     public static long MaintenanceRunKey { get; } =
         ReadKey(SHA256.HashData("FileSentry.StorageMaintenance.v1"u8));
 
+    // Serializes total-cap decisions across all owners. Only ingestion takes it, always after
+    // the owner lock and before the per-file lock, and never while reading a request body.
+    public static long TotalCapacityKey { get; } =
+        ReadKey(SHA256.HashData("FileSentry.TotalCapacity.v1"u8));
+
     // Ingestion holds this transaction-scoped lock from before a file's bytes enter quarantine
     // until its record commits or rolls back. Maintenance only acts on bytes of a file
     // identifier after acquiring it.

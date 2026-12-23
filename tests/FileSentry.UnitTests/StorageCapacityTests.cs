@@ -1,0 +1,391 @@
+using FileSentry.Api.Application.Files;
+using FileSentry.Api.Application.Quotas;
+using FileSentry.Api.Infrastructure.Options;
+using FileSentry.Api.Infrastructure.Storage;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace FileSentry.UnitTests;
+
+public sealed class StorageCapacityTests : IDisposable
+{
+    private const long MiB = 1024 * 1024;
+    private const long MinimumFree = 100 * MiB;
+
+    private readonly string _root = Path.Combine(
+        Path.GetTempPath(),
+        $"filesentry-capacity-{Guid.NewGuid():N}");
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    // ------------------------------------------------------------------ reservations
+
+    [Fact]
+    public void SharedFilesystem_UploadNeedsBothCopies_AndTheBoundaryIsExact()
+    {
+        var probe = new FakeProbe { Shared = MinimumFree + 20 * MiB };
+        StorageCapacityGuard guard = CreateGuard(probe);
+
+        probe.Shared--;
+        Assert.Null(guard.TryReserveUpload());
+        Assert.Equal(0, guard.ReservedBytes);
+
+        probe.Shared++;
+        using StorageCapacityGuard.Reservation? reservation = guard.TryReserveUpload();
+        Assert.NotNull(reservation);
+        Assert.Equal(StorageCapacityGuard.UploadReservationBytes, guard.ReservedBytes);
+    }
+
+    [Fact]
+    public void SharedFilesystem_ReservationsAddUp_UntilReleased()
+    {
+        StorageCapacityGuard guard = CreateGuard(new FakeProbe { Shared = MinimumFree + 40 * MiB });
+
+        StorageCapacityGuard.Reservation first = guard.TryReserveUpload()!;
+        using StorageCapacityGuard.Reservation? second = guard.TryReserveUpload();
+        Assert.NotNull(second);
+        Assert.Null(guard.TryReserveUpload());
+
+        first.Dispose();
+        using StorageCapacityGuard.Reservation? third = guard.TryReserveUpload();
+        Assert.NotNull(third);
+    }
+
+    [Fact]
+    public void SeparateFilesystems_EachNeedOnlyTheirOwnCopy()
+    {
+        var probe = new FakeProbe();
+        probe.Separate("temp", MinimumFree + 10 * MiB);
+        probe.Separate("quarantine", MinimumFree + 10 * MiB);
+        probe.Separate("clean", MinimumFree);
+        StorageCapacityGuard guard = CreateGuard(probe);
+
+        using StorageCapacityGuard.Reservation? first = guard.TryReserveUpload();
+        Assert.NotNull(first);
+        Assert.Null(guard.TryReserveUpload());
+    }
+
+    [Theory]
+    [InlineData("temp")]
+    [InlineData("quarantine")]
+    public void SeparateFilesystems_OneFullUploadArea_RejectsTheUpload(string fullArea)
+    {
+        var probe = new FakeProbe();
+        foreach (string area in new[] { "temp", "quarantine", "clean" })
+        {
+            probe.Separate(area, MinimumFree + 10 * MiB - (area == fullArea ? 1 : 0));
+        }
+
+        Assert.Null(CreateGuard(probe).TryReserveUpload());
+    }
+
+    [Fact]
+    public void PromotionAndUploads_ShareSpaceOnlyOnTheSameFilesystem()
+    {
+        var probe = new FakeProbe { Shared = MinimumFree + 25 * MiB };
+        StorageCapacityGuard guard = CreateGuard(probe);
+        using (StorageCapacityGuard.Reservation? upload = guard.TryReserveUpload())
+        {
+            Assert.NotNull(upload);
+            Assert.Null(guard.TryReservePromotion(5 * MiB + 1));
+            using StorageCapacityGuard.Reservation? promotion = guard.TryReservePromotion(5 * MiB);
+            Assert.NotNull(promotion);
+        }
+
+        using (StorageCapacityGuard.Reservation? promotion = guard.TryReservePromotion(5 * MiB + 1))
+        {
+            Assert.NotNull(promotion);
+            Assert.Null(guard.TryReserveUpload());
+
+            probe.Separate("clean", MinimumFree + 6 * MiB);
+            using StorageCapacityGuard.Reservation? upload = guard.TryReserveUpload();
+            Assert.NotNull(upload);
+        }
+
+        Assert.Equal(0, guard.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(MinimumFree - 1)]
+    [InlineData(long.MinValue)]
+    public void FreeSpaceBelowTheMinimum_RejectsEverything(long available)
+    {
+        StorageCapacityGuard guard = CreateGuard(new FakeProbe { Shared = available });
+
+        Assert.Null(guard.TryReserveUpload());
+        Assert.Null(guard.TryReservePromotion(1));
+        Assert.Equal(0, guard.ReservedBytes);
+    }
+
+    [Theory]
+    [InlineData("temp")]
+    [InlineData("quarantine")]
+    [InlineData("clean")]
+    public void UnreadableFreeSpace_RejectsAndReservesNothing(string area)
+    {
+        var probe = new FakeProbe { Shared = long.MaxValue, UnreadableArea = area };
+        StorageCapacityGuard guard = CreateGuard(probe);
+
+        Assert.Null(guard.TryReserveUpload());
+        Assert.Null(guard.TryReservePromotion(1));
+        Assert.Equal(0, guard.ReservedBytes);
+
+        probe.UnreadableArea = null;
+        using StorageCapacityGuard.Reservation? reservation = guard.TryReserveUpload();
+        Assert.NotNull(reservation);
+    }
+
+    [Fact]
+    public async Task ParallelReservations_NeverExceedTheFreeSpace()
+    {
+        const int fitting = 7;
+        StorageCapacityGuard guard = CreateGuard(new FakeProbe
+        {
+            Shared = MinimumFree + fitting * StorageCapacityGuard.UploadReservationBytes + MiB
+        });
+
+        StorageCapacityGuard.Reservation?[] reservations = await Task.WhenAll(
+            Enumerable.Range(0, 60).Select(_ => Task.Run(guard.TryReserveUpload)));
+
+        Assert.Equal(fitting, reservations.Count(reservation => reservation is not null));
+    }
+
+    [Fact]
+    public async Task Release_CannotHappenBetweenReadingFreeSpaceAndUsingIt()
+    {
+        // The first upload writes its bytes and ends while the second one is being decided. A
+        // decision that combined the old free space with the already released reservation would
+        // count those bytes nowhere.
+        var probe = new FakeProbe { Shared = MinimumFree + 20 * MiB };
+        StorageCapacityGuard guard = CreateGuard(probe);
+        StorageCapacityGuard.Reservation first = guard.TryReserveUpload()!;
+        Task? release = null;
+        probe.AfterRead = () =>
+        {
+            probe.Shared -= 10 * MiB;
+            release = Task.Run(first.Dispose);
+            // Completes only if nothing keeps the release out; otherwise this times out.
+            release.Wait(TimeSpan.FromMilliseconds(300));
+        };
+
+        Assert.Null(guard.TryReserveUpload());
+
+        probe.AfterRead = null;
+        await release!;
+        Assert.Equal(0, guard.ReservedBytes);
+    }
+
+    [Fact]
+    public async Task Release_HappensExactlyOnce_HoweverOftenItIsDisposed()
+    {
+        StorageCapacityGuard guard = CreateGuard(new FakeProbe { Shared = long.MaxValue });
+        StorageCapacityGuard.Reservation disposed = guard.TryReserveUpload()!;
+        using StorageCapacityGuard.Reservation? kept = guard.TryReserveUpload();
+
+        await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => Task.Run(disposed.Dispose)));
+
+        Assert.Equal(StorageCapacityGuard.UploadReservationBytes, guard.ReservedBytes);
+    }
+
+    // ------------------------------------------------------------------ real filesystem
+
+    [Fact]
+    public void Probe_ReadsRealSpace_AndIdentifiesSharedAndSeparateFilesystems()
+    {
+        string first = Directory.CreateDirectory(Path.Combine(_root, "first")).FullName;
+        string second = Directory.CreateDirectory(Path.Combine(_root, "second")).FullName;
+        var probe = new StorageSpaceProbe();
+
+        StorageSpace space = probe.Read(first);
+
+        Assert.True(space.AvailableBytes > 0);
+        Assert.Equal(space.FilesystemId, probe.Read(second).FilesystemId);
+        if (Directory.Exists("/dev/shm")
+            && new DriveInfo("/dev/shm").DriveFormat != new DriveInfo(first).DriveFormat)
+        {
+            Assert.NotEqual(space.FilesystemId, probe.Read("/dev/shm").FilesystemId);
+        }
+    }
+
+    [Fact]
+    public void Probe_MissingDirectory_ThrowsInsteadOfReportingSpace()
+    {
+        Assert.ThrowsAny<IOException>(() =>
+            new StorageSpaceProbe().Read(Path.Combine(_root, "missing")));
+    }
+
+    [Fact]
+    public void OutOfSpace_IsRecognizedFromARealFullDevice()
+    {
+        if (!File.Exists("/dev/full"))
+        {
+            return;
+        }
+
+        IOException exception = Assert.ThrowsAny<IOException>(() =>
+        {
+            using var device = new FileStream("/dev/full", FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 0);
+            device.Write(new byte[1]);
+        });
+
+        Assert.True(StorageErrors.IsOutOfSpace(exception));
+        Assert.False(StorageErrors.IsDestinationExists(exception));
+        Assert.False(StorageErrors.IsOutOfSpace(new FileNotFoundException()));
+    }
+
+    // ------------------------------------------------------------------ uncharged bytes
+
+    [Fact]
+    public async Task UnchargedEstimate_IsReusedUntilItExpires_AndCountsAdditionsAtOnce()
+    {
+        var time = new ManualTime();
+        var estimate = new UnchargedStorageEstimate();
+        int measurements = 0;
+        Task<long> Measure(CancellationToken _) => Task.FromResult(++measurements * 100L);
+
+        Assert.Equal(100, await estimate.GetAsync(Measure, time, default));
+        estimate.Add(7);
+        Assert.Equal(107, await estimate.GetAsync(Measure, time, default));
+        Assert.Equal(1, measurements);
+
+        time.Now += UnchargedStorageEstimate.RefreshInterval;
+        Assert.Equal(200, await estimate.GetAsync(Measure, time, default));
+    }
+
+    [Fact]
+    public async Task UnchargedEstimate_KeepsBytesAddedDuringAMeasurement()
+    {
+        var estimate = new UnchargedStorageEstimate();
+
+        long result = await estimate.GetAsync(
+            _ =>
+            {
+                estimate.Add(5);
+                return Task.FromResult(100L);
+            },
+            new ManualTime(),
+            default);
+
+        Assert.Equal(105, result);
+        Assert.Equal(105, estimate.CurrentBytes);
+    }
+
+    [Fact]
+    public async Task UnchargedEstimate_FailedMeasurement_PropagatesAndIsRetried()
+    {
+        var time = new ManualTime();
+        var estimate = new UnchargedStorageEstimate();
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            estimate.GetAsync(_ => throw new IOException(), time, default));
+        Assert.Equal(3, await estimate.GetAsync(_ => Task.FromResult(3L), time, default));
+
+        time.Now += UnchargedStorageEstimate.RefreshInterval;
+        await Assert.ThrowsAsync<IOException>(() =>
+            estimate.GetAsync(_ => throw new IOException(), time, default));
+        await Assert.ThrowsAsync<IOException>(() =>
+            estimate.GetAsync(_ => throw new IOException(), time, default));
+    }
+
+    // ------------------------------------------------------------------ options
+
+    [Fact]
+    public void Options_Defaults_KeepOneGibibyteFree_AndDisableTheTotalCap()
+    {
+        var options = new StorageCapacityOptions();
+
+        Assert.Equal(1024 * MiB, options.MinimumFreeBytes);
+        Assert.Equal(0, options.MaximumTotalBytes);
+        Assert.True(Validate(options).Succeeded);
+    }
+
+    [Theory]
+    [InlineData(FileIngestionService.MaximumFileSizeBytes, 0, true)]
+    [InlineData(FileIngestionService.MaximumFileSizeBytes - 1, 0, false)]
+    [InlineData(0, 0, false)]
+    [InlineData(-1, 0, false)]
+    [InlineData(long.MaxValue, long.MaxValue, true)]
+    [InlineData(MinimumFree, StorageCapacityGuard.UploadReservationBytes, true)]
+    [InlineData(MinimumFree, StorageCapacityGuard.UploadReservationBytes - 1, false)]
+    [InlineData(MinimumFree, -1, false)]
+    public void Options_AreValidatedAtTheirBoundaries(long minimumFree, long maximumTotal, bool valid)
+    {
+        Assert.Equal(valid, Validate(new StorageCapacityOptions
+        {
+            MinimumFreeBytes = minimumFree,
+            MaximumTotalBytes = maximumTotal
+        }).Succeeded);
+    }
+
+    private static ValidateOptionsResult Validate(StorageCapacityOptions options) =>
+        new StorageCapacityOptionsValidator().Validate(Options.DefaultName, options);
+
+    private StorageCapacityGuard CreateGuard(FakeProbe probe) => new(
+        new StoragePathProvider(
+            Options.Create(new StorageOptions { RootPath = _root }),
+            new TestEnvironment(_root)),
+        probe,
+        Options.Create(new StorageCapacityOptions { MinimumFreeBytes = MinimumFree }),
+        NullLogger<StorageCapacityGuard>.Instance);
+
+    // Reports one shared filesystem unless an area was given its own.
+    private sealed class FakeProbe : IStorageSpaceProbe
+    {
+        private readonly Dictionary<string, long> _separate = [];
+
+        public long Shared { get; set; }
+
+        public string? UnreadableArea { get; set; }
+
+        // Runs after free space was read, before the guard sees the last result.
+        public Action? AfterRead { get; set; }
+
+        public void Separate(string area, long availableBytes) => _separate[area] = availableBytes;
+
+        public StorageSpace Read(string directoryPath)
+        {
+            string area = Path.GetFileName(directoryPath);
+            if (area == UnreadableArea)
+            {
+                throw new UnauthorizedAccessException();
+            }
+
+            StorageSpace space = _separate.TryGetValue(area, out long availableBytes)
+                ? new StorageSpace(area, availableBytes)
+                : new StorageSpace("shared", Shared);
+            if (area == "clean")
+            {
+                AfterRead?.Invoke();
+            }
+
+            return space;
+        }
+    }
+
+    private sealed class ManualTime : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class TestEnvironment(string contentRoot) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Testing";
+
+        public string ApplicationName { get; set; } = "FileSentry.UnitTests";
+
+        public string ContentRootPath { get; set; } = contentRoot;
+
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+}

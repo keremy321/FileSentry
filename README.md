@@ -269,6 +269,59 @@ misspelled quota settings fail startup instead of falling back to the default.
 Lowering a quota keeps existing files; new uploads are rejected until usage falls.
 There is no usage endpoint yet.
 
+### Storage capacity
+
+Quotas limit each owner. Two deployment-wide limits protect the disk itself, so it stays
+usable for PostgreSQL and maintenance however many owners or concurrent uploads there are.
+
+| Setting (`StorageCapacity:`) | Default | Range and meaning |
+|---|---|---|
+| `MinimumFreeBytes` | `1073741824` (1 GiB) | At least 10 MiB; free space FileSentry leaves on every filesystem it writes to |
+| `MaximumTotalBytes` | `0` (off) | `0` disables; otherwise at least 20 MiB; limit on everything FileSentry stores, across all owners |
+
+Compose forwards `FILESENTRY_MINIMUM_FREE_BYTES` and `FILESENTRY_MAXIMUM_TOTAL_BYTES`.
+Unknown or malformed keys fail startup.
+
+An upload that does not fit returns `507` ProblemDetails with `STORAGE_CAPACITY_EXCEEDED`
+before its body is read. It leaves no record and no stored bytes, and the response does not
+say which limit was reached. Downloads, deletes, and maintenance keep working.
+
+**Minimum free space.** Before reading a body, the API reserves the most that upload can
+write: 10 MiB in temp storage and 10 MiB in quarantine. The second copy is always assumed,
+because moving a file between volumes copies it even when both are on the same disk, as with
+Compose's named volumes. Reservations for areas on the same filesystem add up; separate
+filesystems are checked separately. If free space cannot be read, the upload is rejected.
+
+Moving a clean-scanned file from quarantine to clean storage reserves space in the same way.
+If there is too little, the file keeps the status `Scanning`, stays in quarantine, and stays
+charged. The API retries when space is available, also after a restart, without scanning
+again or using up a scan attempt.
+
+**Total limit.** `MaximumTotalBytes` counts:
+
+- the files of all owners that count toward their quotas;
+- stored bytes that belong to no record, such as leftovers of a crash. They are measured on
+  the first upload after startup and then at most every 10 minutes, not on every upload;
+- 20 MiB for every upload in progress. An upload is therefore rejected once less than
+  20 MiB of the limit is left, even if the file itself is smaller.
+
+Moving a file to clean storage is not refused because of this limit, since it stores nothing
+additional. Its second copy can exceed the limit by one file (at most 10 MiB) until the move
+completes. Lowering the limit keeps existing files; new uploads are rejected until usage falls.
+
+What these limits do not cover:
+
+- Other programs, and PostgreSQL itself, can still fill the same disk. FileSentry then
+  rejects uploads but cannot free the space.
+- Sizes are file sizes. Filesystem metadata and block rounding are not counted; the free
+  reserve absorbs them.
+- Shared space is recognized by device number, and all Btrfs, ZFS, or bcachefs areas are
+  treated as sharing one pool. Separate filesystems whose storage is overcommitted
+  underneath, such as thin-provisioned volumes, look independent.
+- Reservations are held in the API process. Run one API process per storage root. The total
+  limit for committed files is also enforced in PostgreSQL, but the free-space reserve and
+  uploads in progress are not coordinated between processes.
+
 ### Storage maintenance
 
 An in-process background service reconciles PostgreSQL records with the stored bytes

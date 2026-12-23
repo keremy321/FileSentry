@@ -670,6 +670,7 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
         var workflow = new FileScanWorkflowService(
             dbContext,
             scope.ServiceProvider.GetRequiredService<StoragePathProvider>(),
+            scope.ServiceProvider.GetRequiredService<StorageCapacityGuard>(),
             scope.ServiceProvider.GetRequiredService<AuditEventWriter>(),
             Options.Create(new ScannerWorkerOptions
             {

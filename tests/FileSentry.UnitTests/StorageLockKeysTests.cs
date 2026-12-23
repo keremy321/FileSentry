@@ -35,6 +35,16 @@ public sealed class StorageLockKeysTests
     }
 
     [Fact]
+    public void TotalCapacityKey_IsConstantAndMatchesIndependentDerivation()
+    {
+        long expected = BinaryPrimitives.ReadInt64BigEndian(
+            SHA256.HashData(Encoding.ASCII.GetBytes("FileSentry.TotalCapacity.v1")));
+
+        Assert.Equal(expected, StorageLockKeys.TotalCapacityKey);
+        Assert.NotEqual(StorageLockKeys.MaintenanceRunKey, StorageLockKeys.TotalCapacityKey);
+    }
+
+    [Fact]
     public void GetFileKey_IsDomainSeparatedFromOwnerQuotaKey()
     {
         for (int iteration = 0; iteration < 100; iteration++)

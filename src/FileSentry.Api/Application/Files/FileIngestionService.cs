@@ -24,6 +24,7 @@ public sealed class FileIngestionService(
     FileFormatValidator formatValidator,
     AuditEventWriter auditWriter,
     StorageQuotaService quotaService,
+    StorageCapacityService capacityService,
     ActiveUploadRegistry activeUploads,
     IngestionCommitResolver commitResolver,
     TimeProvider timeProvider,
@@ -52,12 +53,17 @@ public sealed class FileIngestionService(
         string? quarantinePath = null;
         Guid fileId = Guid.Empty;
         bool quarantineMoveAttempted = false;
+        long retainedBytes = 0;
         IngestionCommitOutcome commitOutcome = IngestionCommitOutcome.NotCommitted;
+
+        await quotaService.RejectIfNoCapacityAsync(ownerId, correlationId, cancellationToken);
+        // Taken before the body is read and released on every exit, after the cleanup below has
+        // moved, deleted, or deliberately kept this upload's bytes.
+        using StorageCapacityGuard.Reservation reservation =
+            await capacityService.ReserveUploadAsync(correlationId, cancellationToken);
 
         try
         {
-            await quotaService.RejectIfNoCapacityAsync(ownerId, correlationId, cancellationToken);
-
             UploadedTempFile uploadedFile = await ReadMultipartFileAsync(
                 requestBody,
                 requestContentType,
@@ -100,8 +106,13 @@ public sealed class FileIngestionService(
                 record.SizeBytes,
                 correlationId,
                 cancellationToken);
+            await capacityService.EnforceTotalCapWithinTransactionAsync(
+                record.SizeBytes,
+                correlationId,
+                cancellationToken);
             // Held until commit, rollback, or disconnect; it is the authoritative "upload in
-            // flight" signal for storage maintenance. Lock order is always owner, then file.
+            // flight" signal for storage maintenance. Lock order is always owner, then total
+            // capacity (only when the cap is enabled), then file.
             await dbContext.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock({StorageLockKeys.GetFileKey(fileId)})",
                 cancellationToken);
@@ -117,6 +128,7 @@ public sealed class FileIngestionService(
 
             // Set before the move: a cross-device move can copy and then fail.
             quarantineMoveAttempted = true;
+            retainedBytes = record.SizeBytes;
             try
             {
                 File.Move(uploadedFile.TempPath, quarantinePath, overwrite: false);
@@ -126,7 +138,7 @@ public sealed class FileIngestionService(
                 tempUpload.ReleaseOwnership();
             }
             catch (IOException exception) when (
-                IsDestinationExists(exception)
+                StorageErrors.IsDestinationExists(exception)
                 || exception is FileNotFoundException or DirectoryNotFoundException)
             {
                 // The destination already existed, or the source or destination directory was
@@ -188,6 +200,15 @@ public sealed class FileIngestionService(
                 record.Status.ToString(),
                 record.CreatedAtUtc);
         }
+        catch (IOException exception) when (StorageErrors.IsOutOfSpace(exception))
+        {
+            // Something outside FileSentry used the space this upload had reserved.
+            logger.LogError(
+                "Upload failed because storage ran out of space ({ExceptionType}). CorrelationId={CorrelationId}",
+                exception.GetType().Name,
+                correlationId);
+            throw StorageCapacityService.CapacityExceeded();
+        }
         finally
         {
             // A temp path this request never created (CreateNew failed or was never reached)
@@ -202,9 +223,16 @@ public sealed class FileIngestionService(
             // which removes them only once the file lock proves no committed row exists.
             if (quarantineMoveAttempted
                 && commitOutcome == IngestionCommitOutcome.NotCommitted
-                && quarantinePath is not null)
+                && quarantinePath is not null
+                && !TryRemoveUncommittedQuarantineBytes(fileId, quarantinePath, correlationId))
             {
-                TryRemoveUncommittedQuarantineBytes(fileId, quarantinePath, correlationId);
+                capacityService.RecordUnchargedBytes(retainedBytes);
+            }
+
+            if (commitOutcome == IngestionCommitOutcome.Unknown)
+            {
+                // If the row did commit, the bytes count twice until the next measurement.
+                capacityService.RecordUnchargedBytes(retainedBytes);
             }
 
             // Released after the temp file was moved or deleted.
@@ -553,11 +581,6 @@ public sealed class FileIngestionService(
         }
     }
 
-    // EEXIST on Unix; ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS on Windows. In each case the
-    // move did not write to the existing destination.
-    private static bool IsDestinationExists(IOException exception) =>
-        exception.HResult is 17 or unchecked((int)0x80070050) or unchecked((int)0x800700B7);
-
     private void TryDeleteTempFile(string tempPath, string correlationId)
     {
         try
@@ -568,6 +591,8 @@ public sealed class FileIngestionService(
             exception is IOException or UnauthorizedAccessException)
         {
             // Expired temp files are removed by storage maintenance once unregistered and old.
+            // The size on disk is not known here, so the largest possible one is counted.
+            capacityService.RecordUnchargedBytes(MaximumFileSizeBytes);
             logger.LogError(
                 "A temporary upload file could not be removed ({ExceptionType}). CorrelationId={CorrelationId}",
                 exception.GetType().Name,
@@ -575,7 +600,7 @@ public sealed class FileIngestionService(
         }
     }
 
-    private void TryRemoveUncommittedQuarantineBytes(
+    private bool TryRemoveUncommittedQuarantineBytes(
         Guid storageObjectId,
         string quarantinePath,
         string correlationId)
@@ -583,6 +608,7 @@ public sealed class FileIngestionService(
         try
         {
             StoredFileRemover.DeleteAndConfirmAbsent(quarantinePath);
+            return true;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -592,6 +618,7 @@ public sealed class FileIngestionService(
                 storageObjectId,
                 exception.GetType().Name,
                 correlationId);
+            return false;
         }
     }
 

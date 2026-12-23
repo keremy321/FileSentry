@@ -41,6 +41,8 @@ startup. Only the API port is published; PostgreSQL and ClamAV stay internal.
 - enforces the owner's storage quota inside the ingestion transaction: a
   transaction-scoped advisory lock keyed by owner serializes that owner's quota
   decisions, then retained usage is summed before the record is inserted;
+- reserves disk space for each upload before reading its body and enforces the optional
+  total storage cap (see [Storage capacity](#storage-capacity));
 - creates a durable `PendingScan` record only when bytes and metadata can be
   committed safely (see [Ingestion and storage coordination](#ingestion-and-storage-coordination));
 - returns only owner-scoped metadata and streams only owner-scoped `Clean` bytes;
@@ -157,9 +159,22 @@ clean file only after taking the same per-file lock non-blockingly and re-checki
 the row in a fresh READ COMMITTED snapshot. A committed record can never be treated
 as an orphan.
 
-- **Lock order.** The owner quota lock is taken first, then the per-file lock.
-  Maintenance never waits for either: it uses `pg_try_advisory_xact_lock` and
-  `FOR UPDATE SKIP LOCKED` and reports `RecordBusy`.
+- **Lock order.** The owner quota lock is taken first, then the total-capacity lock
+  `StorageLockKeys.TotalCapacityKey` (only when the total cap is enabled), then the
+  per-file lock. All three are transaction-scoped and are taken only after the request
+  body has been read and validated. No cycle is possible:
+  - only ingestion waits for these locks, and it always takes them in this order;
+  - maintenance never waits for any of them: it uses `pg_try_advisory_xact_lock` and
+    `FOR UPDATE SKIP LOCKED` and reports `RecordBusy`. It never uses the total-capacity
+    lock;
+  - the scanner and owner deletes take only row locks, on rows that ingestion has already
+    committed;
+  - the commit resolver waits only for the per-file lock, holds no other lock while it
+    waits, and gives up after a timeout.
+
+  With the cap enabled, uploads of all owners are serialized from the total-cap check to the
+  commit, which includes the move to quarantine. An upload that waits longer than the
+  database command timeout for a lock fails and releases its reservation.
 - **Live temp uploads.** The generated temp name is registered in the in-process
   `ActiveUploadRegistry` before the file is created, and stays registered until
   cleanup finishes. Right after `CreateNew`, ingestion opens a read-only lease
@@ -181,6 +196,43 @@ as an orphan.
   exists, or because the source or a directory is missing, ingestion leaves the
   destination alone. After any other move failure (for example a cross-device copy
   that failed part-way), the destination is assumed to be its own partial copy.
+
+## Storage capacity
+
+`StorageCapacityGuard` keeps `StorageCapacity:MinimumFreeBytes` available on every
+filesystem FileSentry writes to. Checking free space alone is not enough, because concurrent
+uploads could all pass the check before any of them writes.
+
+- **Reservations.** Every writer reserves its worst case first: an upload 10 MiB in temp plus
+  10 MiB in quarantine, a promotion the file's size in clean storage. Under one in-process
+  lock the guard reads the free space of all three areas, adds up the outstanding and new
+  reservations of the areas that share a filesystem, and grants the reservation only if the
+  minimum stays free. Bytes already written are counted twice until the reservation is
+  released, which is conservative. Unreadable free space grants nothing.
+- **Shared filesystem or renamable.** These are separate questions. Compose mounts three
+  named volumes that usually share one disk, yet a rename between them fails and becomes a
+  copy. Shared free space is detected by device number (Btrfs, ZFS, and bcachefs areas are
+  always treated as sharing their pool). Whether a rename would work is not detected: a
+  second copy is always reserved.
+- **Release.** A reservation is released exactly once, after the upload's cleanup has moved,
+  deleted, or deliberately kept its bytes. This covers rejection, cancellation, failures, and
+  an `Unknown` commit outcome, whose kept bytes then show up as used space.
+- **Promotion.** Without space for the second copy, or if a copy runs out of space, a partial
+  clean copy is removed and the promotion is deferred. The record stays `Scanning` with its
+  completed clean attempt, its bytes in quarantine, and its charge. `NextScanAttemptAtUtc`
+  holds the next promotion time, so the existing recovery of completed attempts resumes it,
+  also after a restart. It is not treated as a scan failure, because retries would use up the
+  bounded scan attempts and leave a clean file terminally failed.
+- **Total cap.** `StorageCapacity:MaximumTotalBytes` counts retained record sizes, uncharged
+  bytes, and all reservations. It is checked before the body is read, which bounds uploads in
+  progress within this process, and again under the total-capacity lock before the record is
+  inserted, which bounds committed bytes across owners and processes. Both checks sum the
+  retained records of all owners.
+- **Uncharged bytes.** They are measured by listing the storage areas on the first upload and
+  then at most every 10 minutes. Bytes that this process knowingly leaves behind are added
+  at once. If the areas cannot be listed, uploads are rejected.
+
+Downloads, deletes, and maintenance never ask the guard.
 
 ## Request security pipeline
 

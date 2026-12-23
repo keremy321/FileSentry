@@ -232,6 +232,17 @@ builder.Services
 builder.Services.AddSingleton<IValidateOptions<StorageQuotaOptions>, StorageQuotaOptionsValidator>();
 
 builder.Services
+    .AddOptions<StorageCapacityOptions>()
+    .Bind(
+        builder.Configuration.GetSection(StorageCapacityOptions.SectionName),
+        // Fail startup on unknown or malformed keys instead of silently running with defaults.
+        binder => binder.ErrorOnUnknownConfiguration = true)
+    .ValidateOnStart();
+builder.Services.AddSingleton<
+    IValidateOptions<StorageCapacityOptions>,
+    StorageCapacityOptionsValidator>();
+
+builder.Services
     .AddOptions<StorageMaintenanceOptions>()
     .Bind(
         builder.Configuration.GetSection(StorageMaintenanceOptions.SectionName),
@@ -354,11 +365,14 @@ builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
 builder.Services.AddSingleton<StorageQuotaPolicy>();
+builder.Services.AddSingleton<IStorageSpaceProbe, StorageSpaceProbe>();
+builder.Services.AddSingleton<StorageCapacityGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ActiveUploadRegistry>();
 builder.Services.AddSingleton<IngestionCommitResolver>();
 builder.Services.AddScoped<AuditEventWriter>();
 builder.Services.AddScoped<StorageQuotaService>();
+builder.Services.AddScoped<StorageCapacityService>();
 builder.Services.AddScoped<FileIngestionService>();
 builder.Services.AddScoped<FileAccessService>();
 builder.Services.AddScoped<FileScanWorkflowService>();
@@ -387,6 +401,7 @@ _ = app.Services.GetRequiredService<IOptions<AuthenticationRateLimitOptions>>().
 _ = app.Services.GetRequiredService<IOptions<UploadRateLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageQuotaOptions>>().Value;
+_ = app.Services.GetRequiredService<IOptions<StorageCapacityOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
 _ = app.Services.GetRequiredService<StoragePathProvider>();

@@ -163,6 +163,52 @@ public sealed class StartupValidationTests(AuthenticationApiFactory factory)
             exception.Message);
     }
 
+    [Theory]
+    [InlineData("MinimumFreeBytes", "0")]
+    [InlineData("MinimumFreeBytes", "-1")]
+    [InlineData("MinimumFreeBytes", "1024")]
+    [InlineData("MaximumTotalBytes", "-1")]
+    [InlineData("MaximumTotalBytes", "20971519")]
+    public void InvalidStorageCapacity_FailsStartupClearly(string setting, string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"StorageCapacity:{setting}",
+            value);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.Contains(
+            $"StorageCapacity:{setting}",
+            exception.Message,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("MinimumFreeBytes", "1GiB")]
+    [InlineData("MinimumFreeBytes", "")]
+    [InlineData("MinimumFreeBytes", "9223372036854775808")]
+    [InlineData("MaximumTotalBytes", "100MiB")]
+    [InlineData("MaximumTotalBytes", "")]
+    [InlineData("MinimumFree", "1073741824")]
+    [InlineData("MaximumTotalByte", "1073741824")]
+    public void UnbindableStorageCapacity_FailsStartupInsteadOfFallingBackToDefault(
+        string setting,
+        string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"StorageCapacity:{setting}",
+            value);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.True(
+            exception.Message.Contains(setting, StringComparison.Ordinal)
+                || exception.Message.Contains("ErrorOnUnknownConfiguration", StringComparison.Ordinal),
+            exception.Message);
+    }
+
     [Fact]
     public void StuckJobTimeoutNotLongerThanScanTimeout_FailsStartupClearly()
     {
