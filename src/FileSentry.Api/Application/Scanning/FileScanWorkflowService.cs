@@ -169,8 +169,8 @@ public sealed class FileScanWorkflowService(
         dbContext.ChangeTracker.Clear();
         DateTimeOffset now = timeProvider.GetUtcNow();
         DateTimeOffset staleBefore = now.AddSeconds(-options.Value.StuckJobTimeoutSeconds);
-        // Includes deferred promotions, once they are due again. Clean results
-        // come last, because only they can be deferred and end the loop below.
+        // Includes deferred promotions, once they are due again. Clean results come last, because
+        // only they can be deferred for lack of space and end the loop below.
         List<Guid> completedIds = await (
                 from record in dbContext.FileRecords.AsNoTracking()
                 join attempt in dbContext.ScanAttempts.AsNoTracking()
@@ -194,9 +194,9 @@ public sealed class FileScanWorkflowService(
             }
             else if (outcome == FinalizationOutcome.PromotionDeferred)
             {
-                // The rest would most likely not fit, or not be readable, either. This cannot
-                // starve another file: the deferred one moves behind every file that is already
-                // due, so each poll starts with the next one.
+                // The rest would most likely not fit either. This cannot starve a smaller file:
+                // the deferred one moves behind every file that is already due, so each poll
+                // starts with the next one.
                 break;
             }
         }
@@ -304,12 +304,14 @@ public sealed class FileScanWorkflowService(
         switch (attempt.Result)
         {
             case ScanAttemptResult.Clean:
-                if (!await TryFinalizeCleanAsync(record, attempt, now, cancellationToken))
+                FinalizationOutcome outcome =
+                    await FinalizeCleanAsync(record, attempt, now, cancellationToken);
+                if (outcome != FinalizationOutcome.Finalized)
                 {
                     // Persists only the time of the next promotion attempt.
                     await dbContext.SaveChangesAsync(cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
-                    return FinalizationOutcome.PromotionDeferred;
+                    return outcome;
                 }
 
                 break;
@@ -336,9 +338,8 @@ public sealed class FileScanWorkflowService(
         return FinalizationOutcome.Finalized;
     }
 
-    // Returns false when promotion was deferred: clean storage lacks space, or the promoted file
-    // is temporarily unreadable.
-    private async Task<bool> TryFinalizeCleanAsync(
+    // Any outcome other than Finalized means that the promotion was deferred.
+    private async Task<FinalizationOutcome> FinalizeCleanAsync(
         FileRecord record,
         ScanAttempt attempt,
         DateTimeOffset now,
@@ -366,8 +367,14 @@ public sealed class FileScanWorkflowService(
                         "Promotion of clean-scanned file {FileRecordId} was deferred because free storage space is too low or unknown. CorrelationId={CorrelationId}",
                         record.Id,
                         record.CorrelationId);
-                    return false;
+                    return FinalizationOutcome.PromotionDeferred;
                 }
+            }
+            else if (quarantine == StoredFileStatus.Unreadable && clean != StoredFileStatus.Missing)
+            {
+                // An earlier promotion may already have moved the file. Scanning quarantine again
+                // would then report it as missing, so wait until quarantine can be read.
+                return DeferUnreadablePromotion(record, attempt, now, quarantine, clean);
             }
             else if (quarantine != StoredFileStatus.Missing)
             {
@@ -381,12 +388,7 @@ public sealed class FileScanWorkflowService(
             {
                 // Nothing is left in quarantine to scan again, so failing the attempt would lose
                 // a file that may only be unreadable for a moment.
-                DeferPromotion(record, attempt, now);
-                logger.LogError(
-                    "Promotion of clean-scanned file {FileRecordId} was deferred because its clean copy could not be read. CorrelationId={CorrelationId}",
-                    record.Id,
-                    record.CorrelationId);
-                return false;
+                return DeferUnreadablePromotion(record, attempt, now, quarantine, clean);
             }
 
             if (clean != StoredFileStatus.Available)
@@ -431,7 +433,28 @@ public sealed class FileScanWorkflowService(
                 clean);
         }
 
-        return true;
+        return FinalizationOutcome.Finalized;
+    }
+
+    private FinalizationOutcome DeferUnreadablePromotion(
+        FileRecord record,
+        ScanAttempt attempt,
+        DateTimeOffset now,
+        StoredFileStatus? quarantine,
+        StoredFileStatus? clean)
+    {
+        DeferPromotion(record, attempt, now);
+        logger.Log(
+            capacityGuard.WarningFilter.GetLevel(
+                "promotion-unreadable",
+                LogLevel.Error,
+                LogLevel.Debug),
+            "Promotion of clean-scanned file {FileRecordId} was deferred because stored content could not be read. Quarantine={QuarantineStatus}, Clean={CleanStatus}. CorrelationId={CorrelationId}",
+            record.Id,
+            quarantine,
+            clean,
+            record.CorrelationId);
+        return FinalizationOutcome.PromotionUnreadable;
     }
 
     // Decides whether the file in clean storage is the uploaded one: opened like every stored
@@ -542,9 +565,9 @@ public sealed class FileScanWorkflowService(
 
     // The clean result is already stored with the completed attempt, so the record stays in
     // Scanning with its bytes where they are and charged, and recovery retries the promotion
-    // when it is due, also after a restart. Neither a shortage of space nor a promoted file that
-    // cannot be read is a scan failure: it uses up no scan attempt and can never become a
-    // terminal ScanFailed.
+    // when it is due, also after a restart. Neither a shortage of space nor stored content that
+    // cannot be read for now is a scan failure: it uses up no scan attempt and can never become
+    // a terminal ScanFailed.
     private void DeferPromotion(FileRecord record, ScanAttempt attempt, DateTimeOffset now)
     {
         // Doubles the time since the scan completed, within the configured retry delays.
@@ -761,6 +784,11 @@ public sealed class FileScanWorkflowService(
         // Another worker holds the record, or it no longer waits for this step.
         NotFinalized,
         Finalized,
-        PromotionDeferred
+
+        // Clean storage lacks space.
+        PromotionDeferred,
+
+        // Stored content could not be read. This says nothing about the next file.
+        PromotionUnreadable
     }
 }

@@ -45,7 +45,13 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         Shorter,
         Longer,
         Unreadable,
-        Missing
+        Missing,
+
+        // The recorded size, but other bytes.
+        OtherContent,
+
+        // A complete and correct copy.
+        Valid
     }
 
     // ------------------------------------------------------------------ scanning
@@ -170,6 +176,8 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
     [InlineData(Entry.Directory)]
     [InlineData(Entry.Shorter)]
     [InlineData(Entry.Unreadable)]
+    [InlineData(Entry.OtherContent)]
+    [InlineData(Entry.Valid)]
     public async Task Promotion_NeverReplacesAnEntryInCleanStorage(Entry entry)
     {
         if (!CanCreate(entry))
@@ -198,6 +206,7 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
     [InlineData(Entry.Directory)]
     [InlineData(Entry.Shorter)]
     [InlineData(Entry.Longer)]
+    [InlineData(Entry.OtherContent)]
     public async Task ResumedPromotion_RejectsTheEntryInCleanStorage(Entry entry)
     {
         if (!CanCreate(entry))
@@ -258,6 +267,84 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         await AssertPromotedAsync(record.Id);
     }
 
+    // The file already arrived in clean storage, so failing the attempt would scan an empty
+    // quarantine and lose a complete file.
+    [Theory]
+    [InlineData("quarantine")]
+    [InlineData("quarantine", "clean")]
+    public async Task ResumedPromotion_WaitsWhileAnAreaIsUnavailable(params string[] areas)
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        FileRecord record = await InsertScannedCleanAsync();
+        WriteFile(_context.CleanPath(record.Id), Size);
+        string[] roots = [.. areas.Select(area => Path.Combine(factory.StorageRootPath, area))];
+        var time = new ManualTime();
+        foreach (string root in roots)
+        {
+            SetDirectoryMode(root, UnixFileMode.None);
+        }
+
+        try
+        {
+            for (int attempt = 0; attempt < MaximumAttempts + 2; attempt++)
+            {
+                Assert.Equal(0, await PrepareAsync(time));
+                time.Now += TimeSpan.FromHours(1);
+            }
+        }
+        finally
+        {
+            foreach (string root in roots)
+            {
+                RestoreDirectoryMode(root);
+            }
+        }
+
+        FileRecord waiting = (await _context.LoadRecordAsync(record.Id))!;
+        Assert.Equal(FileRecordStatus.Scanning, waiting.Status);
+        Assert.Equal(1, waiting.ScanAttemptCount);
+        Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
+        Assert.Equal(1, await PrepareAsync(time));
+        await AssertPromotedAsync(record.Id);
+    }
+
+    [Fact]
+    public async Task ResumedPromotion_ThatWaits_IsCheckedWithGrowingDelays_AndHoldsUpNoOtherFile()
+    {
+        if (!CanCreate(Entry.Unreadable))
+        {
+            return;
+        }
+
+        var time = new ManualTime();
+        FileRecord unreadable = await InsertScannedCleanAsync(time.Now);
+        Create(Entry.Unreadable, _context.CleanPath(unreadable.Id));
+        FileRecord readable = await InsertScannedCleanAsync(time.Now.AddSeconds(1));
+        WriteFile(_context.CleanPath(readable.Id), Size);
+        time.Now += TimeSpan.FromSeconds(2);
+
+        // The unreadable file comes first and must not end the batch.
+        Assert.Equal(1, await PrepareAsync(time));
+        await AssertPromotedAsync(readable.Id);
+
+        var delays = new List<double>();
+        for (int check = 0; check < 6; check++)
+        {
+            FileRecord waiting = (await _context.LoadRecordAsync(unreadable.Id))!;
+            DateTimeOffset due = waiting.NextScanAttemptAtUtc!.Value;
+            delays.Add(Math.Round((due - time.Now).TotalSeconds));
+            time.Now = due;
+            Assert.Equal(0, await PrepareAsync(time));
+        }
+
+        // From the configured first delay, doubling the time since the scan, up to the maximum.
+        Assert.Equal([5, 7, 14, 28, 56, 60], delays);
+    }
+
     [Fact]
     public async Task Promotion_WithNothingStored_IsMissing()
     {
@@ -305,10 +392,10 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
     [InlineData(Entry.HardLink)]
     [InlineData(Entry.Fifo)]
     [InlineData(Entry.Longer)]
-    [InlineData(null)]
-    public async Task Promotion_FileReplacedBeforeTheMove_IsNeverClean(Entry? replacement)
+    [InlineData(Entry.OtherContent)]
+    public async Task Promotion_FileReplacedBeforeTheMove_IsNeverClean(Entry replacement)
     {
-        if (replacement is Entry required && !CanCreate(required))
+        if (!CanCreate(replacement))
         {
             return;
         }
@@ -319,16 +406,7 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         int finalized = await PrepareAsync(new ManualTime(), (source, destination) =>
         {
             File.Delete(source);
-            if (replacement is Entry entry)
-            {
-                Create(entry, source);
-            }
-            else
-            {
-                // The right size, but other content.
-                File.WriteAllBytes(source, Enumerable.Repeat((byte)1, Size).ToArray());
-            }
-
+            Create(replacement, source);
             File.Move(source, destination);
         });
 
@@ -355,7 +433,8 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         Assert.Equal(1, await PrepareAsync(new ManualTime(), (_, destination) =>
         {
             CreateFifo(destination);
-            throw new IOException("Simulated copy failure.", 5);
+            // Real filesystem exceptions carry the path too, and it must not reach the logs.
+            throw new IOException($"Simulated copy failure of '{destination}'.", 5);
         }));
 
         await AssertPromotionFailedAsync(record.Id, ScanFailureCode.StorageError);
@@ -513,6 +592,12 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
                 WriteFile(path, Size);
                 SetDirectoryMode(path, UnixFileMode.None);
                 break;
+            case Entry.OtherContent:
+                File.WriteAllBytes(path, Enumerable.Repeat((byte)1, Size).ToArray());
+                break;
+            case Entry.Valid:
+                WriteFile(path, Size);
+                break;
         }
 
         return Describe(path);
@@ -541,13 +626,14 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
     }
 
     // A record whose scan completed as clean and that only waits for its promotion.
-    private async Task<FileRecord> InsertScannedCleanAsync()
+    private async Task<FileRecord> InsertScannedCleanAsync(DateTimeOffset? completedAtUtc = null)
     {
         FileRecord record = NewRecord(
             await _context.CreateOwnerAsync(),
             FileRecordStatus.Scanning,
             FileStorageState.Quarantine,
-            Size);
+            Size,
+            completedAtUtc);
         record.ScanAttemptCount = 1;
         record.ScanningStartedAtUtc = record.CreatedAtUtc;
         record.ActiveScanAttemptId = Guid.NewGuid();
