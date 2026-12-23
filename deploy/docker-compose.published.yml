@@ -1,0 +1,15 @@
+# Runs a published API image instead of a local build. Add this file after docker-compose.yml
+# and set FILESENTRY_IMAGE in deploy/.env, for example
+#   FILESENTRY_IMAGE=ghcr.io/keremy321/filesentry-api:v1.1.0
+# or, to name the exact image, ghcr.io/keremy321/filesentry-api@sha256:<digest>.
+#
+# The build section is removed, so Compose can only pull this image. If that fails, it stops;
+# it never builds a replacement, also not with --build.
+x-published-image: &published-image
+  image: ${FILESENTRY_IMAGE:?Set FILESENTRY_IMAGE in deploy/.env to a published image}
+  build: !reset null
+  pull_policy: missing
+
+services:
+  migrate: *published-image
+  api: *published-image
