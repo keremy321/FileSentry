@@ -307,7 +307,9 @@ again or using up a scan attempt.
 less than about 1 GiB free, uploads return `507` and scanned files stay in `Scanning`, while
 `/health/ready` still reports healthy. The API logs a warning at startup in that case, and
 repeats warnings about a lasting shortage at most every 10 minutes. Before upgrading, check the
-free space, and free some or lower `MinimumFreeBytes`.
+free space, and free some or lower `MinimumFreeBytes`. The upload limits below are new
+too: a backend that sends more than five files at once with one service key must raise
+`MaximumConcurrentPerOwner`.
 
 **Limits per upload and owner.** An upload holds its reservation until it ends, so uploads in
 progress are limited, for JWT users and the service identity alike:
@@ -318,8 +320,10 @@ progress are limited, for JWT users and the service identity alike:
 | `MaximumReceiveSeconds` | `300` | 10..3600; total time to receive one request body, however steadily it arrives. A slower upload gets `408` with `UPLOAD_TIMEOUT` |
 
 With the defaults, a 10 MiB file needs a connection of at least 0.3 Mbit/s. The time limit does
-not cover validation or storing the file. A service that uploads for many end users may need a
-higher concurrency limit. Compose forwards `FILESENTRY_MAXIMUM_CONCURRENT_UPLOADS_PER_OWNER` and
+not cover validation or storing the file. A client that stops sending completely is cut off
+after a few seconds and gets `400` with `INVALID_MULTIPART` instead. A service that uploads for
+many end users may need a higher concurrency limit. Compose forwards
+`FILESENTRY_MAXIMUM_CONCURRENT_UPLOADS_PER_OWNER` and
 `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS`.
 
 After an upload was rejected early, the server accepts the rest of its body for about 5 seconds

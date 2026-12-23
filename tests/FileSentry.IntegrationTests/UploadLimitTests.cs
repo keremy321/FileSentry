@@ -210,6 +210,50 @@ public sealed class UploadLimitTests(AuthenticationApiFactory factory) : IAsyncL
             (await _context.UploadAsync(client, owner, SizedPdf(4096))).StatusCode);
     }
 
+    // A client must not hold its slot by stalling after the file: inside a later form field, or
+    // after the closing boundary without ending the request body.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReceiveTimeout_CoversTheBodyAfterTheFile(bool insideField)
+    {
+        const int size = 4096;
+        var time = new ReceiveTimeoutControl();
+        using WebApplicationFactory<Program> host = CreateHost(concurrentUploads: 1, time);
+        using HttpClient client = _context.CreateClient(host);
+        Guid owner = await _context.CreateOwnerAsync();
+        MultipartBody body = MultipartBody.Create(SizedPdf(size), withTrailingField: insideField);
+        GatedContent stalled = body.ToGatedContent(
+            insideField ? body.TrailingFieldValueStart + 4 : body.Bytes.Length);
+        Task<HttpResponseMessage> upload =
+            _context.SendAsync(client, HttpMethod.Post, "/api/v1/files", owner, stalled);
+        try
+        {
+            await stalled.Sent.WaitAsync(TimeSpan.FromSeconds(20));
+            // Only the lease handle is left once the file part is complete and its writer closed.
+            await WaitUntilAsync(
+                () => new DirectoryInfo(factory.TempRootPath).EnumerateFiles()
+                    .Any(file => file.Length == size && CountOpenHandles(file.FullName) == 1),
+                "the file part was received");
+
+            time.Fire();
+
+            await AssertProblemAsync(
+                await upload.WaitAsync(TimeSpan.FromSeconds(20)),
+                HttpStatusCode.RequestTimeout,
+                FileIngestionService.ReceiveTimeoutCode);
+        }
+        finally
+        {
+            stalled.Release();
+        }
+
+        Assert.Empty(ListNames(factory.TempRootPath));
+        Assert.Empty(ListNames(factory.QuarantineRootPath));
+        Assert.Equal(0, Guard(host).ReservedBytes);
+        Assert.Equal(0, await _context.GetChargedBytesAsync(owner));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
