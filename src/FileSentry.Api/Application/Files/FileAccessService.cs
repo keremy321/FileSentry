@@ -142,19 +142,17 @@ public sealed class FileAccessService(
         try
         {
             string cleanPath = storagePaths.GetCleanPath(record.StorageName);
-            var content = new FileStream(
+            StoredFileStatus status = StoredFileOpener.TryOpenRead(
                 cleanPath,
-                new FileStreamOptions
-                {
-                    Mode = FileMode.Open,
-                    Access = FileAccess.Read,
-                    Share = FileShare.Read | FileShare.Delete,
-                    BufferSize = 64 * 1024,
-                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan
-                });
-            if (content.Length != record.SizeBytes)
+                record.SizeBytes,
+                bufferSize: 64 * 1024,
+                out FileStream? content);
+            if (content is null)
             {
-                await content.DisposeAsync();
+                logger.LogWarning(
+                    "Opening trusted clean content failed for file record {FileRecordId} ({StoredFileStatus}).",
+                    record.Id,
+                    status);
                 throw ContentUnavailable(record.Id);
             }
 
