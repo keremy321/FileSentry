@@ -13,6 +13,7 @@ project=""
 work_dir=""
 checkout=""
 compose=()
+published_image=""
 base_url=""
 project_claimed=false
 background_pid=""
@@ -42,6 +43,10 @@ start_test() {
   project="${FILESENTRY_TEST_PROJECT:-filesentry-test-$1-$(random_hex 4)}"
   [[ "$project" =~ ^filesentry-test-[a-z0-9-]+$ ]] \
     || fail "FILESENTRY_TEST_PROJECT must match 'filesentry-test-[a-z0-9-]+'."
+
+  # With FILESENTRY_TEST_IMAGE, the current version runs from that published image, for example a
+  # release candidate, instead of a local build. The pulled image is not removed.
+  published_image="${FILESENTRY_TEST_IMAGE:-}"
 
   # Exported variables would override the generated .env file.
   local variable
@@ -140,6 +145,10 @@ configure_current_settings() {
 # The override changes only what would collide with a real deployment on the same host (the
 # fixed image tag), and makes storage maintenance run at once instead of after 5 minutes.
 use_current_compose() {
+  if [[ -n "$published_image" ]]; then
+    use_published_compose
+    return
+  fi
   cat > "$work_dir/current.override.yml" << YAML
 services:
   migrate:
@@ -151,6 +160,20 @@ services:
 YAML
   compose=(docker compose --project-name "$project" --env-file "$checkout/deploy/.env"
     --file "$checkout/deploy/docker-compose.yml" --file "$work_dir/current.override.yml")
+}
+
+use_published_compose() {
+  log "Testing the published image '$published_image'."
+  set_env FILESENTRY_IMAGE "$published_image"
+  cat > "$work_dir/current.override.yml" << YAML
+services:
+  api:
+    environment:
+      StorageMaintenance__StartupDelaySeconds: "0"
+YAML
+  compose=(docker compose --project-name "$project" --env-file "$checkout/deploy/.env"
+    --file "$checkout/deploy/docker-compose.yml" --file "$checkout/deploy/docker-compose.published.yml"
+    --file "$work_dir/current.override.yml")
 }
 
 # The first start downloads the ClamAV signatures, which can take several minutes. Compose
