@@ -88,6 +88,10 @@ Edit `deploy/.env`:
 Compose passes only the settings in `deploy/docker-compose.yml` to the API. If you changed others,
 for example the scanner timeouts, add them in a Compose override file.
 
+Remove `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` before starting the API. It now prevents
+startup. For a reverse proxy, [configure trusted proxy addresses](deployment.md#client-ip-addresses-behind-the-proxy)
+with `FILESENTRY_TRUSTED_PROXIES` before serving clients.
+
 ## 4. Copy the files
 
 The API container runs as the unprivileged user `$APP_UID` (1654), not as the user who ran v1.0.0.

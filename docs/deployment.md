@@ -16,28 +16,19 @@ All commands are for Bash and run in the repository directory:
 
 ```bash
 export COMPOSE_ENV_FILES=deploy/.env
-export COMPOSE_FILE=deploy/docker-compose.yml:deploy/docker-compose.production.yml
+export COMPOSE_FILE=deploy/docker-compose.yml
 ```
 
-`deploy/docker-compose.production.yml` is your own file; the next section creates it.
+## Start the stack
 
-## Production override file
+Compose forwards the settings listed in `deploy/.env.example`. For other settings, create
+`deploy/docker-compose.production.yml` and append `:deploy/docker-compose.production.yml` to
+`COMPOSE_FILE`. Keep secrets in `deploy/.env`.
 
-Compose forwards only the settings listed in `deploy/.env.example`. All other settings need an
-override file. Create `deploy/docker-compose.production.yml` with this content:
-
-```yaml
-services:
-  api:
-    environment:
-      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
-```
-
-`ASPNETCORE_FORWARDEDHEADERS_ENABLED` is explained under
-[Client IP addresses](#client-ip-addresses-behind-the-proxy). Set it only when a proxy is the only
-way to reach the API.
-
-Do not put secrets into this file; keep them in `deploy/.env`. Check the result, then start:
+On upgrade, remove `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` from the API environment and any
+override file. It trusts every sender. FileSentry now refuses to start with that switch, even
+when `FILESENTRY_TRUSTED_PROXIES` is set. Configure [client addresses](#client-ip-addresses-behind-the-proxy)
+after starting the stack and before opening the proxy to clients.
 
 ```bash
 docker compose config --quiet
@@ -114,24 +105,33 @@ trying again: the file may have been stored.
 
 ### Client IP addresses behind the proxy
 
-The API limits registration and login together to 10 requests per minute per client IP address. By
-default it does not read `X-Forwarded-For`. Behind a proxy it then sees the same address for every
-client, so **all clients share one limit**: after 10 login attempts from anyone, everyone gets `429
-AUTH_RATE_LIMITED` until the minute is over.
+Registration and login share a limit of 10 requests per minute per IPv4 address or IPv6 /64.
+By default the API ignores forwarded headers, even from loopback. Clients behind one proxy then
+share a limit and receive `429 AUTH_RATE_LIMITED` when it runs out.
 
-`ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, a standard ASP.NET Core setting, fixes this. The API then
-takes the client address from the last entry of `X-Forwarded-For` and the scheme from
-`X-Forwarded-Proto`. The API trusts these headers from every sender and has no setting for a list of
-trusted proxies. Therefore:
+For nginx on the Docker host, the API normally sees the Compose bridge gateway as the peer,
+even though nginx connects to `127.0.0.1`. Find it on the running API container:
 
-- keep the API port on `127.0.0.1`. Anyone who can reach it directly can invent an address and avoid
-  the limit;
-- let the proxy overwrite `X-Forwarded-For`, as the example does with `$remote_addr`;
-- if another proxy or load balancer is in front of nginx, `$remote_addr` is the address of that one.
-  Configure the nginx `realip` module for it first.
+```bash
+docker inspect --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' "$(docker compose ps -q api)"
+```
 
-Without this setting, limit the `/api/v1/auth/` requests per client in the proxy. The shared limit
-remains, and you can only raise it with `AuthenticationRateLimit__PermitLimit` (1 to 1000).
+If the result is `172.20.0.1`, set `FILESENTRY_TRUSTED_PROXIES=172.20.0.1` in `deploy/.env` and
+run `docker compose up --detach api`. Check again after Docker recreates the network. The gateway
+can change. Trust only that address and keep the API on loopback. Other processes on the host
+can appear under the same address, so the host must be trusted.
+
+The API setting `TrustedProxies` accepts comma-separated IP addresses and CIDR networks, for
+example `192.0.2.10,2001:db8:1::/64`. If the peer appears as `::ffff:192.0.2.10`, configure
+`192.0.2.10`. IPv4-mapped IPv6 literals are rejected in the setting.
+Networks must have zero host bits and a prefix of at least /24 for IPv4 or /64 for IPv6.
+Invalid entries, unspecified addresses and duplicates stop startup.
+
+The proxy must overwrite `X-Forwarded-For` and `X-Forwarded-Proto`, as the nginx example does.
+The API reads only the last value of each header from a configured peer, independently. It
+accepts a plain IP address and an HTTP or HTTPS scheme. A missing or invalid value leaves the
+corresponding connection value unchanged. The API never follows a chain of proxies. If nginx
+sits behind another load balancer, configure nginx realip to trust only that balancer.
 
 Upload limits do not depend on the address. They count per user or service, so they work the same
 behind a proxy. All requests with the service API key share one limit of 10 uploads per minute. A
