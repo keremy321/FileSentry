@@ -1,0 +1,112 @@
+# Release the FileSentry.Client preview
+
+Only a **new client tag** such as `client-v1.1.0-preview.1` can request publication.
+Pull requests, manual runs, merges and container tags such as `v1.1.0` cannot publish.
+The package is unrelated to [FileSentry on NuGet](https://www.nuget.org/packages/FileSentry).
+The first successful publication claims the ID. A dry run cannot reserve it.
+
+## One-time setup by the owner
+
+1. [Register on nuget.org](https://learn.microsoft.com/en-us/nuget/nuget-org/individual-accounts)
+   using Microsoft sign-in with two-factor authentication. Confirm the account and
+   record the exact public NuGet profile name.
+2. In GitHub **Settings → Secrets and variables → Actions → Variables**, add the
+   repository variable `NUGET_USER` with that profile name. Use the individual account
+   that will own the package. Keep email addresses and API keys out of this variable.
+3. In **Settings → Environments**, create `nuget-preview` and save these
+   [deployment protections](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+   - Enable **Required reviewers** and select only `keremy321`.
+   - Leave **Prevent self-review** off so the owner can approve their own run.
+   - Disable **Allow administrators to bypass configured protection rules**.
+   - Under **Deployment branches and tags**, choose **Selected branches and tags**.
+     Add one **Tag** rule, `client-v*-preview.*`. Leave branch rules empty.
+4. In nuget.org **Trusted Publishing**, create a
+   [GitHub Actions policy](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
+   for that account. Use the following values, including the environment.
+
+   | Field | Value |
+   | --- | --- |
+   | Policy name | `filesentry-client-preview` |
+   | Repository owner | `keremy321` |
+   | Repository | `FileSentry` |
+   | Workflow file | `nuget-preview.yml` |
+   | Environment | `nuget-preview` |
+
+   If the policy shows a pending activation window, check that it is active before
+   tagging. Restart the window if necessary. Do not create a stored NuGet API key.
+   Only the approved publish job requests a temporary key through OIDC.
+
+## Dry run
+
+In **Actions → NuGet preview → Run workflow**, select `main`. Relevant pull requests
+also test the package automatically. The workflow checks the exact package ID and
+version on nuget.org, packs once, inspects the manifest, README, assembly, XML docs
+and Source Link, and records the SHA-256 of both the package and symbols. It downloads
+the artifact, restores from only that folder into an empty cache and verifies the
+restored package hash. A new .NET 10 project outside the repository compiles against
+both client interfaces.
+
+A manual run on `main` also verifies the exact commit against the main push workflows
+and code scans. Pull requests cannot satisfy this release check and skip it.
+To exercise the package steps locally from the repository root with Bash, Python 3.11+
+and the pinned SDK, run the following in a subshell. Set `NUGET_USER` first if the
+package is already owned.
+
+```bash
+(
+  set -eu
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  python3 -I -m unittest discover -s .github/scripts -p 'test_client_*.py'
+  GITHUB_OUTPUT="$work/output" python3 -I .github/scripts/client_package.py pack "$work/feed"
+  PACKAGE_SHA256="$(sed -n 's/^package=//p' "$work/output")" \
+    SYMBOLS_SHA256="$(sed -n 's/^symbols=//p' "$work/output")" \
+    python3 -I .github/scripts/client_package.py consume "$work/feed"
+)
+```
+
+## Publish only after final release approval
+
+1. Complete [the final release verification](https://github.com/keremy321/FileSentry/issues/34).
+   Use the same full commit SHA for the container and client. Check the client project
+   version, README and release notes before choosing it. Wait for successful CI, CodeQL
+   and security runs on that exact `main` push and a green manual dry run. The workflow
+   requires the six required jobs and zero reported results in the CodeQL and both
+   Trivy analyses. If `main` advances, choose a new commit and repeat verification.
+2. With the owner's explicit tag approval, create and push only the client tag.
+   Substitute the recorded 40-character SHA for `FINAL_SHA`.
+
+   ```bash
+   git fetch origin main
+   git tag -a client-v1.1.0-preview.1 FINAL_SHA -m "FileSentry.Client 1.1.0-preview.1"
+   git push origin refs/tags/client-v1.1.0-preview.1
+   ```
+
+3. In the **NuGet preview** tag run, check the exact SHA, tag, workflow revision,
+   package metadata, ownership result and logged hashes. Compare both hashes with
+   `sha256sum` on the extracted run artifact. Reject any discrepancy. Under **Review
+   deployments**, select `nuget-preview` and approve only when ready to publish.
+   The job confirms the owner's approval, checks the tag and main again, rechecks
+   NuGet ownership, version and both hashes, then pushes the tested files.
+4. Wait for [NuGet validation and indexing](https://learn.microsoft.com/en-us/nuget/nuget-org/publish-a-package).
+   Verify the owner, version, README, repository commit and symbols. Install the exact
+   preview from nuget.org in a fresh project with an empty package cache and build
+   the client example. Record the result in #34.
+
+## Recovery
+
+- **Foreign or uncertain ownership** — stop and consult the owner. Never rename the
+  package automatically. Search can lag behind indexing or omit unlisted versions.
+  Resolve any discrepancy with the version index before retrying.
+- **Failure before upload** — fix the account, policy, environment or transient
+  service failure. If the commit, tag and version are still valid, rerun the failed
+  jobs and review again. Artifacts expire after seven days. Rerun all jobs if needed
+  and review the new artifact. Never move a tag to different code.
+- **Timeout, duplicate or symbol failure** — check **Manage packages** and wait for
+  indexing before retrying. The package may already have been accepted even if
+  symbols failed. Do not push an accepted version again or skip duplicate errors.
+  Consult NuGet support for unresolved validation or symbol issues.
+- **Bad published version** — unlist it in **Manage packages**, deprecate it with
+  guidance for consumers and notify affected users. Unlisting leaves exact-version
+  restores possible. Fix the issue through review, bump the preview number and repeat
+  verification and approval with a new tag. Published versions cannot be replaced.
