@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Domain.Auditing;
@@ -168,7 +169,7 @@ public sealed class FileScanWorkflowService(
         dbContext.ChangeTracker.Clear();
         DateTimeOffset now = timeProvider.GetUtcNow();
         DateTimeOffset staleBefore = now.AddSeconds(-options.Value.StuckJobTimeoutSeconds);
-        // Includes promotions deferred for lack of space, once they are due again. Clean results
+        // Includes deferred promotions, once they are due again. Clean results
         // come last, because only they can be deferred and end the loop below.
         List<Guid> completedIds = await (
                 from record in dbContext.FileRecords.AsNoTracking()
@@ -193,9 +194,9 @@ public sealed class FileScanWorkflowService(
             }
             else if (outcome == FinalizationOutcome.PromotionDeferred)
             {
-                // The rest would most likely not fit either. This cannot starve a smaller file:
-                // the deferred one moves behind every file that is already due, so each poll
-                // starts with the next one.
+                // The rest would most likely not fit, or not be readable, either. This cannot
+                // starve another file: the deferred one moves behind every file that is already
+                // due, so each poll starts with the next one.
                 break;
             }
         }
@@ -303,7 +304,7 @@ public sealed class FileScanWorkflowService(
         switch (attempt.Result)
         {
             case ScanAttemptResult.Clean:
-                if (!TryFinalizeClean(record, attempt, now))
+                if (!await TryFinalizeCleanAsync(record, attempt, now, cancellationToken))
                 {
                     // Persists only the time of the next promotion attempt.
                     await dbContext.SaveChangesAsync(cancellationToken);
@@ -335,30 +336,62 @@ public sealed class FileScanWorkflowService(
         return FinalizationOutcome.Finalized;
     }
 
-    // Returns false when promotion was deferred because clean storage lacks space.
-    private bool TryFinalizeClean(
+    // Returns false when promotion was deferred: clean storage lacks space, or the promoted file
+    // is temporarily unreadable.
+    private async Task<bool> TryFinalizeCleanAsync(
         FileRecord record,
         ScanAttempt attempt,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
+        StoredFileStatus? quarantine = null;
+        StoredFileStatus? clean = null;
         try
         {
             string quarantinePath = storagePaths.GetQuarantinePath(record.StorageName);
             string cleanPath = storagePaths.GetCleanPath(record.StorageName);
-            bool quarantineExists = File.Exists(quarantinePath);
-            bool cleanExists = File.Exists(cleanPath);
+            quarantine = StoredFileOpener.Check(quarantinePath, record.SizeBytes);
+            clean = StoredFileOpener.Check(cleanPath, record.SizeBytes);
 
-            if (quarantineExists && !cleanExists)
+            if (quarantine == StoredFileStatus.Available && clean == StoredFileStatus.Missing)
             {
                 if (!TryPromote(record, quarantinePath, cleanPath))
                 {
                     DeferPromotion(record, attempt, now);
+                    logger.Log(
+                        capacityGuard.WarningFilter.GetLevel(
+                            "promotion-space",
+                            LogLevel.Warning,
+                            LogLevel.Debug),
+                        "Promotion of clean-scanned file {FileRecordId} was deferred because free storage space is too low or unknown. CorrelationId={CorrelationId}",
+                        record.Id,
+                        record.CorrelationId);
                     return false;
                 }
             }
-            else if (quarantineExists || !cleanExists)
+            else if (quarantine != StoredFileStatus.Missing)
             {
                 throw new IOException("Clean-file promotion found an inconsistent storage state.");
+            }
+
+            // The move works on paths, so only the file that arrived counts. This also covers a
+            // promotion that moved the file but stopped before its state was committed.
+            clean = await VerifyCleanFileAsync(record, cleanPath, cancellationToken);
+            if (clean == StoredFileStatus.Unreadable)
+            {
+                // Nothing is left in quarantine to scan again, so failing the attempt would lose
+                // a file that may only be unreadable for a moment.
+                DeferPromotion(record, attempt, now);
+                logger.LogError(
+                    "Promotion of clean-scanned file {FileRecordId} was deferred because its clean copy could not be read. CorrelationId={CorrelationId}",
+                    record.Id,
+                    record.CorrelationId);
+                return false;
+            }
+
+            if (clean != StoredFileStatus.Available)
+            {
+                throw new IOException("The promoted file is not the file that was uploaded.");
             }
 
             record.Status = FileRecordStatus.Clean;
@@ -380,19 +413,60 @@ public sealed class FileScanWorkflowService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            attempt.FailureCode = StoredBytesExist(record.StorageName)
-                ? ScanFailureCode.StorageError
-                : ScanFailureCode.FileMissing;
-            attempt.IsRetryable = attempt.FailureCode == ScanFailureCode.StorageError;
+            // A retry scans the quarantined file again, so it needs one that is not known to be
+            // missing. Without it, only confirmed absence in both areas means missing.
+            bool quarantineAbsent = IsAbsent(storagePaths.GetQuarantinePath, record.StorageName);
+            attempt.FailureCode =
+                quarantineAbsent && IsAbsent(storagePaths.GetCleanPath, record.StorageName)
+                    ? ScanFailureCode.FileMissing
+                    : ScanFailureCode.StorageError;
+            attempt.IsRetryable = !quarantineAbsent;
             ApplyFailure(record, attempt, now);
             // Filesystem exceptions carry storage paths, so only their type is logged.
             logger.LogError(
-                "Clean-file promotion failed for file record {FileRecordId} ({ExceptionType}).",
+                "Clean-file promotion failed for file record {FileRecordId} ({ExceptionType}). Quarantine={QuarantineStatus}, Clean={CleanStatus}",
                 record.Id,
-                exception.GetType().Name);
+                exception.GetType().Name,
+                quarantine,
+                clean);
         }
 
         return true;
+    }
+
+    // Decides whether the file in clean storage is the uploaded one: opened like every stored
+    // file, and with the recorded SHA-256. A file that opens but differs is reported as Unsafe.
+    private static async Task<StoredFileStatus> VerifyCleanFileAsync(
+        FileRecord record,
+        string cleanPath,
+        CancellationToken cancellationToken)
+    {
+        StoredFileStatus status = StoredFileOpener.TryOpenRead(
+            cleanPath,
+            record.SizeBytes,
+            bufferSize: 0,
+            out FileStream? opened);
+        await using FileStream? content = opened;
+        if (content is null)
+        {
+            return status;
+        }
+
+        try
+        {
+            byte[] hash = await SHA256.HashDataAsync(content, cancellationToken);
+            return string.Equals(
+                Convert.ToHexString(hash),
+                record.Sha256,
+                StringComparison.OrdinalIgnoreCase)
+                ? StoredFileStatus.Available
+                : StoredFileStatus.Unsafe;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return StoredFileStatus.Unreadable;
+        }
     }
 
     // Moves the file into clean storage. The move is a copy when the areas are on different
@@ -400,9 +474,8 @@ public sealed class FileScanWorkflowService(
     // space is missing or unknown; the quarantined file is then unchanged. Other failures throw.
     private bool TryPromote(FileRecord record, string quarantinePath, string cleanPath)
     {
-        long sizeBytes = new FileInfo(quarantinePath).Length;
         using StorageCapacityGuard.Reservation? reservation =
-            capacityGuard.TryReservePromotion(sizeBytes);
+            capacityGuard.TryReservePromotion(record.SizeBytes);
         if (reservation is null)
         {
             return false;
@@ -418,7 +491,7 @@ public sealed class FileScanWorkflowService(
         {
             if (!StorageErrors.IsDestinationExists(exception))
             {
-                RemovePartialCleanCopy(record, quarantinePath, cleanPath, sizeBytes);
+                RemovePartialCleanCopy(record, quarantinePath, cleanPath);
             }
 
             if (StorageErrors.IsOutOfSpace(exception))
@@ -432,22 +505,23 @@ public sealed class FileScanWorkflowService(
 
     // A failed copy can leave part of the file in clean storage, and a later promotion refuses
     // to run while anything is there. The copy is removed only while the quarantined original
-    // is still complete, so the last copy of the bytes is never deleted.
+    // is still complete, so the last copy of the bytes is never deleted. Anything that is not a
+    // plain file did not come from the copy and is kept.
     private void RemovePartialCleanCopy(
         FileRecord record,
         string quarantinePath,
-        string cleanPath,
-        long sizeBytes)
+        string cleanPath)
     {
-        if (!File.Exists(cleanPath))
+        StorageProbeStatus copy = StorageInspector.Probe(cleanPath).Status;
+        if (copy == StorageProbeStatus.Absent)
         {
             return;
         }
 
         try
         {
-            var original = new FileInfo(quarantinePath);
-            if (original.Exists && original.Length == sizeBytes)
+            if (copy == StorageProbeStatus.Present
+                && StoredFileOpener.Check(quarantinePath, record.SizeBytes) == StoredFileStatus.Available)
             {
                 StoredFileRemover.DeleteAndConfirmAbsent(cleanPath);
                 return;
@@ -463,13 +537,14 @@ public sealed class FileScanWorkflowService(
                 exception.GetType().Name);
         }
 
-        capacityGuard.Uncharged.Add(sizeBytes);
+        capacityGuard.Uncharged.Add(record.SizeBytes);
     }
 
     // The clean result is already stored with the completed attempt, so the record stays in
-    // Scanning with its bytes in quarantine and charged, and recovery retries the promotion
-    // when it is due, also after a restart. A shortage of space is not a scan failure: it uses
-    // up no scan attempt and can never become a terminal ScanFailed.
+    // Scanning with its bytes where they are and charged, and recovery retries the promotion
+    // when it is due, also after a restart. Neither a shortage of space nor a promoted file that
+    // cannot be read is a scan failure: it uses up no scan attempt and can never become a
+    // terminal ScanFailed.
     private void DeferPromotion(FileRecord record, ScanAttempt attempt, DateTimeOffset now)
     {
         // Doubles the time since the scan completed, within the configured retry delays.
@@ -479,14 +554,6 @@ public sealed class FileScanWorkflowService(
             configuredOptions.InitialRetryDelaySeconds,
             configuredOptions.MaximumRetryDelaySeconds);
         record.NextScanAttemptAtUtc = now.AddSeconds(delaySeconds);
-        logger.Log(
-            capacityGuard.WarningFilter.GetLevel(
-                "promotion-space",
-                LogLevel.Warning,
-                LogLevel.Debug),
-            "Promotion of clean-scanned file {FileRecordId} was deferred because free storage space is too low or unknown. CorrelationId={CorrelationId}",
-            record.Id,
-            record.CorrelationId);
     }
 
     private void FinalizeInfected(
@@ -634,12 +701,12 @@ public sealed class FileScanWorkflowService(
         }
     }
 
-    private bool StoredBytesExist(string storageName)
+    // True only for confirmed absence; an error never looks like a missing file.
+    private static bool IsAbsent(Func<string, string> getPath, string storageName)
     {
         try
         {
-            return File.Exists(storagePaths.GetQuarantinePath(storageName))
-                || File.Exists(storagePaths.GetCleanPath(storageName));
+            return StorageInspector.Probe(getPath(storageName)).Status == StorageProbeStatus.Absent;
         }
         catch (InvalidOperationException)
         {

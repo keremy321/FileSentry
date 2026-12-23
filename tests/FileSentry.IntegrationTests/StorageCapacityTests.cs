@@ -970,7 +970,8 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
             FileRecord record = await InsertScanningAsync(
                 ownerId,
                 time.Now.AddHours(files.Count - 5),
-                ScanAttemptResult.Clean);
+                ScanAttemptResult.Clean,
+                size);
             WriteFile(_context.QuarantinePath(record.Id), size);
             files.Add(record.Id);
         }
@@ -1166,13 +1167,15 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     private async Task<FileRecord> InsertScanningAsync(
         Guid ownerId,
         DateTimeOffset startedAtUtc,
-        ScanAttemptResult? result)
+        ScanAttemptResult? result,
+        long sizeBytes = 16)
     {
         FileRecord record = NewRecord(
             ownerId,
             FileRecordStatus.Scanning,
             FileStorageState.Quarantine,
-            timestamp: startedAtUtc);
+            sizeBytes,
+            startedAtUtc);
         record.ScanAttemptCount = 1;
         record.ScanningStartedAtUtc = startedAtUtc;
         record.ActiveScanAttemptId = Guid.NewGuid();
