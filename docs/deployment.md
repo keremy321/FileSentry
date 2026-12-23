@@ -27,30 +27,15 @@ Compose forwards only the settings listed in `deploy/.env.example`. All other se
 override file. Create `deploy/docker-compose.production.yml` with this content:
 
 ```yaml
-x-logging: &logging
-  driver: local
-  options:
-    max-size: 20m
-    max-file: "5"
-
 services:
   api:
     environment:
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
-      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Warning
-    logging: *logging
-  postgresql:
-    logging: *logging
-  clamav:
-    logging: *logging
 ```
 
-- `ASPNETCORE_FORWARDEDHEADERS_ENABLED` is explained under
-  [Client IP addresses](#client-ip-addresses-behind-the-proxy). Set it only when a proxy is the only
-  way to reach the API.
-- The logging lines protect the disk. By default the API logs every database command, about 500 MB
-  per day even without any requests, and Docker does not delete old logs. Changing the log settings
-  recreates the containers and removes their old logs.
+`ASPNETCORE_FORWARDEDHEADERS_ENABLED` is explained under
+[Client IP addresses](#client-ip-addresses-behind-the-proxy). Set it only when a proxy is the only
+way to reach the API.
 
 Do not put secrets into this file; keep them in `deploy/.env`. Check the result, then start:
 
@@ -250,6 +235,20 @@ curl --fail http://127.0.0.1:8080/health/ready
   should end with `Findings=none`.
 - **Files that end as `ScanFailed`**, the expiry date of the TLS certificate, and the age of the last
   successful backup.
+
+### Logs
+
+Docker keeps at most 100 MB of logs per container, in its `local` format, and deletes the oldest first.
+Read them with `docker compose logs`. If you need them for longer, collect them with your own tool.
+Changing the `logging` settings recreates the containers and removes their old logs.
+
+The API logs scans, storage maintenance, and problems, but not every database command. To see the
+commands while you look for a problem, set this in the `api` environment of the override file, and
+remove it afterwards. It writes about 500 MB per day even without requests:
+
+```yaml
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Information
+```
 
 ## Sizing
 
