@@ -1,0 +1,152 @@
+name: NuGet preview
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/nuget-preview.yml
+      - .github/scripts/client_*.py
+      - .github/scripts/test_client_*.py
+      - src/FileSentry.Client/**
+      - tests/**/**Client*Tests.cs
+      - docs/releasing-client.md
+      - global.json
+      - LICENSE
+  workflow_dispatch:
+  push:
+    tags: ['client-v*']
+
+permissions: {}
+
+concurrency:
+  group: nuget-preview-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_NOLOGO: true
+  NUGET_USER: ${{ vars.NUGET_USER }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    name: Pack and test client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      package: ${{ steps.pack.outputs.package }}
+      symbols: ${{ steps.pack.outputs.symbols }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Test release checks
+        run: python3 -I -m unittest discover -s .github/scripts -p 'test_client_*.py'
+
+      - name: Check ID and version, pack once and inspect
+        id: pack
+        run: python3 -I .github/scripts/client_package.py pack "$RUNNER_TEMP/packed"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: client-preview-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packed/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.upload.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/feed
+
+      - name: Verify hashes, install into a fresh consumer and compile
+        env:
+          PACKAGE_SHA256: ${{ steps.pack.outputs.package }}
+          SYMBOLS_SHA256: ${{ steps.pack.outputs.symbols }}
+        run: python3 -I .github/scripts/client_package.py consume "$RUNNER_TEMP/feed"
+
+  release-checks:
+    name: Verify final main commit
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # main workflow runs, job conclusions and deployment reviews
+      security-events: read # CodeQL and Trivy analyses for the commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require successful main checks and code scans for this SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/client_release.py
+
+  publish:
+    name: Publish approved preview
+    needs: [package, release-checks]
+    if: >-
+      github.repository == 'keremy321/FileSentry' &&
+      github.event_name == 'push' && github.event.created && !github.event.deleted &&
+      startsWith(github.ref, 'refs/tags/client-v')
+    environment: nuget-preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # main workflow runs, job conclusions and deployment reviews
+      security-events: read # CodeQL and Trivy analyses for the commit
+      id-token: write # NuGet trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/feed
+
+      - name: Confirm owner approval and recheck tag, main and checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/client_release.py --approved
+
+      - name: Recheck ID, version and both hashes
+        env:
+          PACKAGE_SHA256: ${{ needs.package.outputs.package }}
+          SYMBOLS_SHA256: ${{ needs.package.outputs.symbols }}
+        run: python3 -I .github/scripts/client_package.py verify "$RUNNER_TEMP/feed"
+
+      - name: Request a temporary key via OIDC
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push the tested package and its adjacent symbols
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "$RUNNER_TEMP/feed/FileSentry.Client.${GITHUB_REF_NAME#client-v}.nupkg" \
+            --source https://api.nuget.org/v3/index.json

@@ -1,8 +1,8 @@
 # FileSentry.Client
 
 `FileSentry.Client` is the streaming .NET 10 client for FileSentry's
-service-authenticated `/api/v1/files` API. The package is currently prepared as
-`1.1.0-preview.1`; it is not published yet.
+service-authenticated `/api/v1/files` API. It is unrelated to the
+[FileSentry package](https://www.nuget.org/packages/FileSentry) by another owner.
 
 An antivirus `Clean` result reduces risk. It does not prove that content is
 harmless. Keep normal file-type, parser, sandboxing, and authorization controls in
@@ -10,14 +10,11 @@ the consuming application.
 
 ## Install
 
-After the preview is published:
+To install the preview from NuGet once available, run
 
 ```powershell
 dotnet add package FileSentry.Client --version 1.1.0-preview.1
 ```
-
-Until then, repository examples use a project reference to
-`src/FileSentry.Client`.
 
 ## Safe workflow
 
@@ -94,7 +91,7 @@ builder.Services
     });
 ```
 
-To inject [paging and storage usage](#paging-and-storage-usage) as well, forward the
+To inject paging and storage usage as well, forward the
 second interface to the same typed client. Do not register a second typed client: it
 would need its own redirect setting.
 

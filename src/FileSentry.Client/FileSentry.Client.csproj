@@ -8,7 +8,7 @@
     <Version>1.1.0-preview.1</Version>
     <Title>FileSentry.Client</Title>
     <Authors>FileSentry Contributors</Authors>
-    <Description>Streaming .NET client for the FileSentry secure file-ingestion API.</Description>
+    <Description>Streaming .NET 10 client for the FileSentry secure file-ingestion API. Unrelated to the FileSentry NuGet package by another owner.</Description>
     <Copyright>Copyright (c) 2026 FileSentry contributors</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/keremy321/FileSentry</PackageProjectUrl>
@@ -17,7 +17,7 @@
     <PackageTags>filesentry;security;file-upload;malware-scanning</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-    <PackageReleaseNotes>First public preview of the streaming FileSentry C# client.</PackageReleaseNotes>
+    <PackageReleaseNotes>First preview with streaming uploads and clean downloads, scan polling, metadata and deletion. IFileSentryStorageClient adds cursor-based paging and quota usage while ListFilesAsync still returns the full list.</PackageReleaseNotes>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
