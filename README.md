@@ -72,6 +72,8 @@ and ClamAV instances.
 
 ## Clean-clone setup
 
+To move an existing v1.0.0 installation instead, follow [the upgrade guide](docs/upgrading.md).
+
 ### 1. Create local configuration
 
 Copy the placeholder file:
