@@ -1,0 +1,339 @@
+# Backup and Restore Guide
+
+This guide backs up and restores a FileSentry installation that runs with
+`deploy/docker-compose.yml`. The commands are for Bash on the Linux host. Do not run them in
+PowerShell: older versions damage binary files when they redirect output.
+
+See the [deployment guide](deployment.md) for everything else about running FileSentry.
+
+## What belongs in a backup
+
+| Data | Where | In the backup? |
+|---|---|---|
+| Users, file records, scan results, audit events | PostgreSQL, volume `postgres-data` | Yes, as `database.dump` |
+| Scanned files | volume `filesentry-clean` | Yes, in `files.tar` |
+| Files that wait for a scan or whose scan failed | volume `filesentry-quarantine` | Yes, in `files.tar` |
+| Unfinished uploads | volume `filesentry-temp` | No. They were never accepted |
+| Virus signatures | volume `clamav-signatures` | No. ClamAV downloads them again |
+| `deploy/.env` with all passwords and keys | host | **No. Keep it separately**, see below |
+| Your Compose override, proxy configuration, TLS key | host | **No. Keep them separately** |
+
+Keep `deploy/.env` in a password manager or secret store, not next to the backup. A restore needs
+it:
+
+- `FILESENTRY_SERVICE_ID` must be the same as before. The files of the service belong to this ID.
+  With another ID the service cannot see them any more.
+- The JWT signing key, the service API key, and the database password may be new. A new signing key
+  only means that users must log in again.
+
+### Protect the backup
+
+A backup is as sensitive as the running system. It contains:
+
+- files that were not scanned yet or whose scan failed. **They can be malicious.** Never open or
+  unpack them on a workstation;
+- personal data: uploaded files, email addresses, file names, and audit events;
+- the password hashes of all users.
+
+Encrypt every backup, store it on another machine, limit who can read it, and delete it when its
+retention period ends. Encryption also stops a virus scanner on the backup server from changing
+`files.tar`.
+
+A file that a user deletes stays in older backups until those are deleted. After a restore it is
+back, so repeat the deletions that were made after the backup.
+
+## Why the database and the files must match
+
+The database decides which files exist, who owns them, and whether they are clean. A database backup
+and a file backup from different times do not fit together:
+
+| Situation | What happens |
+|---|---|
+| The database is **newer** than the files | Records exist, but their files are missing. Downloads fail with `FILE_CONTENT_UNAVAILABLE`, and files waiting for a scan end as `ScanFailed`. The missing files still count toward the owner's quota. Files that were already deleted can be back on disk; nobody can download them. |
+| The files are **newer** than the database | Files exist that no record knows. Nobody can download them, and they look like leftovers. **Storage maintenance in `Enforce` mode deletes them.** Files that were deleted or moved after the database backup cause the missing files described above. |
+
+FileSentry never repairs such differences. The simplest way to avoid them is to stop the API during
+the backup. Uploads, downloads, deletions, scans, and storage maintenance all run in the API
+process, so nothing changes while it is stopped. PostgreSQL keeps running for the dump.
+
+## Preparation
+
+Run these commands in the repository directory, in every new shell:
+
+```bash
+export COMPOSE_ENV_FILES=deploy/.env
+export COMPOSE_FILE=deploy/docker-compose.yml
+```
+
+If you use an override file, as described in the deployment guide, add it after a colon:
+`COMPOSE_FILE=deploy/docker-compose.yml:deploy/docker-compose.production.yml`.
+
+## Back up
+
+The API is unavailable until step 4. If a command fails, start the API again, delete this backup,
+and keep the older ones.
+
+1. Create a private directory. Replace the path. It should be on another disk, because a large
+   backup on the same disk can use up the free space that uploads need.
+
+   ```bash
+   umask 077
+   backup="/path/to/backups/$(date -u +%Y%m%dT%H%M%SZ)"
+   mkdir -p "$backup"
+   ```
+
+2. Stop the API. Running uploads and downloads are cut off.
+
+   ```bash
+   docker compose stop api
+   ```
+
+3. Save the database, the files, and the FileSentry version.
+
+   ```bash
+   docker compose exec -T postgresql \
+     sh -c 'pg_dump --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --format custom' \
+     > "$backup/database.dump"
+
+   docker compose run --rm --no-deps -T --entrypoint tar api \
+     --create --directory /var/lib/filesentry quarantine clean \
+     > "$backup/files.tar"
+
+   git rev-parse HEAD > "$backup/version.txt"
+   ```
+
+4. Start the API again.
+
+   ```bash
+   docker compose up --detach
+   curl --fail --silent --retry 10 --retry-delay 3 --retry-all-errors \
+     http://127.0.0.1:8080/health/ready
+   ```
+
+   Use `up`, not `start`: `start` refuses to start the API if the finished `migrate` container was
+   removed in the meantime.
+
+5. Check that both files are readable, and create checksums. The backup is good only if the last
+   line says `Backup complete`.
+
+   ```bash
+   docker compose exec -T postgresql pg_restore --list < "$backup/database.dump" > /dev/null \
+     && tar --list --file "$backup/files.tar" > /dev/null \
+     && (cd "$backup" && sha256sum database.dump files.tar version.txt > SHA256SUMS) \
+     && echo "Backup complete: $backup"
+   ```
+
+6. Encrypt the directory with the tool you normally use, copy it to another machine, and remove the
+   unencrypted copy.
+
+`database.dump`, `files.tar`, `version.txt`, and `SHA256SUMS` belong together. Never combine files
+from two backups.
+
+## Restore
+
+Always restore the database and the files from the same backup, into empty volumes, and in this
+order: database, files, check, API.
+
+### 1. Prepare the host
+
+1. Check out the version from `version.txt`, and check the backup:
+
+   ```bash
+   backup="/path/to/backups/<backup-directory>"
+   (cd "$backup" && sha256sum --check SHA256SUMS)
+   git checkout "$(cat "$backup/version.txt")"
+   ```
+
+   An older FileSentry version than the one in `version.txt` may not work with the restored
+   database. Upgrade only after the restore is finished.
+
+2. Put your saved configuration back into `deploy/.env`, and allow only its owner to read it:
+
+   ```bash
+   chmod 600 deploy/.env
+   ```
+
+3. **Set these values in `deploy/.env`, even if the old installation used others:**
+
+   ```text
+   FILESENTRY_STORAGE_MAINTENANCE_MODE=ReportOnly
+   FILESENTRY_SCAN_FAILED_RETENTION_DAYS=0
+   FILESENTRY_DELETED_RECORD_RETENTION_DAYS=0
+   ```
+
+   [Step 5](#5-review-the-maintenance-report) explains why. Run the commands from
+   [Preparation](#preparation), and check the values that Compose really uses, because an override
+   file can change them:
+
+   ```bash
+   docker compose config | grep StorageMaintenance__
+   ```
+
+   Do not run `docker compose config` without the filter where others can see the output. It prints
+   all secrets.
+
+4. Make sure that no volumes exist yet. This must list nothing:
+
+   ```bash
+   docker volume ls --filter label=com.docker.compose.project=filesentry
+   ```
+
+   If it lists volumes, an installation already exists here. See
+   [Replace an existing installation](#replace-an-existing-installation).
+
+### 2. Restore the database
+
+Build the image, start only PostgreSQL, and load the dump. PostgreSQL creates an empty database with
+the user and password from `deploy/.env`.
+
+```bash
+docker compose build
+docker compose up --detach --wait postgresql
+docker compose exec -T postgresql \
+  sh -c 'pg_restore --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-owner --single-transaction' \
+  < "$backup/database.dump"
+```
+
+The dump is loaded completely or not at all. If the database already contains FileSentry tables, the
+command fails and changes nothing.
+
+### 3. Restore the files
+
+```bash
+docker compose run --rm --no-deps -T --entrypoint tar api \
+  --extract --preserve-permissions --keep-old-files --directory /var/lib/filesentry \
+  < "$backup/files.tar"
+```
+
+This runs as the application user, so the files get the right owner. It fails if a file already
+exists.
+
+### 4. Check the files and start the API
+
+Compare every restored file with the SHA-256 in the database, before the API can change anything:
+
+```bash
+docker compose exec -T postgresql \
+  sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-align --tuples-only' \
+  > "$backup/expected.sha256" <<'SQL'
+SELECT "Sha256" || '  ' || lower("StorageState") || '/' || "StorageName"
+FROM "FileRecords"
+WHERE "StorageState" IN ('Quarantine', 'Clean');
+SQL
+wc -l "$backup/expected.sha256"
+docker compose run --rm --no-deps -T --workdir /var/lib/filesentry --entrypoint sha256sum api \
+  --check --quiet - < "$backup/expected.sha256" && echo "All files match"
+```
+
+`wc` shows the number of files. If it is `0`, the backup has no files, and `sha256sum` reports that
+it found no checksum lines. If files are missing or do not match, stop here and use another backup.
+
+Then start everything:
+
+```bash
+docker compose up --detach
+docker compose ps --all
+```
+
+The `migrate` service must show `Exited (0)`. The first start of ClamAV downloads its signatures and
+can take several minutes. Wait until this succeeds:
+
+```bash
+curl --fail http://127.0.0.1:8080/health/ready
+```
+
+Log in, download a clean file, and compare its SHA-256 with the `sha256` value in its metadata:
+
+```bash
+curl --fail --header "X-Api-Key: <service-api-key>" \
+  http://127.0.0.1:8080/api/v1/files/<file-id>
+curl --fail --header "X-Api-Key: <service-api-key>" --output restored-file \
+  http://127.0.0.1:8080/api/v1/files/<file-id>/download
+sha256sum restored-file
+```
+
+To test with a user account, send `Authorization: Bearer <access-token>` instead of the API key.
+
+### 5. Review the maintenance report
+
+Storage maintenance compares the database with the files. In `ReportOnly` it only writes a report to
+the log. In `Enforce` it deletes files that no record knows. After a wrong restore those can be real
+user files, and the restored files keep their old dates, so the usual one-hour grace period does not
+protect them. The limit on deletions per run (100 by default) stops only large mismatches. Retention
+would delete failed scans and old records too. **Therefore keep `ReportOnly` and both retention
+values at `0` until you have reviewed a report.**
+
+The first report is written 5 minutes after the API starts:
+
+```bash
+docker compose logs api | grep "Storage maintenance"
+```
+
+A good restore ends with `Findings=none`. Otherwise the line lists the findings with their counts:
+
+| Finding | Meaning after a restore |
+|---|---|
+| `MissingBytes` | A record has no file. The files are older than the database, or incomplete |
+| `OrphanedFile` | A file has no record. The files are newer than the database, or there are leftovers of failed uploads. `Enforce` would delete them |
+| `DeletedRecordFile` | A file belongs to a deleted record. `Enforce` would delete it |
+| `MisplacedCopy`, `UnpromotedCopy`, `DuplicateCopy` | A file is in the wrong directory or in both. The two parts are from different times |
+| `SizeMismatch`, `UnverifiableEntry`, `UnverifiableRoot`, `UnexpectedEntry` | Damaged files, wrong permissions, or foreign files in the volumes |
+| `CircuitOpen` | More unknown files than one run may delete. Almost certainly a wrong backup or volume |
+
+If there are findings you cannot explain, leave `ReportOnly` on and compare the backup dates. A few
+`OrphanedFile` entries can be normal if the old installation reported them as well. Only when the
+report is clean or explained, change the values in `deploy/.env` back, if you used `Enforce` or
+retention before, and run `docker compose up --detach`.
+
+### Replace an existing installation
+
+Do not restore over existing data. If the old data still exists, restore next to it. Another project
+name gives you new, empty volumes and leaves the old ones untouched:
+
+```bash
+docker compose down
+export COMPOSE_PROJECT_NAME=filesentry-restored
+```
+
+Then restore as above, and use the new name in the volume check of step 1. From now on, set
+`COMPOSE_PROJECT_NAME` in every shell in which you use Compose; without it, Compose starts the old
+installation. Delete the old volumes only when the restored installation has been checked.
+
+## Practise the restore
+
+A backup that was never restored is not reliable. Practise regularly, and after each upgrade,
+on another machine. You can also do it next to the running installation, if there is enough memory
+for a second one. Do not stop the old one then, but set another project name and another port before
+you start, and use this port in the `curl` commands:
+
+```bash
+export COMPOSE_PROJECT_NAME=filesentry-practice
+export FILESENTRY_API_PORT=18080
+```
+
+Remove the copy afterwards:
+
+```bash
+echo "$COMPOSE_PROJECT_NAME"   # must be the name of the copy
+docker compose down --volumes
+```
+
+`--volumes` permanently deletes all data of the project that is named there.
+
+### Recorded test
+
+On 2026-12-23, an installation built from commit `e818d2d` was backed up and restored on Linux with
+Docker Compose, by running the commands of this guide. The restore used another project name, empty
+volumes, and a new database password, signing key, and API key.
+
+| Check | Result |
+|---|---|
+| Content of the backup | 3 clean files, 1 file waiting for a scan, 1 file with a failed scan, 1 deleted record; 2 owners |
+| Files compared with the SHA-256 in the database before the API started | All 5 match |
+| Download of a restored clean file of exactly 10 MiB as the service | SHA-256 correct |
+| Login with the old password and download of the user's clean file | SHA-256 correct |
+| The two quarantined files after the restore | Scanned, both `Clean` |
+| First maintenance report in `ReportOnly` | `Findings=none` |
+
+The first run showed that `docker compose start api` can fail in step 4 of the backup. The guide now
+uses `docker compose up --detach`, and the backup was repeated with it.
