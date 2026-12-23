@@ -426,7 +426,8 @@ public sealed class FileScanWorkflowService(
                 throw new IOException("The promoted file is not the file that was uploaded.");
             }
 
-            await TryRemoveUnneededTemporaryCopyAsync(record, temporaryPath, verified, cancellationToken);
+            await TryRemoveUnneededTemporaryCopyAsync(
+                record, temporaryPath, cleanPath, verified, cancellationToken);
             if (original is not null)
             {
                 if (!originalVerified
@@ -598,7 +599,8 @@ public sealed class FileScanWorkflowService(
         }
 
         if (hasTemporaryCopy
-            && !await StoredFilePromotion.TryRemoveTemporaryCopyAsync(temporaryPath, original, cancellationToken))
+            && !await StoredFilePromotion.TryRemoveTemporaryCopyAsync(
+                temporaryPath, cleanPath, original, cancellationToken))
         {
             throw new IOException("The temporary name of a promotion holds other content.");
         }
@@ -620,6 +622,7 @@ public sealed class FileScanWorkflowService(
     private async Task TryRemoveUnneededTemporaryCopyAsync(
         FileRecord record,
         string temporaryPath,
+        string cleanPath,
         FileStream verified,
         CancellationToken cancellationToken)
     {
@@ -630,7 +633,8 @@ public sealed class FileScanWorkflowService(
 
         try
         {
-            if (!await StoredFilePromotion.TryRemoveTemporaryCopyAsync(temporaryPath, verified, cancellationToken))
+            if (!await StoredFilePromotion.TryRemoveTemporaryCopyAsync(
+                temporaryPath, cleanPath, verified, cancellationToken))
             {
                 logger.LogWarning(
                     "The temporary name of a promotion holds other content for file record {FileRecordId}. It was kept.",

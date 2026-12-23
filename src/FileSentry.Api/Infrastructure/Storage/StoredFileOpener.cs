@@ -207,7 +207,7 @@ public static class StoredFileOpener
     internal const int OpenCloseOnExec = 0x80000;
 
     private const int Enoent = 2;
-    private const int Eintr = 4;
+    internal const int Eintr = 4;
     private const int Enxio = 6;
     private const int Enodev = 19;
     private const int Eloop = 40;

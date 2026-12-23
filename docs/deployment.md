@@ -224,7 +224,7 @@ curl --fail http://127.0.0.1:8080/health/ready
   readiness stays `200`. The API logs a warning that starts with `Free storage space is unknown or
   too low` at startup, and `Upload was rejected before streaming because free storage space is too low
   or unknown` later.
-- **Clean files that cannot be stored.** The API logs `Clean storage does not support hard links` at
+- **Clean files that cannot be stored.** The API logs `Clean storage does not allow hard links` at
   startup, and `Promotion of clean-scanned file ... was deferred` while files wait because of low
   space or unreadable storage. The second message appears at most every 10 minutes for each cause
   and names one file, although more can be waiting. Neither changes readiness.

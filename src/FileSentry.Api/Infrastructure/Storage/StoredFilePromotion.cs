@@ -144,23 +144,28 @@ public static class StoredFilePromotion
         string path,
         FileStream original,
         CancellationToken cancellationToken) =>
-        TryRemoveCopyAsync(path, original, isTemporary: false, cancellationToken);
+        TryRemoveCopyAsync(path, original, finalPath: null, cancellationToken);
 
     // Removes what a promotion left under its temporary name. The caller has verified the complete
     // file. After a power loss, blocks that were not flushed yet can read as zeros, so those count
     // as part of a copy too. Returns false, and changes nothing, for any other content.
+    //
+    // A worker that lost its claim can publish its copy or remove it at any moment. Then only the
+    // temporary name is removed, if it is still there. The caller verifies what has the final name.
     public static Task<bool> TryRemoveTemporaryCopyAsync(
         string path,
+        string finalPath,
         FileStream complete,
         CancellationToken cancellationToken) =>
-        TryRemoveCopyAsync(path, complete, isTemporary: true, cancellationToken);
+        TryRemoveCopyAsync(path, complete, finalPath, cancellationToken);
 
     private static async Task<bool> TryRemoveCopyAsync(
         string path,
         FileStream complete,
-        bool isTemporary,
+        string? finalPath,
         CancellationToken cancellationToken)
     {
+        bool isTemporary = finalPath is not null;
         // Of any size: a worker that lost its claim can still be writing a temporary copy.
         StoredFileStatus status = StoredFileOpener.TryOpenRead(
             path,
@@ -169,14 +174,24 @@ public static class StoredFilePromotion
             out FileStream? opened);
         if (opened is null)
         {
-            // That worker may also have removed its copy in the meantime.
-            return status == StoredFileStatus.Missing;
+            if (status == StoredFileStatus.Unsafe && isTemporary && AreSameFile(path, finalPath!))
+            {
+                Remove(path);
+                return true;
+            }
+
+            return status == StoredFileStatus.Missing
+                || StorageInspector.Probe(path).Status == StorageProbeStatus.Absent;
         }
 
         await using FileStream copy = opened;
         if ((!isTemporary && copy.Length >= complete.Length)
-            || !await IsPartOfAsync(copy, complete, allowZeroBlocks: isTemporary, cancellationToken)
-            || (OperatingSystem.IsLinux() && !IsOpenFile(path, copy.SafeFileHandle)))
+            || !await IsPartOfAsync(copy, complete, allowZeroBlocks: isTemporary, cancellationToken))
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsLinux() && !IsOpenFileOrGone(path, copy.SafeFileHandle))
         {
             return false;
         }
@@ -221,8 +236,8 @@ public static class StoredFilePromotion
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(expected);
-            ArrayPool<byte>.Shared.Return(actual);
+            ArrayPool<byte>.Shared.Return(expected, clearArray: true);
+            ArrayPool<byte>.Shared.Return(actual, clearArray: true);
         }
     }
 
@@ -308,6 +323,18 @@ public static class StoredFilePromotion
         return entry.IsSameFile(opened);
     }
 
+    private static bool IsOpenFileOrGone(string path, SafeFileHandle handle)
+    {
+        try
+        {
+            return IsOpenFile(path, handle);
+        }
+        catch (IOException) when (StorageInspector.Probe(path).Status == StorageProbeStatus.Absent)
+        {
+            return true;
+        }
+    }
+
     // The last check before the original is removed. The verified file must be another file than the
     // original, and clean storage must still hold it under its name. Both areas can lead to one
     // directory, for example through a volume that is mounted twice, and an area can be replaced
@@ -347,9 +374,15 @@ public static class StoredFilePromotion
             return;
         }
 
-        int descriptor = StoredFileOpener.Open(
-            path,
-            StoredFileOpener.OpenNonBlocking | StoredFileOpener.OpenCloseOnExec);
+        int descriptor;
+        do
+        {
+            descriptor = StoredFileOpener.Open(
+                path,
+                StoredFileOpener.OpenNonBlocking | StoredFileOpener.OpenCloseOnExec);
+        }
+        while (descriptor < 0 && Marshal.GetLastPInvokeError() == StoredFileOpener.Eintr);
+
         if (descriptor < 0)
         {
             throw CreateException("A storage area could not be opened.");
@@ -396,7 +429,7 @@ public static class StoredFilePromotion
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
     }
 
