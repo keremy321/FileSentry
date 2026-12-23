@@ -1,3 +1,4 @@
+import contextlib
 import io
 import os
 import tempfile
@@ -17,7 +18,16 @@ LISTED = {"totalHits": 1, "data": [{"id": package.PACKAGE, "owners": ["Maintaine
 OLDER = {"versions": ["1.0.0"]}
 
 
-class PackageTests(unittest.TestCase):
+class IsolatedTests(unittest.TestCase):
+    # The tests also run inside a workflow. Its event, tag and settings must not change the results,
+    # and simulated notices must not appear as its annotations.
+    def setUp(self):
+        kept = {name: value for name, value in os.environ.items() if not name.startswith(("GITHUB_", "NUGET_"))}
+        self.enterContext(patch.dict(os.environ, kept, clear=True))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+
+class PackageTests(IsolatedTests):
     @staticmethod
     def stop(message):
         raise SystemExit(message)
@@ -174,8 +184,9 @@ class PackageTests(unittest.TestCase):
                 package.main("verify", Path("unused"))
 
 
-class ReleaseTests(unittest.TestCase):
+class ReleaseTests(IsolatedTests):
     def setUp(self):
+        super().setUp()
         self.ref = "refs/tags/" + TAG
         self.responses = {"commits/refs/heads/main": {"sha": "abc"}, f"commits/{self.ref}": {"sha": "abc"}}
         self.responses["rules/branches/main?per_page=100"] = []
