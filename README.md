@@ -34,6 +34,8 @@ storage, a durable background scanner, Docker Compose, and GitHub Actions.
 
 See [architecture](docs/architecture.md) and the [threat model](docs/threat-model.md)
 for the trust boundaries and residual risks.
+To run FileSentry in production, follow the [deployment guide](docs/deployment.md) and
+the [backup and restore guide](docs/backup-restore.md).
 
 ## Implemented architecture
 
@@ -690,7 +692,9 @@ Additional MVP limitations:
 - there is no distributed rate limiter, message broker, cloud storage, or
   horizontally scaled worker coordination;
 - production deployment must provide TLS, strong external secrets, backups,
-  restricted operating-system permissions, monitoring, and chosen retention periods.
+  restricted operating-system permissions, monitoring, and chosen retention periods. See
+  the [deployment guide](docs/deployment.md) and the
+  [backup and restore guide](docs/backup-restore.md).
 
 Future enhancements are tracked in [the project plan](docs/PROJECT_PLAN.md). A
 repeatable manual walkthrough is in [the demo guide](docs/demo.md).
