@@ -326,6 +326,8 @@ refuses_environment "the environment has no protection" "$not_reviewer" \
 refuses_environment "the reviewer rule is empty" "$not_reviewer" '.protection_rules[1].reviewers = []'
 refuses_environment "only another user is a reviewer" "$not_reviewer" \
   '.protection_rules[1].reviewers[0].reviewer.login = "someone"'
+refuses_environment "only a team is a reviewer" "$not_reviewer" \
+  '.protection_rules[1].reviewers[0].type = "Team"'
 refuses_environment "another user is a reviewer too" "$not_reviewer" \
   '.protection_rules[1].reviewers += [{type: "User", reviewer: {login: "someone"}}]'
 refuses_environment "a team is a reviewer too" "$not_reviewer" \
@@ -382,7 +384,7 @@ arm="$(create_layout "$work_dir/arm" "arm content" arm64)"
 build=(with_fake_docker "$release" build)
 succeeds "a clean commit is built" "${build[@]}" "$work_dir/built/image"
 equals "$(grep --count '^buildx build ' "$work_dir/calls")" 1
-for label in "revision=$head" source=https://github.com/keremy321/FileSentry; do
+for label in "revision=$head" "version=$head" source=https://github.com/keremy321/FileSentry; do
   grep --quiet --fixed-strings -e "--label org.opencontainers.image.$label " "$work_dir/calls" \
     || fail "The image has no label $label."
 done
@@ -448,10 +450,12 @@ refuses_layout() {
      new="$(sha256sum < "$1/new" | cut --delimiter=" " --fields=1)"
      mv "$1/new" "$1/blobs/sha256/$new"
      jq ".manifests[0].digest = \"sha256:$new\"" "$1/index.json" > "$1/new"; mv "$1/new" "$1/index.json"'
-  refuses_layout "a manifest with unreadable layers" "does not name a configuration and layers" \
-    "change='.layers = null'; $change_manifest"
-  refuses_layout "a manifest without layers" "does not name a configuration and layers" \
-    "change='.layers = []'; $change_manifest"
+  for change in '.layers = null' '.layers = []' '.layers = {"0": .layers[0]}' '.layers[0].digest = ""' \
+    '.layers += [{digest: ""}]' '.layers[0] |= del(.digest)' '.layers[0].digest |= " " + .' \
+    '.layers[0].digest += "\n"' '.config.digest = ""'; do
+    refuses_layout "a manifest changed with '$change'" "does not name a configuration and layers with exact digests" \
+      "change='$change'; $change_manifest"
+  done
   refuses_layout "a layout without its manifest" "The manifest is missing" 'rm "$1/blobs/sha256/$2"'
 }
 

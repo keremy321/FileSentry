@@ -200,5 +200,5 @@ failure cases against a local registry. It runs together with a complete dry run
 that changes the release files.
 
 These steps could not be tried without publishing: the first push to GHCR and the visibility of the
-new package, the approval of the environment and reading it with the token of the run, the signing in GitHub Actions, and the creation of the
-draft release. Watch them closely in the first release.
+new package, the approval of the environment and reading it with the token of the run, the signing in
+GitHub Actions, and the creation of the draft release. Watch them closely in the first release.
