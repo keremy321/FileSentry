@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -7,11 +8,13 @@ using FileSentry.Client.Internal;
 namespace FileSentry.Client;
 
 /// <summary>Provides streaming access to the service-authenticated FileSentry API.</summary>
-public sealed class FileSentryClient : IFileSentryClient, IDisposable
+public sealed class FileSentryClient : IFileSentryClient, IFileSentryStorageClient, IDisposable
 {
     private const string ApiKeyHeaderName = "X-Api-Key";
     private const int MaximumProblemDetailsBytes = 64 * 1024;
     private const string FilesPath = "api/v1/files";
+    private const string NextCursorHeaderName = "X-Next-Cursor";
+    private const int MaximumCursorLength = 512;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -137,13 +140,82 @@ public sealed class FileSentryClient : IFileSentryClient, IDisposable
             cancellationToken).ConfigureAwait(false);
         await EnsureStatusAsync(response, HttpStatusCode.OK, cancellationToken)
             .ConfigureAwait(false);
-        FileMetadataWireModel?[] wireModels =
-            await ReadRequiredJsonAsync<FileMetadataWireModel?[]>(
-                response.Content,
-                cancellationToken).ConfigureAwait(false);
-        return wireModels.Select(model => model is null
-            ? throw UnexpectedResponse()
-            : MapMetadata(model)).ToArray();
+        return await ReadMetadataListAsync(response.Content, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<FileMetadataPage> ListFilesPageAsync(
+        int limit,
+        string? cursor = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        if (cursor is not null && !IsValidCursor(cursor))
+        {
+            throw new ArgumentException(
+                "The cursor must be a NextCursor value returned by a previous page.",
+                nameof(cursor));
+        }
+
+        string path = $"{FilesPath}?limit={limit.ToString(CultureInfo.InvariantCulture)}";
+        if (cursor is not null)
+        {
+            path += $"&cursor={Uri.EscapeDataString(cursor)}";
+        }
+
+        using var request = CreateRequest(HttpMethod.Get, path);
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        await EnsureStatusAsync(response, HttpStatusCode.OK, cancellationToken)
+            .ConfigureAwait(false);
+        string? nextCursor = ReadNextCursor(response);
+        if (nextCursor is not null && string.Equals(nextCursor, cursor, StringComparison.Ordinal))
+        {
+            throw UnexpectedResponse("The API returned a page cursor that does not advance.");
+        }
+
+        IReadOnlyList<FileMetadata> files = await ReadMetadataListAsync(
+            response.Content,
+            cancellationToken).ConfigureAwait(false);
+        if (files.Count > limit)
+        {
+            throw UnexpectedResponse(
+                "The API returned more files than requested. It may not support paging.");
+        }
+
+        return new FileMetadataPage(files, nextCursor);
+    }
+
+    /// <inheritdoc />
+    public async Task<StorageUsage> GetStorageUsageAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        using var request = CreateRequest(HttpMethod.Get, $"{FilesPath}/usage");
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        await EnsureStatusAsync(response, HttpStatusCode.OK, cancellationToken)
+            .ConfigureAwait(false);
+        StorageUsageWireModel wireModel = await ReadRequiredJsonAsync<StorageUsageWireModel>(
+            response.Content,
+            cancellationToken).ConfigureAwait(false);
+        if (wireModel is not
+            {
+                UsedBytes: >= 0 and long usedBytes,
+                LimitBytes: >= 0 and long limitBytes,
+                AvailableBytes: >= 0 and long availableBytes
+            })
+        {
+            throw UnexpectedResponse();
+        }
+
+        return new StorageUsage(usedBytes, limitBytes, availableBytes);
     }
 
     /// <inheritdoc />
@@ -256,6 +328,25 @@ public sealed class FileSentryClient : IFileSentryClient, IDisposable
         }
     }
 
+    // Applied to the untrusted response header and to the caller's value, so every cursor that a
+    // page returns can be sent back.
+    private static bool IsValidCursor(string cursor) =>
+        cursor.Length is > 0 and <= MaximumCursorLength
+        && cursor.All(character => character is >= (char)0x21 and <= (char)0x7e);
+
+    private static string? ReadNextCursor(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues(NextCursorHeaderName, out IEnumerable<string>? values))
+        {
+            return null;
+        }
+
+        string[] cursors = [.. values.Take(2)];
+        return cursors is [string cursor] && IsValidCursor(cursor)
+            ? cursor
+            : throw UnexpectedResponse("The API returned an invalid page cursor.");
+    }
+
     private HttpRequestMessage CreateRequest(HttpMethod method, string relativePath)
     {
         var request = new HttpRequestMessage(method, new Uri(_baseAddress, relativePath));
@@ -359,6 +450,18 @@ public sealed class FileSentryClient : IFileSentryClient, IDisposable
         }
     }
 
+    private static async Task<IReadOnlyList<FileMetadata>> ReadMetadataListAsync(
+        HttpContent content,
+        CancellationToken cancellationToken)
+    {
+        FileMetadataWireModel?[] wireModels =
+            await ReadRequiredJsonAsync<FileMetadataWireModel?[]>(content, cancellationToken)
+                .ConfigureAwait(false);
+        return wireModels.Select(model => model is null
+            ? throw UnexpectedResponse()
+            : MapMetadata(model)).ToArray();
+    }
+
     private static FileUpload MapUpload(FileUploadWireModel model)
     {
         ValidateCommonResponse(
@@ -459,6 +562,11 @@ public sealed class FileSentryClient : IFileSentryClient, IDisposable
         string? Status,
         DateTimeOffset CreatedAtUtc,
         DateTimeOffset UpdatedAtUtc);
+
+    private sealed record StorageUsageWireModel(
+        long? UsedBytes,
+        long? LimitBytes,
+        long? AvailableBytes);
 
     private sealed record ProblemDetailsWireModel(
         string? Type,

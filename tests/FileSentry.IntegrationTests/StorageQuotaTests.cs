@@ -349,6 +349,10 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
             }
 
             Assert.Equal(1 + 2 + 4 + 8 + 16, await GetChargedBytesAsync(ownerId));
+            using HttpClient client = CreateClient(factory);
+            Assert.Equal(
+                $$"""{"usedBytes":31,"limitBytes":{{StorageQuotaOptions.DefaultQuotaBytes}},"availableBytes":{{StorageQuotaOptions.DefaultQuotaBytes - 31}}}""",
+                await GetUsageJsonAsync(client, CreateToken(ownerId)));
             Assert.Equal(128, await GetChargedBytesAsync(otherOwnerId));
             Assert.Equal(0, await GetChargedBytesAsync(Guid.NewGuid()));
         }
@@ -379,6 +383,9 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
             using HttpClient client = CreateClient(loweredFactory);
             await AssertRejectedWithoutSideEffectsAsync(ownerId, () =>
                 UploadAsync(client, token, SizedPdf(16)));
+            Assert.Equal(
+                """{"usedBytes":500,"limitBytes":300,"availableBytes":0}""",
+                await GetUsageJsonAsync(client, token));
 
             using var get = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/files/{upload.FileId}");
             get.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -823,6 +830,15 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
         header.CopyTo(content, 0);
         trailer.CopyTo(content, sizeBytes - trailer.Length);
         return content;
+    }
+
+    private static async Task<string> GetUsageJsonAsync(HttpClient client, string token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/files/usage");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using HttpResponseMessage response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadAsStringAsync();
     }
 
     private async Task<long> GetChargedBytesAsync(Guid ownerId)

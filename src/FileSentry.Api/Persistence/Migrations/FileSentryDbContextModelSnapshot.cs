@@ -17,7 +17,7 @@ namespace FileSentry.Api.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.11")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -178,6 +178,8 @@ namespace FileSentry.Api.Persistence.Migrations
                     b.HasIndex("Status", "NextScanAttemptAtUtc");
 
                     b.HasIndex("Status", "ScanningStartedAtUtc");
+
+                    b.HasIndex("OwnerId", "CreatedAtUtc", "Id");
 
                     b.ToTable("FileRecords", null, t =>
                         {

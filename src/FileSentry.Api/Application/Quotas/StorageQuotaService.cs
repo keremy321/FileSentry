@@ -1,5 +1,6 @@
 using System.Data;
 using FileSentry.Api.Application.Files;
+using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +24,19 @@ public sealed class StorageQuotaService(
             .Where(record => record.OwnerId == ownerId
                 && record.StorageState != FileStorageState.Deleted)
             .SumAsync(record => record.SizeBytes, cancellationToken);
+    }
+
+    // An unlocked snapshot that uses the same charged bytes and quota as enforcement.
+    public async Task<StorageUsageResponse> GetUsageAsync(
+        Guid ownerId,
+        CancellationToken cancellationToken)
+    {
+        long quotaBytes = policy.GetQuotaBytes(ownerId);
+        long chargedBytes = await GetChargedBytesAsync(ownerId, cancellationToken);
+        return new StorageUsageResponse(
+            chargedBytes,
+            quotaBytes,
+            StorageQuotaPolicy.GetAvailableBytes(chargedBytes, quotaBytes));
     }
 
     // Unlocked fast-fail for owners that cannot fit even a one-byte upload. This check is

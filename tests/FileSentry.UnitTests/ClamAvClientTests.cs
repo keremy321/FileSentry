@@ -106,8 +106,9 @@ public sealed class ClamAvClientTests
         Assert.Equal(ScanAttemptResult.Failed, result.Result);
         Assert.Equal(ScanFailureCode.Timeout, result.FailureCode);
         Assert.True(result.IsRetryable);
+        // The client can finish before the server task accepts, so stop listening only afterwards.
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(30));
         listener.Stop();
-        await serverTask;
     }
 
     [Fact]
@@ -186,8 +187,9 @@ public sealed class ClamAvClientTests
         Assert.Equal(ScanAttemptResult.Failed, result.Result);
         Assert.Equal(ScanFailureCode.ScannerSizeLimit, result.FailureCode);
         Assert.False(result.IsRetryable);
+        // The client can finish before the server task accepts, so stop listening only afterwards.
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(30));
         listener.Stop();
-        await serverTask;
     }
 
     private static async Task<ClamAvScanResult> RunWithServerAsync(

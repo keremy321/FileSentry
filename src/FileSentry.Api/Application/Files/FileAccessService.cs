@@ -38,6 +38,48 @@ public sealed class FileAccessService(
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<FileListPage> ListPageAsync(
+        Guid ownerId,
+        FileListPageRequest page,
+        CancellationToken cancellationToken)
+    {
+        IQueryable<FileRecord> records = dbContext.FileRecords
+            .AsNoTracking()
+            .Where(record => record.OwnerId == ownerId);
+        if (page.Cursor is FileListCursor cursor)
+        {
+            // PostgreSQL evaluates this row comparison, so IDs use its UUID order, exactly like
+            // the ORDER BY below.
+            records = records.Where(record => EF.Functions.LessThan(
+                ValueTuple.Create(record.CreatedAtUtc, record.Id),
+                ValueTuple.Create(cursor.CreatedAtUtc, cursor.FileId)));
+        }
+
+        // One extra row shows whether another page exists.
+        List<FileMetadataResponse> files = await records
+            .OrderByDescending(record => record.CreatedAtUtc)
+            .ThenByDescending(record => record.Id)
+            .Take(page.Limit + 1)
+            .Select(record => new FileMetadataResponse(
+                record.Id,
+                record.OriginalFileName,
+                record.SizeBytes,
+                record.Sha256,
+                record.DetectedMediaType,
+                record.Status.ToString(),
+                record.CreatedAtUtc,
+                record.UpdatedAtUtc))
+            .ToListAsync(cancellationToken);
+        if (files.Count <= page.Limit)
+        {
+            return new FileListPage(files, null);
+        }
+
+        files.RemoveAt(page.Limit);
+        FileMetadataResponse last = files[^1];
+        return new FileListPage(files, new FileListCursor(last.CreatedAtUtc, last.FileId));
+    }
+
     public async Task<FileMetadataResponse> GetMetadataAsync(
         Guid ownerId,
         Guid fileId,
