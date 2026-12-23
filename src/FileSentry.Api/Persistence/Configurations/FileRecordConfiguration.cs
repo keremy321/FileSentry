@@ -57,6 +57,8 @@ public sealed class FileRecordConfiguration : IEntityTypeConfiguration<FileRecor
         // served as index-only scans through the included SizeBytes column.
         builder.HasIndex(record => new { record.OwnerId, record.StorageState })
             .IncludeProperties(record => record.SizeBytes);
+        // Matches the paged list order, so a page reads only its own rows (scanned backward).
+        builder.HasIndex(record => new { record.OwnerId, record.CreatedAtUtc, record.Id });
         builder.HasIndex(record => new { record.Status, record.NextScanAttemptAtUtc });
         builder.HasIndex(record => new { record.Status, record.ScanningStartedAtUtc });
         builder.HasIndex(record => record.StorageName)

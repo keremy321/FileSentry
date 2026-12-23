@@ -94,8 +94,57 @@ builder.Services
     });
 ```
 
+To inject [paging and storage usage](#paging-and-storage-usage) as well, forward the
+second interface to the same typed client. Do not register a second typed client: it
+would need its own redirect setting.
+
+```csharp
+builder.Services.AddTransient(provider =>
+    (IFileSentryStorageClient)provider.GetRequiredService<IFileSentryClient>());
+```
+
+The cast fails if a test replaces `IFileSentryClient` with a double that implements only
+that interface. Register a double for `IFileSentryStorageClient` too in that case.
+
 The repository's [console and ASP.NET Core examples](https://github.com/keremy321/FileSentry/tree/main/examples)
 show complete project-reference integrations.
+
+## Paging and storage usage
+
+`FileSentryClient` implements two interfaces. `IFileSentryClient` covers the file
+workflow, and its `ListFilesAsync` returns the full list in one response.
+`IFileSentryStorageClient` adds paged listing and quota usage. It is separate so that
+existing `IFileSentryClient` implementations and test doubles keep compiling and working.
+
+```csharp
+string? cursor = null;
+do
+{
+    FileMetadataPage page = await client.ListFilesPageAsync(100, cursor, cancellationToken);
+    foreach (FileMetadata file in page.Files)
+    {
+        // Files are ordered newest first.
+    }
+
+    cursor = page.NextCursor;
+}
+while (cursor is not null);
+
+StorageUsage usage = await client.GetStorageUsageAsync(cancellationToken);
+Console.WriteLine($"{usage.UsedBytes} of {usage.LimitBytes} bytes used");
+```
+
+- The server allows at most 100 files per page and rejects a larger limit with the code
+  `INVALID_LIMIT`.
+- Pass `NextCursor` back unchanged. It is opaque and only marks a position in the list.
+- Paging is not a snapshot. Files uploaded after the first page may be missing until you
+  list again. No file is returned twice.
+- `AvailableBytes` is never negative and reserves nothing. An upload can still fail with
+  `STORAGE_QUOTA_EXCEEDED`.
+- Both methods need a FileSentry server that supports them. An older server answers
+  `GetStorageUsageAsync` with a `404` `FileSentryApiException` and ignores paging
+  parameters. `ListFilesPageAsync` then throws `FileSentryProtocolException` if the server
+  returns more files than the requested limit.
 
 ## Cancellation and polling
 

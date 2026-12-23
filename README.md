@@ -267,7 +267,8 @@ add them to the API service with a Compose override file and confirm the running
 configuration with `docker compose ... config`. Malformed, empty, overflowing, or
 misspelled quota settings fail startup instead of falling back to the default.
 Lowering a quota keeps existing files; new uploads are rejected until usage falls.
-There is no usage endpoint yet.
+`GET /api/v1/files/usage` reports the caller's current usage; see
+[Storage usage](#storage-usage).
 
 ### Storage maintenance
 
@@ -385,7 +386,8 @@ Invoke-RestMethod -Headers $headers -Uri "$baseUrl/api/v1/files/$fileId"
 
 | Method | Route | Behavior |
 |---|---|---|
-| `GET` | `/api/v1/files` | Lists the caller's file metadata, newest first |
+| `GET` | `/api/v1/files` | Lists the caller's file metadata, newest first; optionally [in pages](#paging) |
+| `GET` | `/api/v1/files/usage` | Returns the caller's [storage usage](#storage-usage) |
 | `GET` | `/api/v1/files/{fileId}` | Returns caller-owned metadata and current state |
 | `GET` | `/api/v1/files/{fileId}/download` | Streams caller-owned `Clean` content only |
 | `DELETE` | `/api/v1/files/{fileId}` | Removes stored bytes and marks metadata `Deleted` |
@@ -404,6 +406,61 @@ Invoke-RestMethod -Method Delete -Headers $headers `
 A non-clean download returns `409` with code `FILE_NOT_CLEAN`. Missing and
 cross-owner IDs return the same `404 FILE_NOT_FOUND` response. Errors use
 `application/problem+json` with a stable `code` extension.
+
+#### Paging
+
+`GET /api/v1/files` returns every file unless the request has a `limit` or `cursor`
+query parameter. The body is a plain JSON array in both cases, ordered by creation
+time and then by ID, newest first.
+
+| Request | Result |
+|---|---|
+| neither parameter | The full list, without a cursor header |
+| `limit` only | The first page, with up to `limit` files (1 to 100) |
+| `cursor` only | The page after the cursor, with up to 50 files |
+| both | The page after the cursor, with up to `limit` files |
+
+When more files follow, the response has an `X-Next-Cursor` header. Send its value back
+unchanged as `cursor` to get the next page. The last page has no such header.
+
+```powershell
+$cursor = $null
+do {
+    $uri = "$baseUrl/api/v1/files?limit=100"
+    if ($cursor) { $uri += "&cursor=$([uri]::EscapeDataString($cursor))" }
+    $page = Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $uri
+    $page.Content | ConvertFrom-Json
+    $cursor = $page.Headers['X-Next-Cursor'] | Select-Object -First 1
+} while ($cursor)
+```
+
+An empty, repeated, non-numeric, or out-of-range `limit` returns `400 INVALID_LIMIT`. An
+empty, repeated, or malformed `cursor` returns `400 INVALID_CURSOR`. Treat cursors as
+opaque.
+A cursor only marks a position in the caller's own list. It grants no access, so another
+owner's cursor never exposes that owner's files.
+
+Paging is not a snapshot. While the data does not change, every file is returned exactly
+once. If it changes between pages:
+
+- no file is returned twice, and files already in the list are not skipped;
+- files accepted after the first page are normally newer than the cursor, so they are
+  missing until you list again from the start;
+- each file shows its state at the time of its own page. Deleted files stay in the list
+  with status `Deleted` until storage maintenance removes their records.
+
+#### Storage usage
+
+`GET /api/v1/files/usage` returns the caller's quota numbers in bytes:
+
+```json
+{ "usedBytes": 734003200, "limitBytes": 1073741824, "availableBytes": 339738624 }
+```
+
+`usedBytes` uses the same calculation as [quota enforcement](#storage-quotas).
+`availableBytes` is `0`, never negative, when an operator lowered the quota below current
+usage. The response is a snapshot and reserves nothing: a concurrent upload can still use
+the space first.
 
 ## C# client SDK
 
@@ -440,6 +497,11 @@ Use the sequence `Upload -> Wait for terminal scan status -> continue only if Cl
 successful. Unknown or malformed states fail safely. Uploads are not retried
 automatically, and API ProblemDetails are available through typed, credential-
 redacted SDK exceptions.
+
+`FileSentryClient` also implements `IFileSentryStorageClient`, which adds
+`ListFilesPageAsync` for [paging](#paging) and `GetStorageUsageAsync` for
+[storage usage](#storage-usage). `ListFilesAsync` still returns the full list, and
+`IFileSentryClient` is unchanged.
 
 Runnable project-reference examples for a console consumer and a streaming ASP.NET
 Core backend are documented in [examples/README.md](examples/README.md).
@@ -522,7 +584,7 @@ Additional MVP limitations:
 - local named-volume storage and the in-process worker target one Compose host;
 - ClamAV TCP has no transport security and is safe here only because it has no host
   port mapping and remains on the private Compose network;
-- there is no content disarm, sandbox execution, document preview, usage endpoint,
+- there is no content disarm, sandbox execution, document preview,
   automatic repair of missing or misplaced bytes, public sharing, admin UI/API, or
   multi-engine scanning;
 - storage maintenance bounds its memory but not its run time: a very large table
