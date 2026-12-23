@@ -1,0 +1,153 @@
+name: Release
+
+# Promotes the verified candidate of the tagged commit to the version tag. Nothing is built here:
+# without a candidate from release-candidate.yml, the run fails. Tags of the C# client start with
+# "client-v" and do not match. See docs/releasing.md.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/keremy321/filesentry-api
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Verify the candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # read the environment
+      attestations: read # verify the candidate
+      contents: read
+      packages: read # read the candidate
+    outputs:
+      commit: ${{ steps.candidate.outputs.commit }}
+      digest: ${{ steps.candidate.outputs.digest }}
+
+    steps:
+      - name: Check out the tag with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag and its commit
+        run: |
+          .github/scripts/release-image.sh check-tag "$GITHUB_REF_NAME"
+          .github/scripts/release-image.sh check-commit "$(git rev-parse HEAD)"
+
+      - name: Check the environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-image.sh check-environment "$GITHUB_REPOSITORY" container-release
+
+      - name: Install ORAS
+        run: |
+          .github/scripts/release-image.sh install-oras "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+
+      - name: Find and verify the candidate
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          digest="$(.github/scripts/release-image.sh find-candidate "$GITHUB_REPOSITORY" "$commit" "$IMAGE")"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Verified candidate: \`$IMAGE@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promote the candidate
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: container-release # the owner must approve
+    # Shared with release-candidate.yml, so that two runs can never check and add a tag at once.
+    concurrency:
+      group: container-release-publish
+      cancel-in-progress: false
+    permissions:
+      actions: read # read the environment and the approval
+      attestations: read # verify the candidate
+      contents: read
+      packages: write # add the version tag in GHCR
+
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      # "Re-run failed jobs" skips the verify job.
+      - name: Check the approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-image.sh check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"
+
+      - name: Install ORAS
+        run: |
+          .github/scripts/release-image.sh install-oras "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+
+      # The Git tag and the candidate can change while the run waits for its approval, so both are
+      # checked again.
+      - name: Add the version tag to the verified digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          VERIFIED: ${{ needs.verify.outputs.digest }}
+        run: |
+          .github/scripts/release-image.sh check-tag "$GITHUB_REF_NAME"
+          digest="$(.github/scripts/release-image.sh find-candidate "$GITHUB_REPOSITORY" "$COMMIT" "$IMAGE")"
+          .github/scripts/release-image.sh compare-digests verified "$VERIFIED" candidate "$digest"
+          .github/scripts/release-image.sh promote "$IMAGE" "$GITHUB_REF_NAME" "$digest"
+
+  draft-release:
+    name: Create the draft release
+    needs: [verify, promote]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the draft release
+
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          .github/scripts/release-image.sh check-tag "$GITHUB_REF_NAME"
+          notes="$RUNNER_TEMP/release-notes.md"
+          .github/scripts/release-image.sh release-notes "$GITHUB_REPOSITORY" "$COMMIT" "$IMAGE" "$GITHUB_REF_NAME" "$DIGEST" > "$notes"
+          cat "$notes" >> "$GITHUB_STEP_SUMMARY"
+          .github/scripts/release-image.sh draft-release "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$notes"

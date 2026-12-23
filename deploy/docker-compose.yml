@@ -11,6 +11,11 @@ x-filesentry-build: &filesentry-build
   context: ..
   dockerfile: src/FileSentry.Api/Dockerfile
 
+# Built locally. If FILESENTRY_IMAGE is set but docker-compose.published.yml is missing, this
+# becomes an invalid image name, so Compose stops instead of building another image.
+x-filesentry-image: &filesentry-image
+  filesentry-api:local${FILESENTRY_IMAGE:+ (FILESENTRY_IMAGE also needs --file deploy/docker-compose.published.yml)}
+
 x-filesentry-environment: &filesentry-environment
   ASPNETCORE_ENVIRONMENT: Production
   ASPNETCORE_HTTP_PORTS: 8080
@@ -63,7 +68,7 @@ services:
     logging: *logging
 
   migrate:
-    image: filesentry-api:local
+    image: *filesentry-image
     build: *filesentry-build
     command: ["--migrate"]
     environment: *filesentry-environment
@@ -78,7 +83,7 @@ services:
     logging: *logging
 
   api:
-    image: filesentry-api:local
+    image: *filesentry-image
     build: *filesentry-build
     init: true
     environment: *filesentry-environment
