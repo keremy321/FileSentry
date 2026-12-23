@@ -197,8 +197,8 @@ Invoke-RestMethod -Headers $headers -Uri "$baseUrl/api/v1/auth/me"
 ```
 
 Registration returns `201 Created`; login returns a short-lived bearer token.
-Authentication endpoints are rate-limited per client IP. Do not log or persist the
-token outside a suitable secret store.
+Authentication endpoints are rate-limited per client IP address (IPv6: per /64). Do
+not log or persist the token outside a suitable secret store.
 
 ### Service authentication
 
@@ -632,7 +632,8 @@ Core backend are documented in [examples/README.md](examples/README.md).
   detection, failed scans, downloads, and deletes.
 - Audit fields are strictly controlled and contain no bytes, passwords, JWTs,
   arbitrary client objects, or raw malware.
-- Authentication defaults to 10 attempts per 60-second fixed window per client IP.
+- Authentication defaults to 10 attempts per 60-second fixed window per client
+  IP address (IPv6: per /64).
 - Upload defaults to 10 attempts per 60-second fixed window per authenticated user.
 - A rejected request returns `429` ProblemDetails with `AUTH_RATE_LIMITED` or
   `UPLOAD_RATE_LIMITED`. Concurrent uploads are limited separately; see
