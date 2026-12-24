@@ -1,13 +1,14 @@
-# Current Task: None
+# Current Task: v1.2.0, Observability & Reliability
 
 ## Status
 
-v1.1.0 was released on 2026-12-24 from commit `241d19a`, with a container image on GHCR and the
-C# client `1.1.0-preview.1` on nuget.org. All its issues and milestones are closed. Issue #34
-records the checks of the release.
+v1.1.0 is released (commit `241d19a`; issue #34 records its checks). The owner approved v1.2.0 on
+2026-12-25: issues #71 to #90 in the milestones `v1.2.0 M1` to `v1.2.0 M4`. Tracing (#91) waits for
+v1.3.0. Issue #90 contains the rules for all v1.2.0 issues.
 
-No work is planned in issues yet. The v1.2 topics in `docs/PROJECT_PLAN.md` are ideas, not tasks.
-**Do not start them** until the owner approves issues for them.
+The owner also approved merging a v1.2.0 pull request without asking again, if it meets the criteria of
+its issue, passed an independent review, and all required checks are green. Tags, releases, and
+publishing always need the owner.
 
 ## Where the work is defined
 
@@ -19,6 +20,18 @@ file does not repeat them.
 - Work only on the issue you were assigned. If you were given neither an issue nor a
   direct request, ask instead of choosing one.
 - Follow the parallel-work rules in `AGENTS.md`.
+
+## Decisions for v1.2.0
+
+- Metrics are sent only over OTLP and only if the operator sets an endpoint. There is no `/metrics`
+  endpoint and no new mandatory service. Grafana is never required.
+- `/health/ready` keeps its meaning when a worker is stuck. Metrics, alerts, and a log warning report it.
+- The scan backlog is limited by default, at first to 1,000 waiting files.
+- Files wait while ClamAV is unavailable. Everything that a file itself can cause still counts as an
+  attempt.
+- With a wrong or uncertain storage volume, the API does not start, serves nothing, and deletes nothing.
+- The default deployment must stay within resource budgets that are compared with v1.1.0.
+- Only #82 may add an EF Core migration.
 
 ## Decisions from v1.1.0 that still apply
 
