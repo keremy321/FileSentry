@@ -720,8 +720,8 @@ public sealed class FileScanWorkflowService(
             record.CorrelationId);
     }
 
-    // With a complete file in clean storage, a temporary copy can only come from a worker that lost
-    // its claim while copying. If it is not removed here, storage maintenance reports it.
+    // Normally no temporary copy is left at this point. One that an earlier attempt could not remove
+    // is tried again here. If that fails too, storage maintenance reports it.
     private async Task TryRemoveUnneededTemporaryCopyAsync(
         FileRecord record,
         string temporaryPath,
