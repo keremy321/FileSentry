@@ -57,6 +57,7 @@ required_jobs=(
   'security.yml|Trivy (API container image)'
   'codeql.yml|Analyze (C#)'
   'upgrade.yml|Upgrade from v1.0.0'
+  'upgrade.yml|Backup and restore'
 )
 
 # <tool>|<category>. A scan job succeeds even when it reports alerts, so the results count too.

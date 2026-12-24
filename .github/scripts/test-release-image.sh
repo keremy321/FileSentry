@@ -203,7 +203,7 @@ refuses "a tag that points to another commit" "does not point to" in_clone "$rel
 # --- Required jobs and environment -----------------------------------------------------------------------
 
 required="$(sed --quiet "s/^  '\([a-z]*\.yml|.*\)'$/\1/p" "$release")"
-[[ "$(wc --lines <<< "$required")" -ge 8 ]] || fail "The required jobs could not be read from release-image.sh."
+[[ "$(wc --lines <<< "$required")" -ge 9 ]] || fail "The required jobs could not be read from release-image.sh."
 while IFS='|' read -r file job; do
   grep --quiet --line-regexp --fixed-strings -e "    name: $job" "$workflows/$file" \
     || fail "$file has no job named '$job'."
