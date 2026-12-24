@@ -8,8 +8,9 @@ namespace FileSentry.Api.Infrastructure.Storage;
 public sealed class StorageFlushException(int error)
     : IOException("Stored data could not be flushed to disk.", error);
 
-// The filesystem calls that decide whether stored files survive a power loss. Tests register a
-// subclass to record them, to let them fail, or to act like a filesystem without unnamed files.
+// The filesystem calls that decide whether stored files survive a power loss, and the file lock of a
+// promotion. Tests register a subclass to record them, to let them fail, or to act like a
+// filesystem without unnamed files.
 public class StorageDisk
 {
     public static StorageDisk Default { get; } = new();
@@ -75,6 +76,17 @@ public class StorageDisk
         }
     }
 
+    // Another open file has a conflicting lock.
+    public const int LockIsHeld = 11;
+
+    // Takes an exclusive file lock without waiting. It belongs to the open file and ends when that is
+    // closed, also when the process is killed. Returns zero, or the errno if the lock was not taken.
+    // Other platforms are not deployment targets and take no lock.
+    public virtual int TryLock(SafeFileHandle handle) =>
+        !OperatingSystem.IsLinux() || Flock(handle, LockExclusive | LockNonBlocking) == 0
+            ? 0
+            : Marshal.GetLastPInvokeError();
+
     // O_TMPFILE. It contains O_DIRECTORY, whose value differs between architectures. An unknown
     // architecture uses the named file instead.
     private static int? GetUnnamedFileFlags() => RuntimeInformation.ProcessArchitecture switch
@@ -87,12 +99,17 @@ public class StorageDisk
     };
 
     private const int OpenWriteOnly = 0x1;
+    private const int LockExclusive = 0x2;
+    private const int LockNonBlocking = 0x4;
 
     // 0666, which the process umask reduces, as for the temp file.
     private const int NewFileMode = 0x1B6;
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true, CharSet = CharSet.Ansi)]
     private static extern int Open(string path, int flags, int mode);
+
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    private static extern int Flock(SafeFileHandle handle, int operation);
 
     [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
     private static extern int Fsync(SafeFileHandle handle);

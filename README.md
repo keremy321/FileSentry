@@ -355,7 +355,8 @@ rejected slightly too early.
 
 Moving a file to clean storage is not refused because of this limit, since it stores nothing
 additional. Its second copy can exceed the limit by one file (at most 10 MiB) until the move
-completes. Lowering the limit keeps existing files; new uploads are rejected until usage falls.
+completes, or for a moment by two if an earlier move left a copy that is replaced. Lowering the
+limit keeps existing files; new uploads are rejected until usage falls.
 
 What these limits do not cover:
 
@@ -477,7 +478,8 @@ Requirements and operating guidance:
   does not start. The filesystem must also be able to flush files and directories (`fsync`), as
   these are; otherwise every upload is rejected with `500`. Live-upload
   protection uses advisory file locks. .NET ignores some lock failures on network filesystems, and on
-  Windows expired temp files are not reclaimed.
+  Windows expired temp files are not reclaimed. Moving a file to clean storage needs a file lock too
+  (`flock`). If the filesystem cannot give it, the file stays `Scanning` and the API logs an error.
 - The API refuses to start when .NET file locking is disabled
   (`DOTNET_SYSTEM_IO_DISABLEFILELOCKING` or `System.IO.DisableFileLocking`). Every
   process sharing a storage root must be this application.

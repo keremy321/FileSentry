@@ -64,10 +64,11 @@ public static class StoredFilePromotion
     // Copies the original and gives the copy its final name. Returns the open copy, which the caller
     // closes. A copy of an earlier attempt that already has the name is replaced in one step, because
     // nothing shows whether it is on disk: flushing it again could succeed although an earlier flush
-    // failed. Returns null if other content has the name, or a complete file whose original is gone
-    // by now; it is then unchanged and the copy is gone. Throws when the original does not have the
-    // expected content or the copy fails. The copy is then removed again if possible, but the
-    // temporary name can remain.
+    // failed. Returns null if other content has the name; it is then unchanged and the copy is gone.
+    // Throws when the original does not have the expected content or the copy fails. The copy is then
+    // removed again if possible, but the temporary name can remain.
+    //
+    // The caller holds the file lock of the original, so no other promotion uses these names.
     //
     // The clean-up covers the failures a promotion handles. Whatever else ends it, such as the
     // process being killed, leaves the copy for the next attempt.
@@ -167,16 +168,12 @@ public static class StoredFilePromotion
 
     // Puts the flushed copy in place of what an earlier attempt left under the final name: a complete
     // copy, or an incomplete one from versions before temporary names existed. The final name is
-    // never removed, only given to another file in one step. So a complete file keeps having it, also
-    // when a worker that lost its claim is about to remove the original.
+    // never removed, only given to another file in one step.
     //
-    // Returns false, and changes nothing, if the final name holds other content, or a complete file
-    // whose original is gone. A worker that took over has then possibly finished the promotion.
-    // Throws if an entry changed meanwhile.
-    //
-    // Between the comparisons and the rename, an entry can still be replaced by a program with write
-    // access to private storage, and the temporary name by a worker that took over. The caller
-    // therefore identifies and verifies the file again before it removes the original.
+    // Returns false, and changes nothing, if the final name holds other content. Throws if an entry
+    // changed meanwhile. Between the comparisons and the rename, an entry can still be replaced,
+    // which requires write access to private storage. The caller therefore identifies and verifies
+    // the file again before it removes the original.
     private static async Task<bool> TryReplaceAsync(
         FileStream original,
         string originalPath,
@@ -194,8 +191,7 @@ public static class StoredFilePromotion
             return false;
         }
 
-        bool isIncomplete = existing.Length < original.Length;
-        if (!(isIncomplete
+        if (!(existing.Length < original.Length
             ? await IsPartOfAsync(existing, original, allowZeroBlocks: false, cancellationToken)
             : await HasContentAsync(existing, sha256, cancellationToken)))
         {
@@ -210,29 +206,16 @@ public static class StoredFilePromotion
             return true;
         }
 
-        if (IsOpenFile(finalPath, copy.SafeFileHandle))
-        {
-            // A worker that lost its claim renamed the temporary name after this copy had taken it.
-            return true;
-        }
-
         // The final name can also belong to the original, if both areas are one directory.
         EnsureOriginalIsNotNeeded(original.SafeFileHandle, finalPath, existing.SafeFileHandle);
-        if (StorageInspector.Probe(originalPath).Status == StorageProbeStatus.Absent)
-        {
-            if (!isIncomplete)
-            {
-                return false;
-            }
-        }
-        else if (!IsOpenFile(originalPath, original.SafeFileHandle))
+        if (!IsOpenFile(originalPath, original.SafeFileHandle))
         {
             throw new IOException("The quarantined file was replaced during its promotion.");
         }
 
         if (!IsOpenFile(temporaryPath, copy.SafeFileHandle))
         {
-            throw new IOException("The temporary name of a promotion was taken over.");
+            throw new IOException("The temporary copy of a promotion was replaced.");
         }
 
         return Rename(temporaryPath, finalPath) == 0
@@ -254,15 +237,14 @@ public static class StoredFilePromotion
     // file. After a power loss, blocks that were not flushed yet can read as zeros, so those count
     // as part of a copy too. Returns false, and changes nothing, for any other content.
     //
-    // A worker that lost its claim can publish its copy or remove it at any moment. Then only the
-    // temporary name is removed, if it is still there. The caller verifies what has the final name.
+    // If the copy also has the final name, only the temporary one is removed.
     public static async Task<bool> TryRemoveTemporaryCopyAsync(
         string path,
         string finalPath,
         FileStream complete,
         CancellationToken cancellationToken)
     {
-        // Of any size: a worker that lost its claim can still be writing a temporary copy.
+        // Of any size: the copy can be incomplete.
         StoredFileStatus status = StoredFileOpener.TryOpenRead(
             path,
             expectedSizeBytes: null,
@@ -542,8 +524,7 @@ public static class StoredFilePromotion
         sha256,
         StringComparison.OrdinalIgnoreCase);
 
-    // Best effort. Another worker may have replaced the temporary file with its own, which must
-    // stay.
+    // Best effort. A file that replaced the temporary one stays.
     private static void TryRemoveFailedCopy(string temporaryPath, FileStream copy)
     {
         try

@@ -268,7 +268,8 @@ A promotion can be interrupted at any point and still ends with one complete fil
 the same way whether quarantine and clean storage are on one volume or, as in Compose, on two.
 While it runs, the worker holds the record's row lock. The steps are:
 
-1. Open the original in quarantine and check it, as for every stored file.
+1. Open the original in quarantine and check it, as for every stored file. Lock it with an exclusive
+   file lock (`flock`), without waiting, and check that its name still belongs to it.
 2. Copy it from that open file to `<storage name>.promoting` in clean storage, and compute the
    SHA-256 of the copied bytes. The temporary file is created new, is readable only by the
    application, and gets the original's permissions at the end.
@@ -311,19 +312,12 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   reports it.
 - **Replacing an older copy.** A promotion never removes the final name. The new copy is complete
   and flushed before one rename puts it in place, so a complete file that has the final name is
-  followed by another complete one. This matters for a worker that lost its database connection after
-  its last comparison and still removes the original.
+  followed by another complete one.
 - **Comparisons before the rename.** The final name must belong to the file that was just compared,
   which must not be the original. The name in quarantine must belong to the original that was copied,
-  and the temporary name to the new copy. If the name in quarantine is gone, another worker has
-  finished: its complete file stays and is used as described below. A worker whose copy was replaced
-  does not remove the original.
-- **What can change after them.** Another program with write access to private storage can still
-  replace an entry before the rename. So can the next worker, if this one lost its connection: it
-  starts its copy under the same temporary name, and the rename then moves that possibly incomplete
-  file. The next worker accepts its copy under the final name when it is complete. If it stops
-  before that, the following attempt replaces the incomplete file, because the original still
-  exists. It would be gone only if a third worker without a connection removed it at that moment.
+  and the temporary name to the new copy. Another program with write access to private storage can
+  still replace an entry between these comparisons and the rename. The file is therefore identified
+  and verified again before the original is removed.
 - **Only the clean file is left.** Then there is nothing to copy from, so it is verified and flushed
   again. The attempt that removed the original had flushed it successfully.
 - **Why the original is not renamed.** Even on one volume, a rename would move whatever has the
@@ -339,23 +333,34 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   equal the original's or be all zeros, which a power loss can leave. Anything else was not written
   by a promotion of this file: it stays, and the promotion fails, because no copy can be made. It
   only logs a warning if the complete file in clean storage is the only one left.
-- **Several workers.** The row lock allows one promotion per file. A worker that loses its
-  database connection while it copies can continue for a moment. The next worker removes the
-  temporary name first, and a file without a name can no longer be linked. So the old copy is not
-  published. If it was published just before that, the next worker replaces it with its own. Either
-  way the same verified content has the final name. Owner deletion removes the temporary name before
-  the final one for the same reason. One case remains: a worker that lost its connection after
-  opening the original, but before creating the copy, can still finish a copy of a file that its
-  owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
-  storage maintenance reports it as `DeletedRecordFile`.
+- **Several workers.** The row lock allows one promotion per file, but it ends with the database
+  connection, and a worker that lost it continues for a moment. So the file lock on the original is
+  held until the original is removed or the attempt ends. It belongs to the open file, so it needs no
+  database, and it also ends when the process is killed. A worker that does not get it changes
+  nothing: the promotion is deferred, as described below. If the original has lost its name by the
+  time it is locked, another worker has finished, and only the clean file is left. Without an
+  original nothing is copied, so no worker ever finds the temporary copy of another one.
+- **Who else locks an original.** Only an upload without unnamed files, until its request ends, and
+  retention while it hashes a file whose scan failed. Both only delay a promotion. Scans and downloads
+  take no lock. Maintenance does not need the lock of a promotion: it keeps a failed scan whose file it
+  cannot open, and a temporary copy that a process has open. Another program that locks stored files
+  for long keeps them from being promoted.
+- **Filesystems without file locks.** If the lock fails for another reason, nothing is promoted. The
+  file stays `Scanning`, an error with the error code is logged, and the promotion is tried again.
+- **Deletion by the owner.** It needs the row lock, but not the file lock. It removes the temporary
+  name before the final one, because a copy without a name can no longer be linked. One case remains:
+  a worker that lost its connection after opening the original, but before creating the copy, can
+  still finish a copy of a file that its owner has deleted meanwhile. It is never served, because the
+  record is `Deleted`, and storage maintenance reports it as `DeletedRecordFile`.
 - **One directory for both areas.** If quarantine and clean storage lead to the same directory, for
   example through a volume that is mounted twice, the verified copy is the original itself. The API does
   not start with such storage. A promotion keeps the verified file open and compares it with the
   original directly before the removal, so a directory that is replaced in between does not matter.
 - **Waiting instead of failing.** Too little space defers a promotion (see
   [Storage capacity](#storage-capacity)). Unreadable content defers it too, if a file may already
-  be in clean storage, and so do a failed flush and an original that cannot be removed. The record
-  then stays `Scanning`, no scan attempt is used, and the delays grow up to the configured maximum.
+  be in clean storage, and so do a failed flush and an original that cannot be locked or removed.
+  The record then stays `Scanning`, no scan attempt is used, and the delays grow up to the
+  configured maximum.
 - **Bounds.** A normal promotion reads the original once and the copy once, at most 10 MiB each.
   Recovery reads the original up to three times and an older copy once. Every attempt writes a new
   copy, also while the original cannot be removed. An older copy, the new one, and the original

@@ -85,6 +85,52 @@ public sealed class StorageDiskTests
     }
 
     [Fact]
+    public void Lock_ExcludesEveryOtherOpenFile_UntilItsFileIsClosed()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string path = Path.GetTempFileName();
+        try
+        {
+            using SafeFileHandle other = OpenRead(path);
+            using (SafeFileHandle holder = OpenRead(path))
+            {
+                Assert.Equal(0, StorageDisk.Default.TryLock(holder));
+                Assert.Equal(StorageDisk.LockIsHeld, StorageDisk.Default.TryLock(other));
+                Assert.Throws<IOException>(() => File.ReadAllBytes(path));
+            }
+
+            Assert.Equal(0, StorageDisk.Default.TryLock(other));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        // As the application opens stored files.
+        static SafeFileHandle OpenRead(string path) =>
+            new(StoredFileOpener.Open(path, StoredFileOpener.OpenCloseOnExec), ownsHandle: true);
+    }
+
+    [Fact]
+    public void Lock_ReportsAnotherErrorOfTheKernel()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        const int openPathOnly = 0x200000;
+        using var handle = new SafeFileHandle(
+            StoredFileOpener.Open("/proc/self/status", openPathOnly), ownsHandle: true);
+
+        Assert.Equal(Ebadf, StorageDisk.Default.TryLock(handle));
+    }
+
+    [Fact]
     public void Flush_AcceptsAFile()
     {
         string path = Path.GetTempFileName();

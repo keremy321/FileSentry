@@ -173,43 +173,12 @@ public sealed class StoredFilePromotionTests : IDisposable
         Assert.False(File.Exists(TemporaryPath));
     }
 
-    // Another worker finished the promotion after this one had opened the original. The complete
-    // file can then be the one a committed record names.
     [Theory]
-    [InlineData(300_000, StoredFilePromotionStep.Starting)]
-    [InlineData(300_000, StoredFilePromotionStep.Publishing)]
-    [InlineData(200_000, StoredFilePromotionStep.Starting)]
-    [InlineData(200_000, StoredFilePromotionStep.Publishing)]
-    public async Task CopyOfAnEarlierAttempt_WithoutTheOriginalsName_IsReplacedOnlyIfItIsIncomplete(
-        int length,
-        StoredFilePromotionStep removedAt)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        File.WriteAllBytes(FinalPath, _content[..length]);
-        using FileStream earlier = File.OpenRead(FinalPath);
-        bool isIncomplete = length < _content.Length;
-
-        Assert.Equal(isIncomplete, await CopyAsync(step =>
-        {
-            if (step == removedAt)
-            {
-                File.Delete(OriginalPath);
-            }
-        }));
-
-        Assert.Equal(!isIncomplete, StoredFilePromotion.IsOpenFile(FinalPath, earlier.SafeFileHandle));
-        Assert.Equal([FinalPath], Directory.GetFileSystemEntries(_root));
-        Assert.Equal(_content, File.ReadAllBytes(FinalPath));
-    }
-
-    [Theory]
-    [InlineData(300_000)]
-    [InlineData(200_000)]
-    public async Task CopyOfAnEarlierAttempt_IsKept_WhenTheOriginalsNameBelongsToAnotherFile(int length)
+    [InlineData(300_000, false)]
+    [InlineData(300_000, true)]
+    [InlineData(200_000, false)]
+    [InlineData(200_000, true)]
+    public async Task CopyOfAnEarlierAttempt_IsKept_WhenTheOriginalLostItsName(int length, bool toAnotherFile)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -223,39 +192,15 @@ public sealed class StoredFilePromotionTests : IDisposable
             if (step == StoredFilePromotionStep.Publishing)
             {
                 File.Delete(OriginalPath);
-                File.WriteAllBytes(OriginalPath, _content);
+                if (toAnotherFile)
+                {
+                    File.WriteAllBytes(OriginalPath, _content);
+                }
             }
         }));
 
         Assert.Equal(_content[..length], File.ReadAllBytes(FinalPath));
-        Assert.Equal(_content, File.ReadAllBytes(OriginalPath));
-        Assert.False(File.Exists(TemporaryPath));
-    }
-
-    // A worker that lost its claim renamed the temporary name although it was no longer its own.
-    [Theory]
-    [InlineData(StoredFilePromotionStep.Copying)]
-    [InlineData(StoredFilePromotionStep.Copied)]
-    public async Task Copy_ThatAnotherWorkerGaveItsFinalName_IsPublished(StoredFilePromotionStep renamedAt)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        File.WriteAllBytes(FinalPath, _content);
-        bool renamed = false;
-
-        Assert.True(await CopyAsync(step =>
-        {
-            if (step == renamedAt && !renamed)
-            {
-                renamed = true;
-                File.Move(TemporaryPath, FinalPath, overwrite: true);
-            }
-        }));
-
-        Assert.Equal(_content, File.ReadAllBytes(FinalPath));
+        Assert.Equal(toAnotherFile, File.Exists(OriginalPath));
         Assert.False(File.Exists(TemporaryPath));
     }
 

@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -872,17 +873,25 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     [Fact]
     public async Task PromotionWithoutACompleteOriginalAtTheEnd_KeepsAndCountsBothFiles()
     {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
         using WebApplicationFactory<Program> host = CreateHost(SimulatedDisk.Shared(long.MaxValue));
         using HttpClient client = _context.CreateClient(host);
         byte[] pdf = SizedPdf(4096);
         Guid fileId = await UploadAcceptedAsync(client, await _context.CreateOwnerAsync(), pdf);
 
-        // Something shortens the original after it was copied, so it is not the uploaded file.
+        // Another program shortens the original after it was copied, so it is not the uploaded file. It
+        // ignores the file lock of the promotion, which .NET does not.
         await ScanCleanAsync(host, new ManualTime(), step =>
         {
             if (step == StoredFilePromotionStep.RemovingOriginal)
             {
-                File.WriteAllBytes(_context.QuarantinePath(fileId), pdf[..100]);
+                using Process truncate = Process.Start("truncate", ["-s", "100", _context.QuarantinePath(fileId)]);
+                truncate.WaitForExit();
+                Assert.Equal(0, truncate.ExitCode);
             }
         });
 

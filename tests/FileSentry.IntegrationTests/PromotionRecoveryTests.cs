@@ -481,7 +481,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
             AssertComplete(CleanPath(record));
             if (step is RemovingOriginal or OriginalUnneeded)
             {
-                Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+                AssertComplete(QuarantinePath(record));
                 Assert.NotEqual(earlier, InodeAsync(CleanPath(record)).GetAwaiter().GetResult());
             }
 
@@ -544,6 +544,42 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         {
             Assert.Equal(_content, File.ReadAllBytes(CleanPath(record)));
         }
+    }
+
+    // Whether another file is on disk is not known, even if it has the same content.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublishedCopyReplacedByAnEqualFile_KeepsTheOriginal(bool earlierCopyExists)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        if (earlierCopyExists)
+        {
+            File.WriteAllBytes(CleanPath(record), _content);
+        }
+
+        string other = Path.Combine(_root, "other");
+        File.WriteAllBytes(other, _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        Assert.Equal(1, await PrepareAsync(host, step =>
+        {
+            if (step == Published)
+            {
+                File.Move(other, CleanPath(record), overwrite: true);
+            }
+        }));
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+        Assert.Equal(_content, File.ReadAllBytes(CleanPath(record)));
     }
 
     [Fact]
@@ -721,94 +757,127 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         await AssertPromotedAsync(first, record);
     }
 
-    // A worker that lost its database connection keeps copying although another one took over.
+    public static TheoryData<StoredFilePromotionStep?, bool> LostWorkers()
+    {
+        var data = new TheoryData<StoredFilePromotionStep?, bool>();
+        foreach (bool earlierCopyExists in new[] { false, true })
+        {
+            data.Add(null, earlierCopyExists);
+            foreach (StoredFilePromotionStep step in Enum.GetValues<StoredFilePromotionStep>())
+            {
+                data.Add(step, earlierCopyExists);
+            }
+        }
+
+        return data;
+    }
+
+    // A worker that lost its database connection continues, while another one takes over and is
+    // stopped at every step it reaches. The file lock on the original lets only one of them work.
+    // Null means that the first worker has opened the original, but not locked it yet.
     [Theory]
-    [InlineData(Copying, true, false)]
-    [InlineData(Copied, true, false)]
-    [InlineData(Published, true, false)]
-    [InlineData(RemovingOriginal, true, false)]
-    [InlineData(Copying, false, false)]
-    [InlineData(Copied, false, false)]
-    [InlineData(Publishing, false, false)]
-    [InlineData(Published, false, false)]
-    [InlineData(Starting, false, true)]
-    [InlineData(Copying, false, true)]
-    [InlineData(Copied, false, true)]
-    [InlineData(Publishing, false, true)]
-    [InlineData(Published, false, true)]
-    public async Task WorkerWithoutItsLock_CannotDisturbTheNextOne(
-        StoredFilePromotionStep lostAt,
-        bool nextFinishesFirst,
+    [MemberData(nameof(LostWorkers))]
+    public async Task WorkerWithoutItsDatabaseLock_NeverPromotesTogetherWithTheNextOne(
+        StoredFilePromotionStep? lostAt,
         bool earlierCopyExists)
     {
-        // Relies on publishing the open file, which only Linux has.
+        // Other platforms take no file lock.
         if (!OperatingSystem.IsLinux())
         {
             return;
         }
 
         TryUseFilesystems(two: false);
-        FileRecord record = await InsertScannedCleanAsync();
-        File.WriteAllBytes(QuarantinePath(record), _content);
-        if (earlierCopyExists)
-        {
-            File.WriteAllBytes(CleanPath(record), _content);
-        }
-
         using WebApplicationFactory<Program> lostHost = CreateHost();
         using WebApplicationFactory<Program> nextHost = CreateHost();
-        using var lostPause = new Pause(lostAt);
-        using var nextPause = new Pause(Copying);
-        Task<int> lost = Task.Run(() => PrepareAsync(lostHost, lostPause.Observe));
-        await lostPause.Reached.WaitAsync(BlockingLimit);
-        await TerminateTransactionsAsync();
-
-        Task<int> next = Task.Run(() => PrepareAsync(
-            nextHost,
-            nextFinishesFirst ? null : nextPause.Observe));
-        if (nextFinishesFirst)
+        foreach (StoredFilePromotionStep? nextAt in
+            new StoredFilePromotionStep?[] { null }.Concat(
+                Enum.GetValues<StoredFilePromotionStep>().Cast<StoredFilePromotionStep?>()))
         {
-            Assert.Equal(1, await next.WaitAsync(BlockingLimit));
-        }
-        else
-        {
-            await nextPause.Reached.WaitAsync(BlockingLimit);
-        }
+            FileRecord record = await InsertScannedCleanAsync();
+            File.WriteAllBytes(QuarantinePath(record), _content);
+            if (earlierCopyExists)
+            {
+                File.WriteAllBytes(CleanPath(record), _content);
+            }
 
-        lostPause.Continue();
-        // Its transaction is gone, so it can store no result.
-        await AssertLostItsTransactionAsync(lost);
-        if (earlierCopyExists)
-        {
-            AssertComplete(CleanPath(record));
-        }
+            void AssertNothingIsLost() =>
+                Assert.True(IsComplete(QuarantinePath(record)) || IsComplete(CleanPath(record)));
+            using var lostPause = new Pause(lostAt ?? Starting);
+            using var nextPause = new Pause(nextAt ?? Starting);
+            var nextSteps = new List<StoredFilePromotionStep>();
+            Task<int> lost = Task.Run(() => PrepareAsync(
+                lostHost,
+                step =>
+                {
+                    AssertNothingIsLost();
+                    if (lostAt is not null)
+                    {
+                        lostPause.Observe(step);
+                    }
 
-        nextPause.Continue();
-        Assert.Equal(1, await next.WaitAsync(BlockingLimit));
-        await AssertPromotedAsync(nextHost, record);
-        Assert.Equal(0, Guard(lostHost).ReservedBytes);
+                    AssertNothingIsLost();
+                },
+                disk: new FlushProbe
+                {
+                    OnLock = () =>
+                    {
+                        if (lostAt is null)
+                        {
+                            lostPause.Observe(Starting);
+                        }
+                    }
+                }));
+            await lostPause.Reached.WaitAsync(BlockingLimit);
+            await TerminateTransactionsAsync();
+
+            Task<int> next = Task.Run(() => PrepareAsync(nextHost, step =>
+            {
+                nextSteps.Add(step);
+                AssertNothingIsLost();
+                if (nextAt is not null)
+                {
+                    nextPause.Observe(step);
+                }
+
+                AssertNothingIsLost();
+            }));
+            await Task.WhenAny(next, nextPause.Reached).WaitAsync(BlockingLimit);
+            if (lostAt is not null)
+            {
+                // It waits as long as the original can still be needed or removed. After that it
+                // finds only the clean file.
+                Assert.Equal(lostAt == OriginalRemoved ? 1 : 0, await next);
+                Assert.Empty(nextSteps);
+            }
+
+            AssertNothingIsLost();
+            lostPause.Continue();
+            // Its transaction is gone, so it can store no result.
+            await AssertLostItsTransactionAsync(lost);
+            AssertNothingIsLost();
+
+            nextPause.Continue();
+            if (await next.WaitAsync(BlockingLimit) == 0)
+            {
+                await AssertUnfinishedAsync(nextHost, record);
+                Assert.False(await TryClaimAsync(nextHost));
+                _time.Now += TimeSpan.FromHours(1);
+                Assert.Equal(1, await PrepareAsync(nextHost));
+            }
+
+            await AssertPromotedAsync(nextHost, record);
+            Assert.Equal(0, Guard(lostHost).ReservedBytes);
+            File.Delete(CleanPath(record));
+        }
     }
 
-    // The next worker finished, so the file in clean storage is the only one, and the record names it.
-    // The first one still has the original open and knows an earlier copy.
     [Theory]
-    [InlineData(Starting, null)]
-    [InlineData(Starting, PromotionFlush.Copy)]
-    [InlineData(Starting, PromotionFlush.VerifiedFile)]
-    [InlineData(Copying, null)]
-    [InlineData(Copying, PromotionFlush.Copy)]
-    [InlineData(Copied, null)]
-    [InlineData(Copied, PromotionFlush.VerifiedFile)]
-    [InlineData(Publishing, null)]
-    [InlineData(Publishing, PromotionFlush.VerifiedFile)]
-    [InlineData(Publishing, PromotionFlush.CleanArea)]
-    [InlineData(Published, null)]
-    [InlineData(Published, PromotionFlush.VerifiedFile)]
-    [InlineData(RemovingOriginal, null)]
-    [InlineData(OriginalUnneeded, null)]
-    public async Task WorkerWithoutItsLock_KeepsTheFileOfAFinishedPromotion(
-        StoredFilePromotionStep lostAt,
-        PromotionFlush? failing)
+    [InlineData(PromotionFlush.Copy)]
+    [InlineData(PromotionFlush.VerifiedFile)]
+    [InlineData(PromotionFlush.CleanArea)]
+    public async Task WorkerWithoutItsDatabaseLock_ThatCannotFlush_KeepsTheOriginalForTheNextOne(
+        PromotionFlush failing)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -821,50 +890,138 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         File.WriteAllBytes(CleanPath(record), _content);
         using WebApplicationFactory<Program> lostHost = CreateHost();
         using WebApplicationFactory<Program> nextHost = CreateHost();
-        using var lostPause = new Pause(lostAt);
+        using var lostPause = new Pause(Starting);
         Task<int> lost = Task.Run(() => PrepareAsync(
             lostHost,
-            step =>
-            {
-                lostPause.Observe(step);
-                AssertComplete(CleanPath(record));
-            },
-            disk: new FlushProbe { Failing = failing, Error = 5 }));
+            lostPause.Observe,
+            disk: new FlushProbe { Failing = failing }));
         await lostPause.Reached.WaitAsync(BlockingLimit);
         await TerminateTransactionsAsync();
-        Assert.Equal(1, await PrepareAsync(nextHost));
-        string finished = await InodeAsync(CleanPath(record));
+        Assert.Equal(0, await PrepareAsync(nextHost));
 
         lostPause.Continue();
         await AssertLostItsTransactionAsync(lost);
 
-        Assert.Equal(finished, await InodeAsync(CleanPath(record)));
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+        AssertComplete(CleanPath(record));
+        string unflushed = await InodeAsync(CleanPath(record));
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(1, await PrepareAsync(nextHost, step =>
+        {
+            if (step == RemovingOriginal)
+            {
+                Assert.NotEqual(unflushed, InodeAsync(CleanPath(record)).GetAwaiter().GetResult());
+            }
+        }));
         await AssertPromotedAsync(nextHost, record);
-        Assert.Equal(0, Guard(lostHost).ReservedBytes);
     }
 
-    public enum Ending
+    // ------------------------------------------------------------------ the file lock of the original
+
+    // A real process holds the lock, as a second API process would, and is killed.
+    [Fact]
+    public async Task OriginalLockedByAnotherProcess_WaitsUntilThatIsKilled()
     {
-        Continues,
-        FlushFails,
-        Killed
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        // What it had copied so far.
+        File.WriteAllBytes(TemporaryPath(record), _content[..BlockSize]);
+        string before = DescribeStorage();
+        using WebApplicationFactory<Program> host = CreateHost();
+        // Becomes "echo" and "cat" with the lock, which stay until they are killed.
+        using Process holder = Process.Start(new ProcessStartInfo(
+            "flock",
+            ["--no-fork", "--exclusive", QuarantinePath(record), "sh", "-c", "echo locked; exec cat"])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true
+        })!;
+        try
+        {
+            Assert.Equal("locked", await holder.StandardOutput.ReadLineAsync().WaitAsync(BlockingLimit));
+            // More often than a scan is retried.
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                Assert.Equal(0, await PrepareAsync(host));
+                Assert.Equal(before, DescribeStorage());
+                await AssertUnfinishedAsync(host, record);
+                _time.Now += TimeSpan.FromHours(1);
+            }
+        }
+        finally
+        {
+            holder.Kill();
+            await holder.WaitForExitAsync().WaitAsync(BlockingLimit);
+        }
+
+        Assert.Equal(1, await PrepareAsync(host));
+        await AssertPromotedAsync(host, record);
     }
 
-    // Between its last comparison and its rename, a worker without its lock can lose the temporary
-    // name to the next one. Its rename then moves a file that it did not write, possibly an
-    // incomplete one, over a complete copy. The original still exists, so nothing is lost.
+    // As the upload does for a moment if quarantine has no unnamed files, or retention while it
+    // hashes a file.
+    [Fact]
+    public async Task OriginalOpenedElsewhereWithASharedLock_OnlyDelaysThePromotion()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        using (new FileStream(QuarantinePath(record), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.Equal(0, await PrepareAsync(host));
+            await AssertUnfinishedAsync(host, record);
+        }
+
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(1, await PrepareAsync(host));
+        await AssertPromotedAsync(host, record);
+    }
+
+    // ENOLCK, EOPNOTSUPP, and ENOSYS: nothing is promoted without the lock, and nothing is lost.
     [Theory]
-    [InlineData(Copying, Ending.Continues)]
-    [InlineData(Copying, Ending.FlushFails)]
-    [InlineData(Copying, Ending.Killed)]
-    [InlineData(Copied, Ending.Continues)]
-    [InlineData(Copied, Ending.FlushFails)]
-    [InlineData(Copied, Ending.Killed)]
-    [InlineData(Publishing, Ending.Continues)]
-    [InlineData(Publishing, Ending.Killed)]
-    public async Task RenameByAWorkerWithoutItsLock_IsRecoveredFromTheOriginal(
-        StoredFilePromotionStep renamedAt,
-        Ending ending)
+    [InlineData(37)]
+    [InlineData(95)]
+    [InlineData(38)]
+    public async Task StorageWithoutWorkingFileLocks_KeepsTheFileWaiting(int error)
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        File.WriteAllBytes(CleanPath(record), _content);
+        string before = DescribeStorage();
+        using WebApplicationFactory<Program> host = CreateHost();
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            Assert.Equal(0, await PrepareAsync(
+                host,
+                _ => Assert.Fail("Nothing may be promoted."),
+                disk: new FlushProbe { LockError = error }));
+            Assert.Equal(before, DescribeStorage());
+            await AssertUnfinishedAsync(host, record);
+            _time.Now += TimeSpan.FromHours(1);
+        }
+
+        Assert.Equal(1, await PrepareAsync(host));
+        await AssertPromotedAsync(host, record);
+    }
+
+    // The file that was opened loses its name before it is locked.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OriginalWithoutItsName_IsNotUsed(bool replaced)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -875,51 +1032,38 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         FileRecord record = await InsertScannedCleanAsync();
         File.WriteAllBytes(QuarantinePath(record), _content);
         File.WriteAllBytes(CleanPath(record), _content);
+        string clean = await InodeAsync(CleanPath(record));
+        byte[] other = RandomNumberGenerator.GetBytes(Size);
         using WebApplicationFactory<Program> host = CreateHost();
-        bool renamed = false;
-        void Observe(StoredFilePromotionStep step)
-        {
-            if (step == renamedAt && !renamed)
+
+        Assert.Equal(1, await PrepareAsync(
+            host,
+            _ => Assert.Fail("Nothing may be copied."),
+            disk: new FlushProbe
             {
-                renamed = true;
-                Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
-                File.Move(TemporaryPath(record), CleanPath(record), overwrite: true);
-                if (ending == Ending.Killed)
+                OnLock = () =>
                 {
-                    throw new ProcessKilled();
+                    File.Delete(QuarantinePath(record));
+                    if (replaced)
+                    {
+                        File.WriteAllBytes(QuarantinePath(record), other);
+                    }
                 }
-            }
+            }));
 
-            if (step == RemovingOriginal)
-            {
-                AssertComplete(CleanPath(record));
-            }
-        }
-
-        var disk = new FlushProbe { Failing = ending == Ending.FlushFails ? PromotionFlush.CleanArea : null, Error = 5 };
-        if (ending == Ending.Killed)
+        Assert.Equal(clean, await InodeAsync(CleanPath(record)));
+        if (replaced)
         {
-            await Assert.ThrowsAsync<ProcessKilled>(() => PrepareAsync(host, Observe, disk: disk));
-            Assert.Equal([renamedAt == Copying ? BlockSize : Size], LengthOf(CleanPath(record)));
-        }
-        else
-        {
-            Assert.Equal(
-                ending == Ending.Continues ? 1 : 0,
-                await PrepareAsync(host, Observe, disk: disk));
+            await AssertFailedAsync(host, record);
+            Assert.Equal(other, File.ReadAllBytes(QuarantinePath(record)));
+            return;
         }
 
-        Assert.True(renamed);
-        if (ending != Ending.Continues)
-        {
-            Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
-            await AssertUnfinishedAsync(host, record);
-            _time.Now += TimeSpan.FromHours(1);
-            Assert.Equal(1, await PrepareAsync(host));
-        }
-
+        // Only the clean file is left, as after an attempt that stopped before its commit.
         await AssertPromotedAsync(host, record);
     }
+
+    // ------------------------------------------------------------------ deletion meanwhile
 
     // The owner can delete the file as soon as the lock is gone.
     [Theory]
@@ -963,106 +1107,6 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         Assert.Equal(string.Empty, DescribeStorage());
         Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(record.Id))!.Status);
-    }
-
-    // The first worker lost its lock after its last comparison, so it removes the original without
-    // knowing about the second one, which is making its own copy meanwhile and fails. At every
-    // moment a complete file must have a name.
-    [Theory]
-    [InlineData(Starting, PromotionFlush.Copy)]
-    [InlineData(Copying, PromotionFlush.Copy)]
-    [InlineData(Copied, PromotionFlush.VerifiedFile)]
-    [InlineData(Publishing, PromotionFlush.VerifiedFile)]
-    [InlineData(Publishing, PromotionFlush.CleanArea)]
-    [InlineData(Published, PromotionFlush.CleanArea)]
-    [InlineData(RemovingOriginal, null)]
-    public async Task OriginalRemovedByAWorkerWithoutItsLock_NeverLeavesNoFile(
-        StoredFilePromotionStep removedAt,
-        PromotionFlush? failing)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        TryUseFilesystems(two: false);
-        FileRecord record = await InsertScannedCleanAsync();
-        File.WriteAllBytes(QuarantinePath(record), _content);
-        using WebApplicationFactory<Program> lostHost = CreateHost();
-        using WebApplicationFactory<Program> nextHost = CreateHost();
-        using var lostPause = new Pause(OriginalUnneeded);
-        Task<int> lost = Task.Run(() => PrepareAsync(lostHost, lostPause.Observe));
-        await lostPause.Reached.WaitAsync(BlockingLimit);
-        await TerminateTransactionsAsync();
-        bool removed = false;
-        void Observe(StoredFilePromotionStep step)
-        {
-            AssertComplete(CleanPath(record));
-            if (step == removedAt && !removed)
-            {
-                removed = true;
-                Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
-                lostPause.Continue();
-                AssertLostItsTransactionAsync(lost).GetAwaiter().GetResult();
-                Assert.Empty(LengthOf(QuarantinePath(record)));
-            }
-
-            AssertComplete(CleanPath(record));
-        }
-
-        var disk = new FlushProbe { Failing = failing, Error = 5 };
-        Assert.Equal(failing is null ? 1 : 0, await PrepareAsync(nextHost, Observe, disk: disk));
-
-        Assert.True(removed);
-        Assert.Equal(_content, File.ReadAllBytes(CleanPath(record)));
-        if (failing is not null)
-        {
-            Assert.Equal(1, disk.Failures);
-            await AssertUnfinishedAsync(nextHost, record);
-            _time.Now += TimeSpan.FromHours(1);
-            Assert.Equal(1, await PrepareAsync(nextHost));
-        }
-
-        await AssertPromotedAsync(nextHost, record);
-    }
-
-    // The next worker replaced the copy, and its flush failed. The first one must then not flush that
-    // copy again, nor remove the original because of its own.
-    [Theory]
-    [InlineData(Published)]
-    [InlineData(RemovingOriginal)]
-    public async Task WorkerWithoutItsLock_KeepsTheOriginal_WhenItsCopyWasReplaced(StoredFilePromotionStep lostAt)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        TryUseFilesystems(two: false);
-        FileRecord record = await InsertScannedCleanAsync();
-        File.WriteAllBytes(QuarantinePath(record), _content);
-        using WebApplicationFactory<Program> lostHost = CreateHost();
-        using WebApplicationFactory<Program> nextHost = CreateHost();
-        using var lostPause = new Pause(lostAt);
-        var lostDisk = new FlushProbe();
-        Task<int> lost = Task.Run(() => PrepareAsync(lostHost, lostPause.Observe, disk: lostDisk));
-        await lostPause.Reached.WaitAsync(BlockingLimit);
-        await TerminateTransactionsAsync();
-        int flushes = lostDisk.Flushed.Count;
-        Assert.Equal(0, await PrepareAsync(
-            nextHost,
-            disk: new FlushProbe { Failing = PromotionFlush.CleanArea, Error = 5 }));
-
-        lostPause.Continue();
-        await AssertLostItsTransactionAsync(lost);
-
-        Assert.Equal(flushes, lostDisk.Flushed.Count);
-        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
-        Assert.Equal(_content, File.ReadAllBytes(CleanPath(record)));
-        await AssertUnfinishedAsync(nextHost, record);
-        _time.Now += TimeSpan.FromHours(1);
-        Assert.Equal(1, await PrepareAsync(nextHost));
-        await AssertPromotedAsync(nextHost, record);
     }
 
     // ------------------------------------------------------------------ failed flushes
@@ -1147,7 +1191,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
                 if (step == RemovingOriginal)
                 {
                     compared = true;
-                    Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+                    AssertComplete(QuarantinePath(record));
                     Assert.NotEqual(unflushed, InodeAsync(CleanPath(record)).GetAwaiter().GetResult());
                 }
             },
@@ -1763,6 +1807,50 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         await AssertPromotedAsync(host, record);
     }
 
+    // A promotion can still hold the lock without the row lock.
+    [Fact]
+    public async Task FailedScanRetention_WaitsWhileTheOriginalIsLocked()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        DateTimeOffset expired = DateTimeOffset.UtcNow.AddDays(-2);
+        FileRecord record = NewRecord(
+            await _context.CreateOwnerAsync(),
+            FileRecordStatus.ScanFailed,
+            FileStorageState.Quarantine,
+            Size,
+            expired);
+        record.Sha256 = Convert.ToHexString(SHA256.HashData(_content)).ToLowerInvariant();
+        record.ScanCompletedAtUtc = expired;
+        record.LastScanFailureCode = ScanFailureCode.StorageError;
+        await _context.InsertAsync(record);
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        _ = StoredFileOpener.TryOpenRead(QuarantinePath(record), Size, bufferSize: 0, out FileStream? original);
+        using (original)
+        {
+            Assert.Equal(0, StorageDisk.Default.TryLock(original!.SafeFileHandle));
+
+            StorageMaintenanceReport waiting = await _context.EnforceAsync(
+                options => options.ScanFailedRetentionDays = 1,
+                host.Services);
+
+            Assert.Equal(0, waiting.TotalResolved);
+            Assert.Equal(1, waiting.Detected(StorageFinding.UnverifiableEntry));
+            AssertComplete(QuarantinePath(record));
+        }
+
+        StorageMaintenanceReport released = await _context.EnforceAsync(
+            options => options.ScanFailedRetentionDays = 1,
+            host.Services);
+        Assert.Equal(1, released.Resolved(StorageFinding.ExpiredFailedScan));
+        Assert.Equal(string.Empty, DescribeStorage());
+    }
+
     [Fact]
     public async Task Maintenance_CountsLeftoversTowardTheCircuitBreaker()
     {
@@ -2113,9 +2201,20 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
 
         public Action OnFailure { get; init; } = () => { };
 
+        // Runs before the original is locked.
+        public Action OnLock { get; init; } = () => { };
+
+        public int? LockError { get; init; }
+
         public int Failures { get; private set; }
 
         public List<PromotionFlush> Flushed { get; } = [];
+
+        public override int TryLock(SafeFileHandle handle)
+        {
+            OnLock();
+            return LockError ?? base.TryLock(handle);
+        }
 
         public override void Flush(SafeFileHandle handle)
         {
