@@ -61,6 +61,26 @@ public static class StoredFilePromotion
     // The smallest unit that can be missing after a power loss. Divides the copy buffer size.
     private const int FilesystemBlockSize = 4096;
 
+    // Returns the errno if an error of the operating system concerns, or may concern, all of storage:
+    // no permission (EPERM, EACCES), an I/O error (EIO), a full disk or quota (ENOSPC, EDQUOT), or a
+    // read-only filesystem (EROFS). A promotion then waits. Returns null for everything else, also for
+    // unknown codes.
+    //
+    // Some of these can also concern one file, for example a bad sector in the original. Waiting is
+    // still right: the clean result and the bytes stay, and other files are promoted meanwhile. A
+    // filesystem without hard links never gets better by waiting, although it reports EPERM.
+    public static int? GetStorageError(Exception exception)
+    {
+        if (exception is HardLinksNotSupportedException)
+        {
+            return null;
+        }
+
+        // .NET reports missing permission with the errno in the inner exception.
+        Exception? error = exception is UnauthorizedAccessException ? exception.InnerException : exception;
+        return error?.HResult is int code and (1 or 5 or 13 or 28 or 30 or 122) ? code : null;
+    }
+
     // Copies the original and gives the copy its final name. Returns the open copy, which the caller
     // closes. A copy of an earlier attempt that already has the name is replaced in one step, because
     // nothing shows whether it is on disk: flushing it again could succeed although an earlier flush

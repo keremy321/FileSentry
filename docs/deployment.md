@@ -239,9 +239,10 @@ curl --fail http://127.0.0.1:8080/health/ready
   or unknown` later.
 - **Clean files that cannot be stored.** The API logs `Clean storage does not allow hard links` at
   startup, and `Promotion of clean-scanned file ... was deferred` while files wait because of low
-  space, unreadable storage, a failed flush to disk, a file lock, or an original in quarantine that
-  cannot be removed. The second message appears at most every 10 minutes for each cause and names one
-  file, although more can be waiting. Neither changes readiness.
+  space, storage that is read-only, unreadable, or has an I/O error, missing permission, a failed
+  flush to disk, a file lock, or an original in quarantine that cannot be removed. The files continue
+  without a new scan when the cause is gone. The second message appears at most every 10 minutes for
+  each cause and names one file, although more can be waiting. Neither changes readiness.
 - **Age of the virus signatures.** Failed updates do not change readiness. This prints the version and
   date:
 

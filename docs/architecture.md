@@ -358,9 +358,32 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   original directly before the removal, so a directory that is replaced in between does not matter.
 - **Waiting instead of failing.** Too little space defers a promotion (see
   [Storage capacity](#storage-capacity)). Unreadable content defers it too, if a file may already
-  be in clean storage, and so do a failed flush and an original that cannot be locked or removed.
-  The record then stays `Scanning`, no scan attempt is used, and the delays grow up to the
-  configured maximum.
+  be in clean storage, and so do a failed flush, an original that cannot be locked or removed, and
+  storage that cannot be used (see the next point). The record then stays `Scanning`, no scan
+  attempt is used, and the delays grow up to the configured maximum.
+- **Storage that cannot be used.** Errors that concern all of storage say nothing about the file, so
+  it waits until they are over. The error code of the operating system decides:
+
+  | Error | Promotion |
+  |---|---|
+  | `EROFS` (30): read-only filesystem | Waits |
+  | `EACCES` (13), `EPERM` (1): no permission | Waits |
+  | `EIO` (5): I/O error | Waits |
+  | `ENOSPC` (28), `EDQUOT` (122): disk or quota full | Waits |
+  | Quarantine or clean storage is missing or cannot be searched | Waits |
+  | Any code from a failed flush | Waits, see "Failed flushes" |
+  | No hard links: `EPERM`, `EMLINK` (31), `ENOSYS` (38), or `EOPNOTSUPP` (95) from the link | Fails |
+  | Every other code | Fails |
+  | No code: wrong size or content, a replaced or missing file | Fails |
+  | One stored file cannot be opened, but its area is usable | Waits only if quarantine is unreadable and clean storage has an entry, or if nothing is in quarantine |
+
+  "Fails" means `StorageError` or `FileMissing`, with the usual bounded scan attempts. An unusable
+  area is recognised by looking up a new random name in it: only a usable area confirms that the name
+  does not exist. `EIO`, `EACCES`, and `EPERM` can also concern one file, for example a bad sector in
+  the original. That file waits too, possibly until its owner deletes it. It keeps its bytes and its
+  charge, and it holds up no other file: the batch continues, and each file is tried at most once per
+  delay. A filesystem never gets hard links by waiting, so the owner gets a final status instead. The
+  errors are logged with their code.
 - **Bounds.** A normal promotion reads the original once and the copy once, at most 10 MiB each.
   Recovery reads the original up to three times and an older copy once. Every attempt writes a new
   copy, also while the original cannot be removed. An older copy, the new one, and the original
@@ -371,8 +394,8 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
 - **Hard links.** Clean storage must support them, as the usual Linux filesystems (ext4, XFS,
   Btrfs, ZFS, tmpfs) do. The API tries it with an empty file at startup, removes only the names
   it created, and logs an error if it fails. There is no fallback, because a rename could replace an
-  existing file. Other operating systems use a normal move for step 4 and compare no file
-  identities; they are not deployment targets.
+  existing file, so clean files end as `ScanFailed`. Other operating systems use a normal move for
+  step 4 and compare no file identities; they are not deployment targets.
 
 If an incomplete copy cannot be removed, or its promotion is never resumed, it stays under its
 temporary name. Owner deletion and infected cleanup remove it together with the other copies. Storage

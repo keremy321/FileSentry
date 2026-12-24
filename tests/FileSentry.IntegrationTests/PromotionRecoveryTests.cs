@@ -1422,6 +1422,137 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         await AssertPromotedAsync(host, record);
     }
 
+    // ------------------------------------------------------------------ storage that cannot be used
+
+    public static TheoryData<int, StoredFilePromotionStep> StorageErrorCodes()
+    {
+        var data = new TheoryData<int, StoredFilePromotionStep>();
+        // EPERM, EIO, EACCES, ENOSPC, EROFS, and EDQUOT.
+        foreach (int error in new[] { 1, 5, 13, 28, 30, 122 })
+        {
+            foreach (StoredFilePromotionStep step in new[] { Starting, Copying, Publishing, RemovingOriginal })
+            {
+                data.Add(error, step);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(StorageErrorCodes))]
+    public async Task ErrorOfAllOfStorage_KeepsTheFileWaiting_WithoutAScan(int error, StoredFilePromotionStep failingAt)
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        // More often than a scan is retried.
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            Assert.Equal(0, await PrepareAsync(host, FailAt(failingAt, error)));
+
+            await AssertUnfinishedAsync(host, record);
+            Assert.False(await TryClaimAsync(host));
+            Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+            Assert.Empty(LengthOf(TemporaryPath(record)));
+            Assert.Equal(0, Guard(host).ReservedBytes);
+            Assert.Equal(failingAt == RemovingOriginal ? Size : 0, Guard(host).Uncharged.CurrentBytes);
+            _time.Now += TimeSpan.FromHours(1);
+        }
+
+        Assert.Equal(1, await PrepareAsync(host));
+        await AssertPromotedAsync(host, record);
+    }
+
+    // EINTR, EAGAIN, EBUSY, EINVAL, EMFILE, EOPNOTSUPP, and EUCLEAN. Having waited for another error
+    // before makes no difference.
+    [Theory]
+    [InlineData(4)]
+    [InlineData(11)]
+    [InlineData(16)]
+    [InlineData(22)]
+    [InlineData(24)]
+    [InlineData(95)]
+    [InlineData(117)]
+    public async Task OtherErrorCode_FailsThePromotion_AlsoAfterAStorageError(int error)
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        Assert.Equal(0, await PrepareAsync(host, FailAt(Copying, 30)));
+        _time.Now += TimeSpan.FromHours(1);
+
+        Assert.Equal(1, await PrepareAsync(host, FailAt(Copying, error)));
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+    }
+
+    // Waiting would never end, so the owner gets a final status. EPERM alone would wait.
+    [Fact]
+    public async Task CleanStorageWithoutHardLinks_FailsThePromotion()
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        Assert.Equal(1, await PrepareAsync(host, step =>
+        {
+            if (step == Publishing)
+            {
+                throw new HardLinksNotSupportedException(1);
+            }
+        }));
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+    }
+
+    // Waiting is no verification: what is in quarantine afterwards is checked like the first time.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OriginalChangedWhileItsPromotionWaited_IsNotPromoted(bool removed)
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        _ = host.Services;
+        SetDirectoryMode(CleanRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.Equal(0, await PrepareAsync(host));
+        }
+        finally
+        {
+            RestoreDirectoryMode(CleanRoot);
+        }
+
+        byte[] damaged = [.. _content];
+        damaged[^1] ^= 1;
+        File.Delete(QuarantinePath(record));
+        if (!removed)
+        {
+            File.WriteAllBytes(QuarantinePath(record), damaged);
+        }
+
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(1, await PrepareAsync(host));
+
+        await AssertFailedAsync(host, record, removed ? ScanFailureCode.FileMissing : ScanFailureCode.StorageError);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(CleanRoot));
+    }
+
     // ------------------------------------------------------------------ original and permissions
 
     [Fact]
@@ -1465,7 +1596,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         try
         {
             // The copy can then neither get its final name nor be removed.
-            Assert.Equal(1, await PrepareAsync(host, step =>
+            Assert.Equal(0, await PrepareAsync(host, step =>
             {
                 if (step == Copied)
                 {
@@ -1478,10 +1609,14 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
             RestoreDirectoryMode(CleanRoot);
         }
 
-        await AssertFailedAsync(host, record);
+        await AssertUnfinishedAsync(host, record);
         Assert.Equal([Size], LengthOf(TemporaryPath(record)));
         Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
         Assert.Equal(Size, Guard(host).Uncharged.CurrentBytes);
+
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(1, await PrepareAsync(host));
+        await AssertPromotedAsync(host, record);
     }
 
     [Fact]
@@ -2013,6 +2148,16 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         }
     };
 
+    // As .NET reports it: missing permission has its own exception type.
+    private static StoredFilePromotionObserver FailAt(StoredFilePromotionStep failingAt, int error) => step =>
+    {
+        if (step == failingAt)
+        {
+            var exception = new IOException("Simulated storage error.", error);
+            throw error is 1 or 13 ? new UnauthorizedAccessException("Simulated.", exception) : exception;
+        }
+    };
+
     private static StorageCapacityGuard Guard(WebApplicationFactory<Program> host) =>
         host.Services.GetRequiredService<StorageCapacityGuard>();
 
@@ -2076,11 +2221,14 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         await AssertNotServedAsync(host, record);
     }
 
-    private async Task AssertFailedAsync(WebApplicationFactory<Program> host, FileRecord record)
+    private async Task AssertFailedAsync(
+        WebApplicationFactory<Program> host,
+        FileRecord record,
+        ScanFailureCode expectedCode = ScanFailureCode.StorageError)
     {
         FileRecord current = (await _context.LoadRecordAsync(record.Id))!;
         Assert.Equal(FileRecordStatus.ScanFailed, current.Status);
-        Assert.Equal(ScanFailureCode.StorageError, current.LastScanFailureCode);
+        Assert.Equal(expectedCode, current.LastScanFailureCode);
         Assert.Equal(FileStorageState.Quarantine, current.StorageState);
         await AssertNotServedAsync(host, record);
     }

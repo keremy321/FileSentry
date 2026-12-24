@@ -535,6 +535,25 @@ public sealed class FileScanWorkflowService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            int? storageError = StoredFilePromotion.GetStorageError(exception);
+            if (storageError is not null || !AreAreasAvailable())
+            {
+                DeferPromotion(record, attempt, now);
+                logger.Log(
+                    capacityGuard.WarningFilter.GetLevel(
+                        $"promotion-storage-{storageError}",
+                        LogLevel.Error,
+                        LogLevel.Debug),
+                    "Promotion of clean-scanned file {FileRecordId} was deferred because storage cannot be used ({ExceptionType}, error {ErrorCode}). Quarantine={QuarantineStatus}, Clean={CleanStatus}. CorrelationId={CorrelationId}",
+                    record.Id,
+                    exception.GetType().Name,
+                    storageError ?? exception.HResult,
+                    quarantine,
+                    clean,
+                    record.CorrelationId);
+                return FinalizationOutcome.PromotionUnreadable;
+            }
+
             // A retry scans the quarantined file again, so it needs one that is not known to be
             // missing. Without it, only confirmed absence in both areas means missing.
             bool quarantineAbsent = IsAbsent(storagePaths.GetQuarantinePath, record.StorageName);
@@ -851,9 +870,9 @@ public sealed class FileScanWorkflowService(
 
     // The clean result is already stored with the completed attempt, so the record stays in
     // Scanning with its bytes where they are and charged, and recovery retries the promotion
-    // when it is due, also after a restart. Neither a shortage of space nor stored content that
-    // cannot be read for now is a scan failure: it uses up no scan attempt and can never become
-    // a terminal ScanFailed.
+    // when it is due, also after a restart. Neither a shortage of space nor storage or stored
+    // content that cannot be used for now is a scan failure: it uses up no scan attempt and can
+    // never become a terminal ScanFailed.
     private void DeferPromotion(FileRecord record, ScanAttempt attempt, DateTimeOffset now)
     {
         // Doubles the time since the scan completed, within the configured retry delays.
@@ -1011,6 +1030,15 @@ public sealed class FileScanWorkflowService(
         }
     }
 
+    // An area that is missing or cannot be searched makes every file in it look unreadable, without an
+    // error code. In a usable one, a name that was never given to a file is confirmed to be absent.
+    private bool AreAreasAvailable()
+    {
+        string unusedName = storagePaths.CreateStorageName(Guid.NewGuid());
+        return IsAbsent(storagePaths.GetQuarantinePath, unusedName)
+            && IsAbsent(storagePaths.GetCleanPath, unusedName);
+    }
+
     // True only for confirmed absence; an error never looks like a missing file.
     private static bool IsAbsent(Func<string, string> getPath, string storageName)
     {
@@ -1075,8 +1103,8 @@ public sealed class FileScanWorkflowService(
         // Clean storage lacks space.
         PromotionDeferred,
 
-        // Stored content could not be read, locked, flushed, or removed. This says nothing about the
-        // next file.
+        // Storage or stored content could not be used: read, written, locked, flushed, or removed. The
+        // next file is still tried, because the cause can be this one.
         PromotionUnreadable
     }
 }
