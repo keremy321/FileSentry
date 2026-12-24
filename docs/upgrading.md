@@ -34,7 +34,8 @@ The README explains them under [Storage quotas](../README.md#storage-quotas) and
 
 The Docker volumes must be on a filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS. This is
 normal for Docker on Linux. Without hard links, every clean file ends as `ScanFailed`. If the
-filesystem cannot flush files and directories (`fsync`), every upload is rejected.
+filesystem cannot flush files and directories (`fsync`), every upload is rejected. File locks (`flock`)
+must work too; without them, clean files stay in `Scanning`.
 
 The disk must hold the backup, a second copy of all files, and the minimum free space at the same
 time. Compare the size of the files with the free space:

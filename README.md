@@ -678,11 +678,13 @@ workflow uses `pull_request_target` or repository secrets.
 
 | Workflow | What it enforces |
 |---|---|
-| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
+| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. The job `Clean install` follows the documented installation on an empty Compose project, with a real scan. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
 | `security.yml` | Gitleaks over full history including merge diffs (any finding fails, and a scan that covers no commits fails); Trivy configuration scan (any misconfiguration fails, and the Dockerfile must be covered); Trivy API-image scan (fixable HIGH/CRITICAL vulnerabilities or any embedded secret fails, and OS and application dependency coverage is required). Runs weekly as well. |
 | `codeql.yml` | CodeQL C# `security-extended` analysis built with the pinned SDK, on pushes, pull requests, and weekly. |
 | `release-candidate.yml` | A dry run of the container release for pull requests that change the release files: tests of the release scripts, one image build, scan, SBOM, and a publication to a local registry. The owner can also start it by hand to publish a release candidate. |
 | `release.yml` | Runs only for `v*` tags. Promotes the verified candidate of the tagged commit and creates a draft release. See [Releasing](docs/releasing.md). |
+| `upgrade.yml` | Installs v1.0.0, follows `docs/upgrading.md`, checks the data, and rolls back. A second job restores a backup of the current version, following `docs/backup-restore.md`. Runs weekly, on demand, and when related files change. |
+| `nuget-preview.yml` | Tests the client package and publishes a preview after the owner approves. See [docs/releasing-client.md](docs/releasing-client.md). |
 
 Dependabot (`.github/dependabot.yml`) proposes weekly updates for NuGet, the .NET SDK,
 GitHub Actions, the Dockerfile base images, and the Compose images. PostgreSQL major
@@ -691,9 +693,9 @@ refreshes the digest of the pinned tag, because it cannot order `_base` tags; ne
 versions, and the scanner images in `security.yml`, are updated manually.
 
 CodeQL alerts are reported to code scanning but do not fail the workflow. A `main`
-ruleset requires pull requests, all six workflow checks on an up-to-date branch,
-resolved conversations, and code-scanning results without high or higher security
-alerts, and blocks force pushes and deletion.
+ruleset requires pull requests, six checks on an up-to-date branch (all jobs of the first
+three workflows except `Clean install`), resolved conversations, and code-scanning results
+without high or higher security alerts, and blocks force pushes and deletion.
 
 ## Limitations and residual risk
 

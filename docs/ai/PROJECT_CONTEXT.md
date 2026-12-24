@@ -29,7 +29,8 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu: build/test, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; Dependabot |
+| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; Dependabot |
+| Distribution | Workflows for GHCR and NuGet, each behind the owner's approval; nothing published yet |
 
 ## Repository layout
 
@@ -37,20 +38,29 @@ The primary design rule is:
 FileSentry/
 |-- .github/
 |   |-- dependabot.yml
-|   |-- scripts/          (NuGet audit and Trivy policy gates)
-|   `-- workflows/        (ci.yml, codeql.yml, security.yml)
+|   |-- scripts/          (audit and scan gates, container and client release checks)
+|   `-- workflows/        (CI, scans, upgrade test, container and client release)
 |-- deploy/
 |   |-- .env.example
-|   `-- docker-compose.yml
+|   |-- docker-compose.yml
+|   |-- docker-compose.published.yml
+|   `-- nginx/
 |-- docs/
 |   |-- ai/
 |   |-- architecture.md
+|   |-- backup-restore.md
 |   |-- demo.md
+|   |-- deployment.md
 |   |-- PROJECT_PLAN.md
-|   `-- threat-model.md
+|   |-- release-notes/
+|   |-- releasing.md
+|   |-- releasing-client.md
+|   |-- threat-model.md
+|   `-- upgrading.md
 |-- examples/
 |   |-- FileSentry.AspNetExample/
 |   `-- FileSentry.ConsoleExample/
+|-- scripts/              (clean installation, upgrade, and restore tests)
 |-- src/FileSentry.Api/
 |-- src/FileSentry.Client/
 |-- tests/
@@ -110,8 +120,8 @@ after a crash.
 ### Storage maintenance
 
 A second in-process background service reconciles records with temp, quarantine,
-and clean bytes. It removes uncharged state (expired temp files, orphaned bytes, and
-old deleted records) and, only when retention is enabled, the charged bytes of
+and clean bytes. It removes uncharged state (expired temp files, orphaned bytes, copies
+left by interrupted promotions, and old deleted records) and, only when retention is enabled, the charged bytes of
 expired failed scans after verifying them. It runs
 `ReportOnly` unless `StorageMaintenance:Mode` is exactly `Enforce`, and only one run
 executes at a time across processes. See the README "Storage maintenance" section
@@ -183,7 +193,8 @@ queries so cross-owner identifiers behave like missing records.
 
 Requests receive a validated or generated `X-Correlation-ID`. Authentication and
 upload endpoints use separate startup-validated fixed-window rate-limit policies;
-uploads are partitioned by authenticated user ID. Each owner may also have only a few
+uploads are partitioned by authenticated user ID, and authentication by client address
+(IPv6 per /64). Forwarded addresses count only from proxies listed in `TrustedProxies`. Each owner may also have only a few
 unfinished uploads at once (`429 UPLOAD_CONCURRENCY_LIMITED`), and each upload body has a
 total time limit (`408 UPLOAD_TIMEOUT`). Uploads that do not fit the server-wide capacity
 limit get `507 STORAGE_CAPACITY_EXCEEDED`.
@@ -260,6 +271,19 @@ configured stable passwordless service owner before starting the API.
     quarantine, and resumes later without a rescan.
 17. Pagination cursors only mark a position. The owner always comes from the
     authenticated caller.
+18. Scans, promotions, and downloads open stored files only through `StoredFileOpener`, which
+    checks the opened file. A file that cannot be read is never treated as missing.
+19. A promotion locks the opened original (`flock`), because a worker that lost its database
+    lock can still be running. As long as the original exists, every attempt makes and flushes
+    its own copy, `<storage name>.promoting`. It gets its final name with a hard link, which
+    never replaces anything, or with one rename over an older copy that is complete or an
+    unfinished part of the same content. The original is removed only after the file in clean
+    storage was verified again. Files with other content are kept.
+20. An upload is flushed to disk before its database commit and response. A failed flush
+    (`fsync`) of a stored file is always a failure, and storage must support hard links, file
+    locks, and flushing.
+21. Forwarded headers are ignored unless the sender is a configured proxy, and the API does
+    not start with `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`.
 
 ## Current verified state
 
@@ -274,7 +298,10 @@ and ASP.NET integration examples, release-ready preview package metadata and doc
 per-owner storage quotas, a server-wide storage capacity limit, file-list paging and
 quota usage, storage maintenance with opt-in retention, adversarial tests,
 and hardened GitHub Actions CI with CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit,
-and Dependabot. `main` is
+and Dependabot. The release-readiness work added recoverable promotion, uploads flushed to
+disk, checked opening of stored files, trusted proxies, tests of the clean
+installation, the upgrade from v1.0.0, and a restore, operating guides, and release workflows that have not published
+anything yet. `main` is
 protected by a ruleset requiring the six CI and security checks plus code-scanning
 results. The current goal is the v1.1.0 release; see `docs/ai/CURRENT_TASK.md`.
 
