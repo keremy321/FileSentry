@@ -8,8 +8,8 @@ setup](../README.md#clean-clone-setup) first.
 
 ```powershell
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps
-Invoke-WebRequest http://localhost:5029/health/live
-Invoke-WebRequest http://localhost:5029/health/ready
+Invoke-WebRequest http://localhost:8080/health/live
+Invoke-WebRequest http://localhost:8080/health/ready
 ```
 
 Expected: PostgreSQL and ClamAV are running, liveness succeeds, and readiness
@@ -26,7 +26,7 @@ Choose a small valid PDF, PNG, JPEG, or DOCX no larger than 10 MiB:
 
 ```powershell
 $upload = Invoke-RestMethod -Method Post -Headers $headers `
-    -Uri 'http://localhost:5029/api/v1/files' `
+    -Uri 'http://localhost:8080/api/v1/files' `
     -Form @{ file = Get-Item 'C:\path\to\clean-sample.pdf' }
 $upload
 ```
@@ -38,7 +38,7 @@ $fileId = $upload.fileId
 do {
     Start-Sleep -Seconds 1
     $metadata = Invoke-RestMethod -Headers $headers `
-        -Uri "http://localhost:5029/api/v1/files/$fileId"
+        -Uri "http://localhost:8080/api/v1/files/$fileId"
     $metadata.status
 } while ($metadata.status -in @('PendingScan', 'Scanning'))
 ```
@@ -47,7 +47,7 @@ Expected: `PendingScan`/`Scanning` transitions to `Clean`. Download then succeed
 
 ```powershell
 Invoke-WebRequest -Headers $headers `
-    -Uri "http://localhost:5029/api/v1/files/$fileId/download" `
+    -Uri "http://localhost:8080/api/v1/files/$fileId/download" `
     -OutFile '.\verified-download.pdf'
 ```
 

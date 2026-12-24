@@ -4,8 +4,8 @@ FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NE
 Core, PostgreSQL, ClamAV, and Docker.
 
 **Status:** v1.0.0 is released. The v1.1 deployment, client SDK, integration-example,
-storage-quota, supply-chain, and storage-maintenance work is merged but unreleased. The
-current goal is the v1.1.0 release, described in `docs/ai/CURRENT_TASK.md`.
+storage-quota, supply-chain, storage-maintenance, and release-readiness work is merged but
+unreleased. The current goal is the v1.1.0 release, described in `docs/ai/CURRENT_TASK.md`.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -28,7 +28,7 @@ through owner-protected endpoints.
 - ASP.NET Core API targeting the SDK pinned in `global.json`;
 - PostgreSQL 17 with EF Core migrations and Identity-backed GUID users;
 - registration, login, short-lived JWT bearer tokens, password policy, lockout, and
-  per-IP authentication rate limiting;
+  authentication rate limiting per client address;
 - liveness and PostgreSQL/ClamAV readiness checks;
 - full Docker Compose stack for the non-root API/worker, migrations, private
   PostgreSQL/ClamAV dependencies, and persistent upload storage.
@@ -120,6 +120,24 @@ through owner-protected endpoints.
 - opt-in file-list paging with its index migration, a quota usage endpoint, and SDK
   support in a separate interface.
 
+### v1.1.0 release readiness
+
+- repeatable tests of the clean installation and of the upgrade from v1.0.0 with rollback;
+- guides for deployment behind a reverse proxy, backup, restore, and upgrade;
+- one function that opens stored files for scanning, promotion, and download, and checks the
+  opened file instead of only its path;
+- promotion that copies, verifies, and flushes before the original is removed, and that
+  continues after an interruption at any point;
+- uploads flushed to disk before they are confirmed;
+- forwarded client addresses accepted only from configured proxies, and IPv6 rate limits per
+  /64 network;
+- quieter default logging and a size limit for container logs.
+
+### v1.1.0 distribution
+
+- workflows that build the API image once and publish exactly the scanned bytes to GHCR, and
+  that publish the NuGet preview, each only after the owner approves. Nothing is published yet.
+
 ## Architecture and trust boundaries
 
 The API and background worker are one deployable process. PostgreSQL is authoritative
@@ -205,9 +223,10 @@ grows.
 
 ### Current phase: v1.1.0 release
 
-The work is split into GitHub issues #25 to #34, plus #39 and #40, across three
-milestones: core changes (complete), release readiness, and distribution. `docs/ai/CURRENT_TASK.md` gives the order and the
-decisions, and each issue holds its own scope and acceptance criteria.
+The work is split into GitHub issues across three milestones: core changes and release
+readiness (both complete), and distribution. Only the final verification and the release
+itself (#34) are left. `docs/ai/CURRENT_TASK.md` gives the decisions, and each issue holds
+its own scope and acceptance criteria.
 
 ### After v1.1.0
 
@@ -296,6 +315,9 @@ Accepted or unverified risks:
   charged as `MissingBytes` until the owner deletes it.
 - A verified record whose removal keeps failing uses part of the action limit on every
   run and can delay newer records.
+- Storage must support hard links, file locks, and flushing (`fsync`) of files and
+  directories. A real power loss, a filesystem without hard links, and filesystems other than
+  ext4 and tmpfs were not tested.
 - Links above the storage area directories are not checked, and a same-size file with the
   same modification time can replace verified bytes after hashing. Both require local
   write access to private storage.
@@ -306,15 +328,13 @@ Accepted or unverified risks:
 
 Follow-ups:
 
-- Apply non-following, single-link, regular-file checks to the scanner, download, and
-  promotion paths, validate opened file descriptors (L7), and replace the `File.Exists`
-  checks in clean finalization and stored-bytes handling. Issue #31 covers this.
-- Recover clean files after a move between volumes was interrupted. Issue #40 covers this.
 - Check for new ClamAV versions by hand. Dependabot refreshes the pinned digest but cannot
   propose a new `_base` version.
+- If clean storage is read-only while a clean-scanned file is moved, the move uses up the scan
+  attempts and can end as `ScanFailed`. Nothing is lost or served, but waiting would be better.
+- Open a storage directory before a file gets its name in it, so that its flush also reports an
+  error that another process saw first. Not expected on the supported filesystems.
 - Show the paging parameters and error responses in the development OpenAPI document.
-- Say in the upgrade guide (#29) that the paging index briefly blocks writes while it is
-  built, and in the release notes (#34) that `limit` and `cursor` now have an effect.
 - Add optional, operator-approved repair of misplaced or unpromoted copies.
 - Add maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
   and directory-handle-relative deletion.

@@ -6,7 +6,7 @@ setting for [quotas](../README.md#storage-quotas), [capacity](../README.md#stora
 [maintenance](../README.md#storage-maintenance); this guide only adds what matters in production.
 
 Backups are described in the [backup and restore guide](backup-restore.md), and updates in
-`docs/upgrading.md`. Kubernetes, cloud services, and more than one API process are not supported.
+[docs/upgrading.md](upgrading.md). Kubernetes, cloud services, and more than one API process are not supported.
 
 ```text
 Internet --443/TLS--> nginx --127.0.0.1:8080--> API --private network--> PostgreSQL, ClamAV
@@ -239,8 +239,9 @@ curl --fail http://127.0.0.1:8080/health/ready
   or unknown` later.
 - **Clean files that cannot be stored.** The API logs `Clean storage does not allow hard links` at
   startup, and `Promotion of clean-scanned file ... was deferred` while files wait because of low
-  space or unreadable storage. The second message appears at most every 10 minutes for each cause
-  and names one file, although more can be waiting. Neither changes readiness.
+  space, unreadable storage, a failed flush to disk, or a file lock. The second message appears at
+  most every 10 minutes for each cause and names one file, although more can be waiting. Neither
+  changes readiness.
 - **Age of the virus signatures.** Failed updates do not change readiness. This prints the version and
   date:
 
