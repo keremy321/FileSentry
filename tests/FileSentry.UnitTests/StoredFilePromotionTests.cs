@@ -37,6 +37,7 @@ public sealed class StoredFilePromotionTests : IDisposable
                 (StoredFilePromotionStep.Copying, false),
                 (StoredFilePromotionStep.Copying, false),
                 (StoredFilePromotionStep.Copied, false),
+                (StoredFilePromotionStep.Publishing, false),
                 (StoredFilePromotionStep.Published, true)
             ],
             finalNameExists);
@@ -277,7 +278,7 @@ public sealed class StoredFilePromotionTests : IDisposable
     private async Task<bool> CopyAsync(StoredFilePromotionObserver? observer = null)
     {
         await using FileStream original = OpenOriginal();
-        return await StoredFilePromotion.TryCopyAsync(
+        await using FileStream? copy = await StoredFilePromotion.TryCopyAsync(
             original,
             TemporaryPath,
             FinalPath,
@@ -286,6 +287,7 @@ public sealed class StoredFilePromotionTests : IDisposable
             StorageDisk.Default,
             observer,
             CancellationToken.None);
+        return copy is not null;
     }
 
     private async Task<bool> RemoveIncompleteAsync()

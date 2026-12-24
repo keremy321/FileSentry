@@ -274,8 +274,10 @@ While it runs, the worker holds the record's row lock. The steps are:
    application, and gets the original's permissions at the end.
 3. Compare size and SHA-256 with the record, and flush the copy to disk.
 4. Link the open copy to its final name, then remove the temporary name. The link is one step
-   that fails if anything already has the final name.
-5. Open the file in clean storage again, verify its SHA-256, and flush it and the directory.
+   that fails if anything already has the final name. If that is a complete copy of an earlier
+   attempt, with the recorded SHA-256, one rename replaces it instead. Anything else stays.
+5. Open the file in clean storage again, check that it is this copy, verify its SHA-256, and flush it
+   and the directory.
 6. Remove the original, but only if the final name still belongs to the file verified in step 5,
    that file is not the original itself, and the name in quarantine still belongs to the file that
    was copied. Then flush that directory.
@@ -286,11 +288,10 @@ The state in storage after an interruption decides what the next attempt does:
 | Interrupted | In storage | Next attempt |
 |---|---|---|
 | Before or during the copy (1-3) | Original, possibly an incomplete temporary copy | Verifies the original, removes the temporary copy, copies again |
-| After the copy, before its final name (4) | Original, complete temporary copy | The same |
+| After the copy, before its final name (4) | Original, complete temporary copy, possibly an older complete copy | The same |
 | Between the final name and the removal of the temporary one (4) | Original, one copy with two names | Removes the temporary name, then as below |
-| Before the original is removed (5-6) | Original, complete copy | Verifies both, removes the original |
-| After the original is removed, before the commit (7) | Complete copy | Verifies it |
-| A flush failed (3, 5) | Original, no copy or a complete one | Verifies the original, removes the copy, copies again |
+| Before the original is removed, or a flush failed (5-6) | Original, complete copy | Makes a new copy, replaces the old one, removes the original |
+| After the original is removed, before the commit (7) | Complete copy | Verifies and flushes it |
 
 The record stays `Scanning`, charged once, and not downloadable until the commit. The existing
 recovery of completed scan attempts starts the next attempt, without a new scan.
@@ -300,29 +301,42 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   This relies on the filesystem and the disk keeping what they confirmed as flushed.
 - **Failed flushes.** If the copy, the verified file, or the directory of clean storage cannot be
   flushed, the original stays and the promotion is deferred, as described below, however often this
-  happens. The failure is stored with the scan attempt, whose result stays `Clean`. So the next
-  attempt makes a new copy instead of flushing the old one again. While the old one cannot be
-  removed or a new one cannot be written, for example because the filesystem became read-only, the
-  promotion waits as well. The last flush, of quarantine after the original was removed, is the
-  exception: its failure is only logged, because the clean file is on disk by then. At worst a power
-  loss brings the original back, and maintenance reports it.
-- **Why no rename.** Even on one volume, a rename would move whatever has the original's name at
-  that moment. The copy reads the file that was checked, so an entry that is swapped in is never
-  promoted and, if it is a FIFO, cannot block the worker. The cost is one more write of at most
-  10 MiB, whose space was always reserved.
+  happens. The next attempt never flushes the old copy again: as long as the original exists, every
+  attempt makes its own copy. This does not depend on a record of the failure, which can be lost if
+  the database is on the same disk. The failure is still stored with the scan attempt, whose result
+  stays `Clean`, so that later errors of the operating system defer the promotion too, for example
+  because the filesystem became read-only. The last flush, of quarantine after the original was
+  removed, is the exception: its failure is only logged, because the clean file is on disk by then.
+  At worst a power loss brings the original back, and maintenance reports it.
+- **Replacing an older copy.** The new copy is complete and flushed before one rename puts it in
+  place, so a complete file has the final name at every moment. This matters for a worker that lost
+  its database connection after its last comparison and still removes the original. Directly before
+  the rename, the final name must belong to the file that was just verified, which must not be the
+  original, and the temporary name to the new copy. A worker whose copy was replaced does not
+  remove the original. Between the comparison and the rename an entry can still change: through
+  another program with write access to private storage, or if this worker lost its connection and
+  the next one starts a copy under the same temporary name at that moment. The original still exists
+  then, unless a third worker without a connection removes it in the same moment.
+- **Only the clean file is left.** Then there is nothing to copy from, so it is verified and flushed
+  again. The attempt that removed the original had flushed it successfully.
+- **Why the original is not renamed.** Even on one volume, a rename would move whatever has the
+  original's name at that moment. The copy reads the file that was checked, so an entry that is
+  swapped in is never promoted and, if it is a FIFO, cannot block the worker. The cost is one more
+  write of at most 10 MiB, whose space was always reserved.
 - **Other content is kept.** Older versions copied directly to the final name. A file there is
   removed only if the original is verified and the file is shorter than, and equal to the beginning
-  of, the original. A complete copy is accepted. Everything else makes the promotion fail with
-  `StorageError`, and every file stays. The same happens when the original was replaced.
+  of, the original. A complete copy is replaced as described above. Everything else makes the
+  promotion fail with `StorageError`, and every file stays. The same happens when the original was
+  replaced.
 - **Leftover temporary copies.** They are compared before they are removed. Every 4 KiB block must
   equal the original's or be all zeros, which a power loss can leave. Anything else was not written
-  by a promotion of this file: it stays, and the promotion fails, or only logs a warning if clean
-  storage already has the complete file.
+  by a promotion of this file: it stays, and the promotion fails, because no copy can be made. It
+  only logs a warning if the complete file in clean storage is the only one left.
 - **Several workers.** The row lock allows one promotion per file. A worker that loses its
   database connection while it copies can continue for a moment. The next worker removes the
   temporary name first, and a file without a name can no longer be linked. So the old copy is not
-  published. If it was published just before that, the next worker verifies and uses it. Either way
-  the same verified content is published once. Owner deletion removes the temporary name before the
+  published. If it was published just before that, the next worker replaces it with its own. Either
+  way the same verified content has the final name. Owner deletion removes the temporary name before the
   final one for the same reason. One case remains: a worker that lost its connection after opening
   the original, but before creating the copy, can still finish a copy of a
   file that its owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
@@ -336,8 +350,12 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   be in clean storage, and so do a failed flush and an original that cannot be removed. The record
   then stays `Scanning`, no scan attempt is used, and the delays grow up to the configured maximum.
 - **Bounds.** A normal promotion reads the original once and the copy once, at most 10 MiB each.
-  Recovery reads the original up to three times. Cancellation is checked for every block, and before
-  the final name is given. A cancelled promotion removes its incomplete copy.
+  Recovery reads the original up to three times and an older copy once. Every attempt writes a new
+  copy, also while the original cannot be removed. An older copy, the new one, and the original
+  exist together for a moment: the new one needs a reservation, and the older one is counted as
+  uncharged. With too little space the promotion waits, although removing the original would free
+  some. Cancellation is checked for every block, and before the final name is given. A cancelled
+  promotion removes its incomplete copy.
 - **Hard links.** Clean storage must support them, as the usual Linux filesystems (ext4, XFS,
   Btrfs, ZFS, tmpfs) do. The API tries it with an empty file at startup, removes only the names
   it created, and logs an error if it fails. There is no fallback, because a rename could replace an

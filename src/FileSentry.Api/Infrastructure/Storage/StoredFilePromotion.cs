@@ -18,14 +18,21 @@ public enum StoredFilePromotionStep
     // The copy is complete, verified, and on disk, still only under its temporary name.
     Copied = 2,
 
-    // The copy has its final name as well as its temporary one.
-    Published = 3,
+    // Directly before the copy gets its final name. If a complete copy of an earlier attempt has
+    // that name, it was verified and is about to be replaced.
+    Publishing = 3,
 
-    // The copy has only its final name, is verified there, and is on disk. This is the last
-    // moment at which the original exists.
-    RemovingOriginal = 4,
+    // The copy has its final name, and still its temporary one if it replaced nothing.
+    Published = 4,
 
-    OriginalRemoved = 5
+    // The copy has only its final name, is verified there, and is on disk.
+    RemovingOriginal = 5,
+
+    // The last comparison found that the original is not needed. This is the last moment at which
+    // it exists.
+    OriginalUnneeded = 6,
+
+    OriginalRemoved = 7
 }
 
 // Tests register an observer to interrupt a promotion or to change storage at a known point.
@@ -43,8 +50,9 @@ public sealed class HardLinksNotSupportedException(int error)
 //
 // On Linux the final name is linked to the open file. That never replaces an existing entry, which
 // File.Move does when the entry appears after its own check. It also publishes exactly the bytes
-// written here, and fails if another process removed the temporary name in the meantime. Clean
-// storage therefore needs hard links, which every filesystem meant for Linux servers has. Other
+// written here, and fails if another process removed the temporary name in the meantime. Only a
+// complete copy of an earlier attempt is replaced, by a rename within clean storage. Clean storage
+// therefore needs hard links, which every filesystem meant for Linux servers has. Other
 // platforms are not deployment targets and use File.Move.
 public static class StoredFilePromotion
 {
@@ -53,14 +61,16 @@ public static class StoredFilePromotion
     // The smallest unit that can be missing after a power loss. Divides the copy buffer size.
     private const int FilesystemBlockSize = 4096;
 
-    // Copies the original and gives the copy its final name. Returns false if something already
-    // has that name; it is then unchanged and the copy is gone. Throws when the original does not
-    // have the expected content or the copy fails. The copy is then removed again if possible,
-    // but the temporary name can remain.
+    // Copies the original and gives the copy its final name. Returns the open copy, which the caller
+    // closes. A complete copy that already has the name is replaced in one step, because nothing
+    // shows whether it is on disk: flushing it again could succeed although an earlier flush
+    // failed. Returns null if anything else has the name; it is then unchanged and the copy is
+    // gone. Throws when the original does not have the expected content or the copy fails. The copy
+    // is then removed again if possible, but the temporary name can remain.
     //
     // The clean-up covers the failures a promotion handles. Whatever else ends it, such as the
     // process being killed, leaves the copy for the next attempt.
-    public static async Task<bool> TryCopyAsync(
+    public static async Task<FileStream?> TryCopyAsync(
         FileStream original,
         string temporaryPath,
         string finalPath,
@@ -86,7 +96,8 @@ public static class StoredFilePromotion
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         }
 
-        await using var copy = new FileStream(temporaryPath, options);
+        var copy = new FileStream(temporaryPath, options);
+        bool published = false;
         try
         {
             await CopyContentAsync(original, copy, sizeBytes, sha256, observer, cancellationToken);
@@ -107,24 +118,93 @@ public static class StoredFilePromotion
             if (!OperatingSystem.IsLinux())
             {
                 await copy.DisposeAsync();
-                return TryMove(temporaryPath, finalPath, observer);
             }
 
-            bool published = TryLink(copy.SafeFileHandle, finalPath);
+            if (StoredFileOpener.Check(finalPath, sizeBytes) == StoredFileStatus.Missing)
+            {
+                observer?.Invoke(StoredFilePromotionStep.Publishing);
+                published = OperatingSystem.IsLinux()
+                    ? TryLink(copy.SafeFileHandle, finalPath)
+                    : TryMove(temporaryPath, finalPath);
+            }
+
+            // Also when an entry appeared since the check.
+            published = published || await TryReplaceAsync(
+                original, copy, temporaryPath, finalPath, sizeBytes, sha256, observer, cancellationToken);
             if (published)
             {
                 observer?.Invoke(StoredFilePromotionStep.Published);
             }
 
-            _ = TryRemove(temporaryPath, copy.SafeFileHandle, sizeBytes);
-            return published;
+            if (OperatingSystem.IsLinux())
+            {
+                _ = TryRemove(temporaryPath, copy.SafeFileHandle, sizeBytes);
+            }
+            else if (!published)
+            {
+                Remove(temporaryPath);
+            }
+
+            return published ? copy : null;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or OperationCanceledException)
         {
             TryRemoveFailedCopy(temporaryPath, copy);
+            published = false;
             throw;
         }
+        finally
+        {
+            if (!published)
+            {
+                await copy.DisposeAsync();
+            }
+        }
+    }
+
+    // Puts the flushed copy in place of a complete copy of an earlier attempt. The rename is one
+    // step, so a complete file has the final name at every moment, also for a worker that lost its
+    // claim and is about to remove the original. Returns false, and changes nothing, if the final
+    // name holds anything but the uploaded content. Throws if an entry changed meanwhile.
+    //
+    // Between the comparisons and the rename either entry can still be replaced. That takes write
+    // access to private storage, or a worker that lost its claim at that moment.
+    private static async Task<bool> TryReplaceAsync(
+        FileStream original,
+        FileStream copy,
+        string temporaryPath,
+        string finalPath,
+        long sizeBytes,
+        string sha256,
+        StoredFilePromotionObserver? observer,
+        CancellationToken cancellationToken)
+    {
+        _ = StoredFileOpener.TryOpenRead(finalPath, sizeBytes, bufferSize: 0, out FileStream? opened);
+        await using FileStream? existing = opened;
+        if (existing is null || !await HasContentAsync(existing, sha256, cancellationToken))
+        {
+            return false;
+        }
+
+        observer?.Invoke(StoredFilePromotionStep.Publishing);
+        if (!OperatingSystem.IsLinux())
+        {
+            await existing.DisposeAsync();
+            File.Move(temporaryPath, finalPath, overwrite: true);
+            return true;
+        }
+
+        // The final name can also belong to the original, if both areas are one directory.
+        EnsureOriginalIsNotNeeded(original.SafeFileHandle, finalPath, existing.SafeFileHandle);
+        if (!IsOpenFile(temporaryPath, copy.SafeFileHandle))
+        {
+            throw new IOException("The temporary name of a promotion was taken over.");
+        }
+
+        return Rename(temporaryPath, finalPath) == 0
+            ? true
+            : throw CreateException("The copy could not replace the one of an earlier attempt.");
     }
 
     // Reads the open file from its beginning.
@@ -338,6 +418,13 @@ public static class StoredFilePromotion
         }
     }
 
+    // True when two open files are the same one. Linux only; other platforms return false.
+    public static bool AreSameFile(SafeFileHandle handle, SafeFileHandle other) =>
+        OperatingSystem.IsLinux()
+        && StorageInspector.DescribeHandle(handle) is StorageEntryFacts facts
+        && StorageInspector.DescribeHandle(other) is StorageEntryFacts otherFacts
+        && facts.IsSameFile(otherFacts);
+
     // The last check before the original is removed. The verified file must be another file than the
     // original, and clean storage must still hold it under its name. Both areas can lead to one
     // directory, for example through a volume that is mounted twice, and an area can be replaced
@@ -495,10 +582,7 @@ public static class StoredFilePromotion
         }
     }
 
-    private static bool TryMove(
-        string temporaryPath,
-        string finalPath,
-        StoredFilePromotionObserver? observer)
+    private static bool TryMove(string temporaryPath, string finalPath)
     {
         try
         {
@@ -506,11 +590,9 @@ public static class StoredFilePromotion
         }
         catch (IOException exception) when (StorageErrors.IsDestinationExists(exception))
         {
-            Remove(temporaryPath);
             return false;
         }
 
-        observer?.Invoke(StoredFilePromotionStep.Published);
         return true;
     }
 
@@ -533,4 +615,7 @@ public static class StoredFilePromotion
         int newDirectory,
         string newPath,
         int flags);
+
+    [DllImport("libc", EntryPoint = "rename", SetLastError = true, CharSet = CharSet.Ansi)]
+    private static extern int Rename(string oldPath, string newPath);
 }
