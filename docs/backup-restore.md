@@ -331,7 +331,13 @@ of the running installation, run the commands from [Preparation](#preparation) a
 docker compose build
 ```
 
-### Recorded test
+### How this is tested
+
+[`scripts/test-backup-restore.sh`](../scripts/test-backup-restore.sh) runs the backup and the restore in
+a separate, disposable Compose project. It uses new passwords and keys, compares every SHA-256, and
+requires `Findings=none`. It runs weekly and for changes that affect upgrades.
+
+### Recorded test by hand
 
 On 2026-12-23, an installation built from commit `e818d2d` was backed up and restored on Linux with
 Docker Compose, by running the commands of this guide. The restore used another project name, empty

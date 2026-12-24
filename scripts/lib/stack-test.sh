@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared helpers for test-clean-install.sh and test-upgrade.sh. Source it; do not run it.
+# Shared helpers for the scripts/test-*.sh files. Source it; do not run it.
 #
 # Everything a test creates carries one disposable Compose project name: containers, volumes,
 # networks, the API image tag, and a temporary directory. The tests refuse to start when the
@@ -288,6 +288,23 @@ check_unavailable() {
   wait_for_status "$1" "$2" "$3"
   as "$1" 409 GET "/api/v1/files/${file_ids[$2]}/download"
   [[ "$(body_value .code)" == FILE_NOT_CLEAN ]] || fail "The download of $2 failed with an unexpected code."
+}
+
+# A run starts right after the API starts, because the override removes the delay. The start and
+# the end must have the same id, because the log can also show the end of the run before the restart.
+check_storage_maintenance() {
+  local since deadline=$((SECONDS + 60)) log_lines="" run
+  run='run ([0-9a-f]+) started in ReportOnly mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([^[:space:]]+)'
+  since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+  "${compose[@]}" restart api > /dev/null 2>&1
+  until [[ "$log_lines" =~ $run ]]; do
+    ((SECONDS < deadline)) || fail "Storage maintenance did not complete a run in ReportOnly mode: $log_lines"
+    sleep 1
+    log_lines="$("${compose[@]}" logs --no-color --no-log-prefix --since "$since" api | grep 'Storage maintenance run' || true)"
+  done
+  [[ "${BASH_REMATCH[2]}" == none ]] || fail "Storage maintenance reported findings: ${BASH_REMATCH[2]}"
+  find_api_port
+  wait_until_ready
 }
 
 # Runs a shell command as root in a one-off container that has the storage volumes.

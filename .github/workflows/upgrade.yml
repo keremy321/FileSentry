@@ -1,7 +1,8 @@
 name: Upgrade test
 
-# Upgrades an installation of v1.0.0 with real data and rolls it back. It is too slow for
-# every pull request, so it runs weekly, on demand, and for changes that affect upgrades.
+# Upgrades an installation of v1.0.0 with real data and rolls it back, and restores the current
+# version from a backup. This is too slow for every pull request, so it runs weekly, on demand,
+# and for changes that affect upgrades.
 on:
   pull_request:
     paths:
@@ -54,3 +55,19 @@ jobs:
 
       - name: Test the upgrade
         run: scripts/test-upgrade.sh
+
+  restore:
+    name: Backup and restore
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the backup and the restore
+        run: scripts/test-backup-restore.sh
