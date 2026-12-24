@@ -3,7 +3,7 @@
 Only a **new client tag** such as `client-v1.1.0-preview.1` can request publication.
 Pull requests, manual runs, merges and container tags such as `v1.1.0` cannot publish.
 The package is unrelated to [FileSentry on NuGet](https://www.nuget.org/packages/FileSentry).
-The first successful publication claims the ID. A dry run cannot reserve it.
+The first preview was published on 2026-12-24, so the ID belongs to the owner's NuGet account.
 
 ## One-time setup by the owner
 

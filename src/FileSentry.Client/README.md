@@ -10,7 +10,7 @@ the consuming application.
 
 ## Install
 
-To install the preview from NuGet once available, run
+To install the preview from NuGet, run
 
 ```powershell
 dotnet add package FileSentry.Client --version 1.1.0-preview.1
