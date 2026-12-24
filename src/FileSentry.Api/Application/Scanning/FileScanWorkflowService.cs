@@ -22,9 +22,12 @@ public sealed class FileScanWorkflowService(
     IOptions<ScannerWorkerOptions> options,
     TimeProvider timeProvider,
     ILogger<FileScanWorkflowService> logger,
-    StoredFilePromotionObserver? promotionObserver = null)
+    StoredFilePromotionObserver? promotionObserver = null,
+    StorageDisk? storageDisk = null)
 {
     private const int RecoveryBatchSize = 100;
+
+    private readonly StorageDisk _disk = storageDisk ?? StorageDisk.Default;
 
     public async Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken)
     {
@@ -301,9 +304,10 @@ public sealed class FileScanWorkflowService(
                     await FinalizeCleanAsync(record, attempt, now, cancellationToken);
                 if (outcome != FinalizationOutcome.Finalized)
                 {
-                    // Persists only the time of the next promotion attempt.
-                    await dbContext.SaveChangesAsync(cancellationToken);
-                    await transaction.CommitAsync(cancellationToken);
+                    // Persists only the time of the next promotion attempt and a failed flush, also
+                    // while the host stops.
+                    await dbContext.SaveChangesAsync(CancellationToken.None);
+                    await transaction.CommitAsync(CancellationToken.None);
                     return outcome;
                 }
 
@@ -335,7 +339,13 @@ public sealed class FileScanWorkflowService(
     //
     // An earlier attempt may have been interrupted anywhere, so each one starts from what is in
     // storage. The order is always the same: a complete copy in clean storage, verified there and
-    // on disk; then the original is removed; then the record becomes Clean.
+    // on disk; then the original is removed; then the record becomes Clean. As long as the original
+    // exists, each attempt makes its own copy: whether an older one was flushed, or could not be, is
+    // not known.
+    //
+    // The row lock ends with the database connection, but a worker without it continues for a moment.
+    // So an attempt also holds a file lock on the original, from before it looks at clean storage
+    // until the original is removed or the attempt ends. Without an original nothing is copied.
     private async Task<FinalizationOutcome> FinalizeCleanAsync(
         FileRecord record,
         ScanAttempt attempt,
@@ -347,6 +357,7 @@ public sealed class FileScanWorkflowService(
         // Held until the original is removed, because both copies exist until then.
         StorageCapacityGuard.Reservation? reservation = null;
         bool leavesSecondCopy = false;
+        FileStream? copy = null;
         try
         {
             string quarantinePath = storagePaths.GetQuarantinePath(record.StorageName);
@@ -357,7 +368,30 @@ public sealed class FileScanWorkflowService(
                 record.SizeBytes,
                 bufferSize: 0,
                 out FileStream? opened);
-            await using FileStream? original = opened;
+            // Closing the file ends the lock.
+            await using FileStream? locked = opened;
+            FileStream? original = opened;
+            if (original is not null)
+            {
+                if (!TryLockOriginal(record, original))
+                {
+                    DeferPromotion(record, attempt, now);
+                    return FinalizationOutcome.PromotionUnreadable;
+                }
+
+                // Until then, another worker could remove it.
+                if (StorageInspector.Probe(quarantinePath).Status == StorageProbeStatus.Absent)
+                {
+                    quarantine = StoredFileStatus.Missing;
+                    original = null;
+                }
+                else if (OperatingSystem.IsLinux()
+                    && !StoredFilePromotion.IsOpenFile(quarantinePath, original.SafeFileHandle))
+                {
+                    throw new IOException("The quarantined file was replaced during its promotion.");
+                }
+            }
+
             clean = StoredFileOpener.Check(cleanPath, record.SizeBytes);
             if (clean == StoredFileStatus.Unsafe
                 && StoredFilePromotion.AreSameFile(temporaryPath, cleanPath))
@@ -367,7 +401,6 @@ public sealed class FileScanWorkflowService(
                 clean = StoredFileOpener.Check(cleanPath, record.SizeBytes);
             }
 
-            bool originalVerified = false;
             if (quarantine == StoredFileStatus.Unreadable && clean != StoredFileStatus.Missing)
             {
                 // An earlier promotion may already have moved the file. Scanning quarantine again
@@ -376,15 +409,22 @@ public sealed class FileScanWorkflowService(
             }
 
             if (original is not null
-                && clean is StoredFileStatus.Missing or StoredFileStatus.UnexpectedSize)
+                && clean is StoredFileStatus.Missing
+                    or StoredFileStatus.UnexpectedSize
+                    or StoredFileStatus.Available)
             {
-                await RemoveInterruptedCopiesAsync(
-                    record, original, temporaryPath, cleanPath, clean.Value, cancellationToken);
+                await RemoveInterruptedCopyAsync(
+                    record, original, temporaryPath, cleanPath, cancellationToken);
+                // Also needed next to an older copy, which exists until the new one replaces it.
                 reservation = capacityGuard.TryReservePromotion(record.SizeBytes);
-                bool? copied = reservation is null
-                    ? null
-                    : await TryCopyAsync(record, original, temporaryPath, cleanPath, cancellationToken);
-                if (copied is null)
+                bool hasSpace = false;
+                if (reservation is not null)
+                {
+                    (hasSpace, copy) = await TryCopyAsync(
+                        record, original, quarantinePath, temporaryPath, cleanPath, cancellationToken);
+                }
+
+                if (!hasSpace)
                 {
                     DeferPromotion(record, attempt, now);
                     logger.Log(
@@ -398,20 +438,27 @@ public sealed class FileScanWorkflowService(
                     return FinalizationOutcome.PromotionDeferred;
                 }
 
-                leavesSecondCopy = copied.Value;
-                originalVerified = true;
+                if (copy is null)
+                {
+                    clean = StoredFileOpener.Check(cleanPath, record.SizeBytes);
+                    return clean == StoredFileStatus.Unreadable
+                        ? DeferUnreadablePromotion(record, attempt, now, quarantine, clean)
+                        : throw new IOException("Clean storage holds other content for this file.");
+                }
+
+                // A copy that this one replaced is already counted.
+                leavesSecondCopy = clean != StoredFileStatus.Available;
             }
-            else if (original is null
-                ? quarantine != StoredFileStatus.Missing
-                : clean != StoredFileStatus.Available)
+            else if (original is not null || quarantine != StoredFileStatus.Missing)
             {
                 throw new IOException("Clean-file promotion found an inconsistent storage state.");
             }
 
             // Only the file that is in clean storage now counts, whether it was copied just now or
-            // by an attempt that was interrupted.
+            // by an attempt that was interrupted after it had removed the original. That attempt
+            // had flushed it successfully, and there is nothing left to copy it from.
             (clean, FileStream? verifiedFile) =
-                await OpenVerifiedCleanFileAsync(record, cleanPath, cancellationToken);
+                await OpenVerifiedCleanFileAsync(record, cleanPath, copy, cancellationToken);
             // Open until the original is removed, so that the check before it can compare the files.
             await using FileStream? verified = verifiedFile;
             if (clean == StoredFileStatus.Unreadable)
@@ -430,17 +477,12 @@ public sealed class FileScanWorkflowService(
                 record, temporaryPath, cleanPath, verified, cancellationToken);
             if (original is not null)
             {
-                if (!originalVerified
-                    && !await StoredFilePromotion.HasContentAsync(original, record.Sha256, cancellationToken))
-                {
-                    throw new IOException("The quarantined file is not the file that was uploaded.");
-                }
-
                 promotionObserver?.Invoke(StoredFilePromotionStep.RemovingOriginal);
                 StoredFilePromotion.EnsureOriginalIsNotNeeded(
                     original.SafeFileHandle,
                     cleanPath,
                     verified.SafeFileHandle);
+                promotionObserver?.Invoke(StoredFilePromotionStep.OriginalUnneeded);
                 if (!TryRemoveOriginal(record, original, quarantinePath))
                 {
                     DeferPromotion(record, attempt, now);
@@ -458,6 +500,7 @@ public sealed class FileScanWorkflowService(
             record.UpdatedAtUtc = now;
             record.DetectionName = null;
             record.LastScanFailureCode = null;
+            attempt.FailureCode = null;
             ClearActiveClaim(record);
             auditWriter.Add(
                 AuditEventType.ScanClean,
@@ -466,6 +509,28 @@ public sealed class FileScanWorkflowService(
                 previousStatus: FileRecordStatus.Scanning,
                 newStatus: FileRecordStatus.Clean,
                 durationMilliseconds: GetDurationMilliseconds(attempt));
+        }
+        catch (Exception exception) when (
+            exception is StorageFlushException
+            || (attempt.FailureCode is not null && IsOperatingSystemError(exception)))
+        {
+            // The original was not removed, and the next attempt makes a new copy: flushing this one
+            // again could succeed although its data is lost. That does not depend on the failure
+            // code, which is lost if it cannot be committed. The code only makes later errors of the
+            // operating system wait as well, because a disk that fails often becomes read-only.
+            attempt.FailureCode = ScanFailureCode.StorageError;
+            DeferPromotion(record, attempt, now);
+            logger.Log(
+                capacityGuard.WarningFilter.GetLevel(
+                    "promotion-flush",
+                    LogLevel.Error,
+                    LogLevel.Debug),
+                "Promotion of clean-scanned file {FileRecordId} was deferred because a flush to disk failed, now or at an earlier attempt ({ExceptionType}, error {ErrorCode}). CorrelationId={CorrelationId}",
+                record.Id,
+                exception.GetType().Name,
+                exception.HResult,
+                record.CorrelationId);
+            return FinalizationOutcome.PromotionUnreadable;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -495,11 +560,21 @@ public sealed class FileScanWorkflowService(
                 capacityGuard.Uncharged.Add(record.SizeBytes);
             }
 
+            if (copy is not null)
+            {
+                await copy.DisposeAsync();
+            }
+
             reservation?.Dispose();
         }
 
         return FinalizationOutcome.Finalized;
     }
+
+    // True for errors that carry an errno. The promotion's own findings, such as other content under
+    // a name, have none.
+    private static bool IsOperatingSystemError(Exception exception) =>
+        exception is UnauthorizedAccessException or IOException { HResult: > 0 };
 
     private FinalizationOutcome DeferUnreadablePromotion(
         FileRecord record,
@@ -522,13 +597,48 @@ public sealed class FileScanWorkflowService(
         return FinalizationOutcome.PromotionUnreadable;
     }
 
+    // Returns false if another process has the file open with a lock, or if the filesystem has no
+    // working file locks. Nothing is changed without the lock, so the promotion waits in both cases.
+    private bool TryLockOriginal(FileRecord record, FileStream original)
+    {
+        int error = _disk.TryLock(original.SafeFileHandle);
+        if (error == StorageDisk.LockIsHeld)
+        {
+            logger.Log(
+                capacityGuard.WarningFilter.GetLevel(
+                    "promotion-locked",
+                    LogLevel.Warning,
+                    LogLevel.Debug),
+                "Promotion of clean-scanned file {FileRecordId} was deferred because the quarantined file is in use by another worker or process. CorrelationId={CorrelationId}",
+                record.Id,
+                record.CorrelationId);
+        }
+        else if (error != 0)
+        {
+            logger.Log(
+                capacityGuard.WarningFilter.GetLevel(
+                    "promotion-lock-failed",
+                    LogLevel.Error,
+                    LogLevel.Debug),
+                "Promotion of clean-scanned file {FileRecordId} was deferred because the quarantined file could not be locked (error {ErrorCode}). Storage must support file locks. CorrelationId={CorrelationId}",
+                record.Id,
+                error,
+                record.CorrelationId);
+        }
+
+        return error == 0;
+    }
+
     // Decides whether the file in clean storage is the uploaded one: opened like every stored
-    // file, and with the recorded SHA-256. A file that opens but differs is reported as Unsafe.
+    // file, and with the recorded SHA-256. If this attempt made a copy, it must be that copy, because
+    // another one may have failed to be flushed. A file that opens but differs is reported as Unsafe.
     // An available file is also on disk, with its name, so the original is no longer needed. It is
-    // returned open; for every other status the file is null.
+    // returned open; for every other status the file is null. Throws a StorageFlushException if the
+    // file or its name may not be on disk.
     private async Task<(StoredFileStatus Status, FileStream? File)> OpenVerifiedCleanFileAsync(
         FileRecord record,
         string cleanPath,
+        FileStream? copy,
         CancellationToken cancellationToken)
     {
         StoredFileStatus status = StoredFileOpener.TryOpenRead(
@@ -544,17 +654,19 @@ public sealed class FileScanWorkflowService(
         FileStream? content = opened;
         try
         {
-            if (!await StoredFilePromotion.HasContentAsync(content, record.Sha256, cancellationToken))
+            if ((OperatingSystem.IsLinux()
+                    && copy is not null
+                    && !StoredFilePromotion.AreSameFile(content.SafeFileHandle, copy.SafeFileHandle))
+                || !await StoredFilePromotion.HasContentAsync(content, record.Sha256, cancellationToken))
             {
                 return (StoredFileStatus.Unsafe, null);
             }
 
             if (OperatingSystem.IsLinux())
             {
-                // Costs nothing for a copy made just now. One left by an earlier attempt may
-                // never have been flushed.
-                RandomAccess.FlushToDisk(content.SafeFileHandle);
-                StoredFilePromotion.FlushDirectory(storagePaths.CleanRootPath);
+                // Costs nothing for the copy, which was flushed before it got its name.
+                _disk.Flush(content.SafeFileHandle);
+                StoredFilePromotion.FlushDirectory(storagePaths.CleanRootPath, _disk);
             }
 
             FileStream verified = content;
@@ -562,7 +674,7 @@ public sealed class FileScanWorkflowService(
             return (StoredFileStatus.Available, verified);
         }
         catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
+            exception is (IOException and not StorageFlushException) or UnauthorizedAccessException)
         {
             return (StoredFileStatus.Unreadable, null);
         }
@@ -575,20 +687,18 @@ public sealed class FileScanWorkflowService(
         }
     }
 
-    // Removes what an interrupted promotion left in clean storage, so that a new copy can be made.
-    // Only after the original proved to be complete, and never anything that could be other
-    // content: that makes the promotion fail with every file kept.
-    private async Task RemoveInterruptedCopiesAsync(
+    // Removes what an interrupted promotion left under the temporary name, so that a new copy can be
+    // made. Only after the original proved to be complete, and never anything that could be other
+    // content: that makes the promotion fail with every file kept. What has the final name stays
+    // until the new copy replaces it.
+    private async Task RemoveInterruptedCopyAsync(
         FileRecord record,
         FileStream original,
         string temporaryPath,
         string cleanPath,
-        StoredFileStatus clean,
         CancellationToken cancellationToken)
     {
-        bool hasTemporaryCopy =
-            StorageInspector.Probe(temporaryPath).Status != StorageProbeStatus.Absent;
-        if (clean == StoredFileStatus.Missing && !hasTemporaryCopy)
+        if (StorageInspector.Probe(temporaryPath).Status == StorageProbeStatus.Absent)
         {
             return;
         }
@@ -598,17 +708,10 @@ public sealed class FileScanWorkflowService(
             throw new IOException("The quarantined file is not the file that was uploaded.");
         }
 
-        if (hasTemporaryCopy
-            && !await StoredFilePromotion.TryRemoveTemporaryCopyAsync(
-                temporaryPath, cleanPath, original, cancellationToken))
+        if (!await StoredFilePromotion.TryRemoveTemporaryCopyAsync(
+            temporaryPath, cleanPath, original, cancellationToken))
         {
             throw new IOException("The temporary name of a promotion holds other content.");
-        }
-
-        if (clean != StoredFileStatus.Missing
-            && !await StoredFilePromotion.TryRemoveIncompleteCopyAsync(cleanPath, original, cancellationToken))
-        {
-            throw new IOException("Clean storage holds other content for this file.");
         }
 
         logger.LogInformation(
@@ -651,25 +754,29 @@ public sealed class FileScanWorkflowService(
         }
     }
 
-    // Returns null when the copy ran out of space, and otherwise whether this call created the file
-    // in clean storage. The original is unchanged in every case. Other failures throw.
-    private async Task<bool?> TryCopyAsync(
+    // Returns the open copy, which now has the final name in clean storage. It is null if there is
+    // other content. HasSpace is false when the copy ran out of space. The original is unchanged in
+    // every case. Other failures throw.
+    private async Task<(bool HasSpace, FileStream? Copy)> TryCopyAsync(
         FileRecord record,
         FileStream original,
+        string quarantinePath,
         string temporaryPath,
         string cleanPath,
         CancellationToken cancellationToken)
     {
         try
         {
-            return await StoredFilePromotion.TryCopyAsync(
+            return (true, await StoredFilePromotion.TryCopyAsync(
                 original,
+                quarantinePath,
                 temporaryPath,
                 cleanPath,
                 record.SizeBytes,
                 record.Sha256,
+                _disk,
                 promotionObserver,
-                cancellationToken);
+                cancellationToken));
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
@@ -684,7 +791,7 @@ public sealed class FileScanWorkflowService(
 
             if (StorageErrors.IsOutOfSpace(exception))
             {
-                return null;
+                return (false, null);
             }
 
             throw;
@@ -727,7 +834,7 @@ public sealed class FileScanWorkflowService(
 
         try
         {
-            StoredFilePromotion.FlushDirectory(storagePaths.QuarantineRootPath);
+            StoredFilePromotion.FlushDirectory(storagePaths.QuarantineRootPath, _disk);
         }
         catch (IOException exception)
         {
@@ -968,7 +1075,8 @@ public sealed class FileScanWorkflowService(
         // Clean storage lacks space.
         PromotionDeferred,
 
-        // Stored content could not be read or removed. This says nothing about the next file.
+        // Stored content could not be read, locked, flushed, or removed. This says nothing about the
+        // next file.
         PromotionUnreadable
     }
 }

@@ -4,7 +4,7 @@ namespace FileSentry.Api.Application.Files;
 
 // In-process set of temp file names owned by uploads that are still running. Ingestion
 // registers a name before its temp file is created and releases it only after that file has
-// been moved or deleted, so temp retention never treats a live upload as abandoned, however
+// been deleted, so temp retention never treats a live upload as abandoned, however
 // long it waits on validation, locks, or commit resolution.
 public sealed class ActiveUploadRegistry
 {

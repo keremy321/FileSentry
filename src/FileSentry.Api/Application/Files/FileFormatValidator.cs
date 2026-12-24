@@ -20,23 +20,18 @@ public sealed class FileFormatValidator
     private static readonly byte[] JpegEndMarker = [0xFF, 0xD9];
     private static readonly byte[] ZipHeader = [0x50, 0x4B, 0x03, 0x04];
 
+    // Reads the open file, whatever has its name by now, and leaves it open at any position.
     public async Task<FileFormatValidationResult> ValidateAsync(
-        string trustedFilePath,
+        FileStream stream,
         CancellationToken cancellationToken)
     {
-        await using var stream = new FileStream(
-            trustedFilePath,
-            new FileStreamOptions
-            {
-                Mode = FileMode.Open,
-                Access = FileAccess.Read,
-                Share = FileShare.Read,
-                BufferSize = 4096,
-                Options = FileOptions.Asynchronous | FileOptions.SequentialScan
-            });
-
+        stream.Position = 0;
         byte[] header = new byte[8];
-        int headerLength = await stream.ReadAsync(header, cancellationToken);
+        int headerLength = await stream.ReadAtLeastAsync(
+            header,
+            header.Length,
+            throwOnEndOfStream: false,
+            cancellationToken);
         ReadOnlySpan<byte> availableHeader = header.AsSpan(0, headerLength);
 
         if (availableHeader.StartsWith(PdfHeader))
@@ -61,8 +56,7 @@ public sealed class FileFormatValidator
 
         if (availableHeader.StartsWith(ZipHeader))
         {
-            await stream.DisposeAsync();
-            bool isValidDocx = ValidateDocxPackage(trustedFilePath);
+            bool isValidDocx = ValidateDocxPackage(stream);
             return new FileFormatValidationResult(
                 isValidDocx ? SupportedFileFormat.Docx : null,
                 isValidDocx,
@@ -115,12 +109,13 @@ public sealed class FileFormatValidator
         return actualEnd.AsSpan().SequenceEqual(endMarker);
     }
 
-    private static bool ValidateDocxPackage(string trustedFilePath)
+    private static bool ValidateDocxPackage(FileStream stream)
     {
         try
         {
-            using FileStream stream = File.OpenRead(trustedFilePath);
-            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
+            // Only for fewer reads. It is not disposed, because that would close the file.
+            var buffered = new BufferedStream(stream);
+            using var archive = new ZipArchive(buffered, ZipArchiveMode.Read, leaveOpen: true);
 
             if (archive.Entries.Count is 0 or > MaximumDocxEntryCount
                 || archive.Entries.Any(entry => !HasSafePartName(entry.FullName))

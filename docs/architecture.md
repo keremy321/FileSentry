@@ -155,8 +155,8 @@ never treated as clean.
 ## Ingestion and storage coordination
 
 Invariant: `FileRecords` rows are inserted only by ingestion, only while holding
-`pg_advisory_xact_lock(StorageLockKeys.GetFileKey(id))`, before any bytes for `id`
-exist under quarantine or clean. The orphan passes therefore act on a quarantine or
+`pg_advisory_xact_lock(StorageLockKeys.GetFileKey(id))`, before any file named for `id`
+exists in quarantine or clean storage. The orphan passes therefore act on a quarantine or
 clean file only after taking the same per-file lock non-blockingly and re-checking
 the row in a fresh READ COMMITTED snapshot. A committed record can never be treated
 as an orphan.
@@ -175,13 +175,14 @@ as an orphan.
     waits, and gives up after a timeout.
 
   With the cap enabled, uploads of all owners are serialized from the total-cap check to the
-  commit, which includes the move to quarantine. An upload that waits longer than the
-  database command timeout for a lock fails and releases its reservation.
+  commit. That includes one flush, of the quarantine directory; the bytes are written and
+  flushed earlier, without a lock. An upload that waits longer than the database command
+  timeout for a lock fails and releases its reservation.
 - **Live temp uploads.** The generated temp name is registered in the in-process
   `ActiveUploadRegistry` before the file is created, and stays registered until
   cleanup finishes. Right after `CreateNew`, ingestion opens a read-only lease
-  handle with shared access, and keeps it through validation, the lock waits, the
-  move to quarantine, and commit resolution. Temp retention requires an unregistered
+  handle with shared access, and keeps it through validation, the copy to quarantine, the
+  lock waits, and commit resolution. Temp retention requires an unregistered
   name, an age past the grace period, and a successful non-blocking `FileShare.None`
   open. It deletes while holding that handle. Only entries that a non-following
   `statx` identifies as regular files are considered. The open is read-write so a FIFO
@@ -193,11 +194,73 @@ as an orphan.
   Quarantine bytes are removed during ingestion only after a definite
   `NotCommitted`. `Committed` returns the normal `202`. `Unknown` keeps the bytes
   for maintenance and returns `500`.
-- **Ownership of cleanup.** Ingestion deletes only a temp file it created with
-  `CreateNew`. If the move to quarantine fails because the destination already
-  exists, or because the source or a directory is missing, ingestion leaves the
-  destination alone. After any other move failure (for example a cross-device copy
-  that failed part-way), the destination is assumed to be its own partial copy.
+- **Ownership of cleanup.** Ingestion deletes only a temp file and a quarantine file that it
+  created itself. Creating them fails if anything has the name, so whatever is there then is not
+  this upload's. On Linux, the entry is also compared with the file that is still open directly
+  before its removal. If the name belongs to another file by then, that file stays and the log says
+  so. The upload's own bytes may still exist under another name, so they are counted as uncharged.
+
+### Storing an accepted upload
+
+An upload is confirmed only after its bytes, their name in quarantine, and its record are on disk.
+It works the same way whether temp and quarantine are on one volume or, as in Compose, on two:
+
+1. Receive the body into the temp file and validate it through the handle that stays open.
+2. Copy it from the same open file to a file without a name in quarantine (`O_TMPFILE`). Size and
+   SHA-256 of the copied bytes must match what was received.
+3. Flush the copy to disk.
+4. Take the database locks and insert the record.
+5. Link the copy to its quarantine name. This is one step that fails if anything has that name.
+6. Flush the quarantine directory, then delete the temp file.
+7. Commit, and answer the client.
+
+If any step before the commit fails, the upload is rejected: `507` if the disk or a disk quota is
+full, otherwise `500`. No record or charge remains, and the files are removed, or counted as
+uncharged bytes if that fails.
+
+Every error of a flush counts, for uploads and for promotions, also that the filesystem is read-only
+or cannot flush, and that the call was interrupted. The .NET flush hides these on Linux, so
+`StorageDisk` calls `fsync` itself, once. Storage must therefore support `fsync` for files and
+directories. A failed flush is not repeated for the same file, because Linux reports a write error
+only once, and a second flush can succeed although the data is lost.
+
+What a stopped process or a power loss leaves, and what handles it:
+
+| Interrupted | In storage | Handled by |
+|---|---|---|
+| Before the copy has its name (1-4) | Temp file. The unnamed copy disappears with the process | Removal of expired temp files |
+| Between the name and the removal of the temp file (5-6) | Temp file, complete file without a record | The same, and removal of orphaned files |
+| Before the commit (7) | Complete file without a record | Removal of orphaned files |
+| During the commit | Complete file, with or without a record | The record owns the file, or it is an orphan |
+| After the commit, before the answer | Complete file and its record | Normal processing. The client was not told, and a repeated upload is stored and charged separately |
+
+Maintenance removes these files only in `Enforce`; until then they count toward the total cap. A
+power loss can also bring back a removed temp file or the file of a rejected upload, because
+removals are not flushed. It is handled in the same way. No state has a file with two names, which
+could be neither scanned nor removed.
+
+- **Where the flushes are.** Writing and flushing up to 10 MiB can take long, so steps 2 and 3
+  happen before the transaction. The directory is flushed under the locks: the name may exist
+  only while the per-file lock is held, and must be on disk before the commit. The cost of the
+  early copy is that an upload that is rejected in step 4, for example by the owner's quota, was
+  written once more in vain. Owners that are already full are rejected before the body is read.
+- **Why always a copy.** With separate volumes there has to be one. On a single volume it costs
+  one more write, whose space was always reserved. Linking the temp file itself would leave it
+  with two names for a moment, and a rename that never replaces an entry is not available on
+  every filesystem.
+- **Without unnamed files.** ext4, XFS, Btrfs, ZFS, and tmpfs support them. If quarantine does
+  not, and on systems other than Linux, the copy is written directly under its new quarantine
+  name in step 5 and flushed there, so the locks are held longer. An interruption can then leave
+  an incomplete file, always without a record, which is an orphan like the others. Directories
+  are flushed only on Linux.
+- **Not guaranteed.** The flushes rely on the filesystem and the disk keeping what they confirmed
+  as flushed; a disk or virtual machine that ignores flushes can still lose confirmed uploads.
+  The record is only as durable as the PostgreSQL settings and its volume; the defaults flush
+  every commit. Uploads confirmed by versions without these flushes, and bytes that are damaged
+  later, are not covered: such a file is rejected when it is promoted. The upload does not check
+  once more, directly before the commit, that the name still belongs to its file, because the entry
+  could be replaced just as well right after the commit. That needs write access to the private
+  storage, and the promotion checks the content.
 
 ## Promotion to clean storage
 
@@ -205,14 +268,17 @@ A promotion can be interrupted at any point and still ends with one complete fil
 the same way whether quarantine and clean storage are on one volume or, as in Compose, on two.
 While it runs, the worker holds the record's row lock. The steps are:
 
-1. Open the original in quarantine and check it, as for every stored file.
+1. Open the original in quarantine and check it, as for every stored file. Lock it with an exclusive
+   file lock (`flock`), without waiting, and check that its name still belongs to it.
 2. Copy it from that open file to `<storage name>.promoting` in clean storage, and compute the
    SHA-256 of the copied bytes. The temporary file is created new, is readable only by the
    application, and gets the original's permissions at the end.
 3. Compare size and SHA-256 with the record, and flush the copy to disk.
 4. Link the open copy to its final name, then remove the temporary name. The link is one step
-   that fails if anything already has the final name.
-5. Open the file in clean storage again, verify its SHA-256, and flush it and the directory.
+   that fails if anything already has the final name. If that is a copy of an earlier attempt, one
+   rename replaces it instead. Anything else stays.
+5. Open the file in clean storage again, check that it is this copy, verify its SHA-256, and flush it
+   and the directory.
 6. Remove the original, but only if the final name still belongs to the file verified in step 5,
    that file is not the original itself, and the name in quarantine still belongs to the file that
    was copied. Then flush that directory.
@@ -223,10 +289,10 @@ The state in storage after an interruption decides what the next attempt does:
 | Interrupted | In storage | Next attempt |
 |---|---|---|
 | Before or during the copy (1-3) | Original, possibly an incomplete temporary copy | Verifies the original, removes the temporary copy, copies again |
-| After the copy, before its final name (4) | Original, complete temporary copy | The same |
+| After the copy, before its final name (4) | Original, complete temporary copy, possibly an older complete copy | The same |
 | Between the final name and the removal of the temporary one (4) | Original, one copy with two names | Removes the temporary name, then as below |
-| Before the original is removed (5-6) | Original, complete copy | Verifies both, removes the original |
-| After the original is removed, before the commit (7) | Complete copy | Verifies it |
+| Before the original is removed, or a flush failed (5-6) | Original, complete copy | Makes a new copy, replaces the old one, removes the original |
+| After the original is removed, before the commit (7) | Complete copy | Verifies and flushes it |
 
 The record stays `Scanning`, charged once, and not downloadable until the commit. The existing
 recovery of completed scan attempts starts the next attempt, without a new scan.
@@ -234,38 +300,74 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
 - **Power loss.** The flushes make the order above hold on disk too: the final name never refers to
   an incomplete file, and the original is removed only after the copy and its name are on disk.
   This relies on the filesystem and the disk keeping what they confirmed as flushed.
-- **Why no rename.** Even on one volume, a rename would move whatever has the original's name at
-  that moment. The copy reads the file that was checked, so an entry that is swapped in is never
-  promoted and, if it is a FIFO, cannot block the worker. The cost is one more write of at most
-  10 MiB, whose space was always reserved.
-- **Other content is kept.** Older versions copied directly to the final name. A file there is
-  removed only if the original is verified and the file is shorter than, and equal to the beginning
-  of, the original. A complete copy is accepted. Everything else makes the promotion fail with
-  `StorageError`, and every file stays. The same happens when the original was replaced.
+- **Failed flushes.** If the copy, the verified file, or the directory of clean storage cannot be
+  flushed, the original stays and the promotion is deferred, as described below, however often this
+  happens. The next attempt never flushes the old copy again: as long as the original exists, every
+  attempt makes its own copy. This does not depend on a record of the failure, which can be lost if
+  the database is on the same disk. The failure is still stored with the scan attempt, also while
+  the host stops. The result stays `Clean`; the code only makes later errors of the operating system
+  defer the promotion too, for example because the filesystem became read-only. The last flush, of
+  quarantine after the original was removed, is the exception: its failure is only logged, because
+  the clean file is on disk by then. At worst a power loss brings the original back, and maintenance
+  reports it.
+- **Replacing an older copy.** A promotion never removes the final name. The new copy is complete
+  and flushed before one rename puts it in place, so a complete file that has the final name is
+  followed by another complete one.
+- **Comparisons before the rename.** The final name must belong to the file that was just compared,
+  which must not be the original. The name in quarantine must belong to the original that was copied,
+  and the temporary name to the new copy. Another program with write access to private storage can
+  still replace an entry between these comparisons and the rename. The file is therefore identified
+  and verified again before the original is removed.
+- **Only the clean file is left.** Then there is nothing to copy from, so it is verified and flushed
+  again. The attempt that removed the original had flushed it successfully.
+- **Why the original is not renamed.** Even on one volume, a rename would move whatever has the
+  original's name at that moment. The copy reads the file that was checked, so an entry that is
+  swapped in is never promoted and, if it is a FIFO, cannot block the worker. The cost is one more
+  write of at most 10 MiB, whose space was always reserved.
+- **Other content is kept.** A file with the final name is replaced only if the original is verified
+  and the file is complete, with the recorded SHA-256, or shorter than, and equal to the beginning
+  of, the original. Versions that copied directly to the final name can have left such a shorter
+  file. Everything else, also zeros after a power loss, makes the promotion fail with `StorageError`,
+  and every file stays. The same happens when the original was replaced.
 - **Leftover temporary copies.** They are compared before they are removed. Every 4 KiB block must
   equal the original's or be all zeros, which a power loss can leave. Anything else was not written
-  by a promotion of this file: it stays, and the promotion fails, or only logs a warning if clean
-  storage already has the complete file.
-- **Several workers.** The row lock allows one promotion per file. A worker that loses its
-  database connection while it copies can continue for a moment. The next worker removes the
-  temporary name first, and a file without a name can no longer be linked. So the old copy is not
-  published. If it was published just before that, the next worker verifies and uses it. Either way
-  the same verified content is published once. Owner deletion removes the temporary name before the
-  final one for the same reason. One case remains: a worker that lost its connection after opening
-  the original, but before creating the copy, can still finish a copy of a
-  file that its owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
-  storage maintenance reports it as `DeletedRecordFile`.
+  by a promotion of this file: it stays, and the promotion fails, because no copy can be made. It
+  only logs a warning if the complete file in clean storage is the only one left.
+- **Several workers.** The row lock allows one promotion per file, but it ends with the database
+  connection, and a worker that lost it continues for a moment. So the file lock on the original is
+  held until the original is removed or the attempt ends. It belongs to the open file, so it needs no
+  database, and it also ends when the process is killed. A worker that does not get it changes
+  nothing: the promotion is deferred, as described below. If the original has lost its name by the
+  time it is locked, another worker has finished, and only the clean file is left. Without an
+  original nothing is copied, so no worker ever finds the temporary copy of another one.
+- **Who else locks an original.** Only an upload without unnamed files, until its request ends, and
+  retention while it hashes a file whose scan failed. Both only delay a promotion. Scans and downloads
+  take no lock. Maintenance does not need the lock of a promotion: it keeps a failed scan whose file it
+  cannot open, and a temporary copy that a process has open. Another program that locks stored files
+  for long keeps them from being promoted.
+- **Filesystems without file locks.** If the lock fails for another reason, nothing is promoted. The
+  file stays `Scanning`, an error with the error code is logged, and the promotion is tried again.
+- **Deletion by the owner.** It needs the row lock, but not the file lock. It removes the temporary
+  name before the final one, because a copy without a name can no longer be linked. One case remains:
+  a worker that lost its connection after opening the original, but before creating the copy, can
+  still finish a copy of a file that its owner has deleted meanwhile. It is never served, because the
+  record is `Deleted`, and storage maintenance reports it as `DeletedRecordFile`.
 - **One directory for both areas.** If quarantine and clean storage lead to the same directory, for
   example through a volume that is mounted twice, the verified copy is the original itself. The API does
   not start with such storage. A promotion keeps the verified file open and compares it with the
   original directly before the removal, so a directory that is replaced in between does not matter.
 - **Waiting instead of failing.** Too little space defers a promotion (see
   [Storage capacity](#storage-capacity)). Unreadable content defers it too, if a file may already
-  be in clean storage, and so does an original that cannot be removed. The record then stays
-  `Scanning`, no scan attempt is used, and the delays grow up to the configured maximum.
+  be in clean storage, and so do a failed flush and an original that cannot be locked or removed.
+  The record then stays `Scanning`, no scan attempt is used, and the delays grow up to the
+  configured maximum.
 - **Bounds.** A normal promotion reads the original once and the copy once, at most 10 MiB each.
-  Recovery reads the original up to three times. Cancellation is checked for every block, and before
-  the final name is given. A cancelled promotion removes its incomplete copy.
+  Recovery reads the original up to three times and an older copy once. Every attempt writes a new
+  copy, also while the original cannot be removed. An older copy, the new one, and the original
+  exist together for a moment: the new one needs a reservation, and the older one is counted as
+  uncharged. With too little space the promotion waits, although removing the original would free
+  some. Cancellation is checked for every block, and before the final name is given. A cancelled
+  promotion removes its incomplete copy.
 - **Hard links.** Clean storage must support them, as the usual Linux filesystems (ext4, XFS,
   Btrfs, ZFS, tmpfs) do. The API tries it with an empty file at startup, removes only the names
   it created, and logs an error if it fails. There is no fallback, because a rename could replace an
@@ -297,13 +399,12 @@ uploads could all pass the check before any of them writes.
   timeout ends with the body, so it never cancels the transaction or the commit. After the body
   was received, the reservation shrinks to the actual size in both areas. The temp share stays,
   because the total cap sees an upload in progress only through its reservation.
-- **Shared filesystem or renamable.** These are separate questions. Compose mounts three
-  named volumes that usually share one disk, yet a rename between them fails and becomes a
-  copy. Shared free space is detected by device number (Btrfs, ZFS, and bcachefs areas are
-  always treated as sharing their pool). Whether a rename would work is not detected: a
-  second copy is always reserved.
-- **Release.** A reservation is released exactly once, after the upload's cleanup has moved,
-  deleted, or deliberately kept its bytes. This covers rejection, cancellation, failures, and
+- **Shared filesystem.** Compose mounts three named volumes that usually share one disk. Shared
+  free space is detected by device number (Btrfs, ZFS, and bcachefs areas are always treated as
+  sharing their pool). Uploads and promotions always write a second copy, so both are reserved
+  wherever the areas are.
+- **Release.** A reservation is released exactly once, after the upload's cleanup has
+  deleted or deliberately kept its bytes. This covers rejection, cancellation, failures, and
   an `Unknown` commit outcome, whose kept bytes then show up as used space.
 - **Promotion.** The reservation is held until the original is removed. An incomplete copy from an
   interrupted promotion is removed before the space is reserved. Without space for the second copy,

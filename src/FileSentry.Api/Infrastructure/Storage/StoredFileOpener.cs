@@ -35,7 +35,8 @@ public static class StoredFileOpener
 {
     // The stream reads the opened file, and disposing it closes the handle. Its asynchronous
     // reads run on the thread pool, as for every file stream on Linux. Unlike File.Open, the
-    // Linux open takes no advisory lock: only temp uploads are coordinated through file locks.
+    // Linux open takes no advisory lock, so reading a file never delays its promotion, which locks
+    // the original itself.
     //
     // Without an expected size, a file of any size is available.
     public static StoredFileStatus TryOpenRead(

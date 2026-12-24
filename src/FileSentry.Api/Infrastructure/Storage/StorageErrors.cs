@@ -16,4 +16,8 @@ public static class StorageErrors
 
     // EPERM, EMLINK, ENOSYS, or EOPNOTSUPP from linking a file the application itself just created.
     public static bool IsHardLinkUnsupported(int error) => error is 1 or 31 or 38 or 95;
+
+    // EISDIR (kernel) or EOPNOTSUPP (filesystem) from creating a file without a name. Everything
+    // else, such as a full disk, is a failure of a filesystem that may support them.
+    public static bool IsUnnamedFileUnsupported(int error) => error is 21 or 95;
 }

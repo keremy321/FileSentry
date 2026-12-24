@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -785,6 +786,42 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         Assert.DoesNotContain(audits, audit => audit.EventType == AuditEventType.ScanFailed);
     }
 
+    // The new copy needs space next to the original and an older copy, which it replaces.
+    [Fact]
+    public async Task PromotionNextToAnOlderCopy_WaitsForTheSpaceOfAThirdFile()
+    {
+        const int size = 4096;
+        SimulatedDisk disk = SimulatedDisk.Shared(long.MaxValue);
+        using WebApplicationFactory<Program> host = CreateHost(disk);
+        using HttpClient client = _context.CreateClient(host);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        byte[] pdf = SizedPdf(size);
+        Guid fileId = await UploadAcceptedAsync(client, ownerId, pdf);
+        File.WriteAllBytes(_context.CleanPath(fileId), pdf);
+        disk.Capacity = MinimumFree + 3 * size - 1;
+        var time = new ManualTime();
+
+        Assert.False(await ScanCleanAsync(host, time));
+        for (int retry = 0; retry < 5; retry++)
+        {
+            Assert.Equal(FileRecordStatus.Scanning, (await _context.LoadRecordAsync(fileId))!.Status);
+            Assert.Equal(pdf, File.ReadAllBytes(_context.QuarantinePath(fileId)));
+            Assert.Equal(pdf, File.ReadAllBytes(_context.CleanPath(fileId)));
+            Assert.Equal(0, Guard(host).ReservedBytes);
+            time.Now += TimeSpan.FromMinutes(5);
+            Assert.Equal(0, await PrepareAsync(host, time));
+        }
+
+        disk.Capacity = MinimumFree + 3 * size;
+        Assert.Equal(1, await PrepareAsync(host, time += TimeSpan.FromMinutes(5)));
+
+        FileRecord clean = (await _context.LoadRecordAsync(fileId))!;
+        Assert.Equal((FileRecordStatus.Clean, 1), (clean.Status, clean.ScanAttemptCount));
+        Assert.Equal(pdf, File.ReadAllBytes(_context.CleanPath(fileId)));
+        Assert.False(File.Exists(_context.QuarantinePath(fileId)));
+        Assert.Equal(0, Guard(host).ReservedBytes);
+    }
+
     [Fact]
     public async Task PromotionRunningOutOfSpaceMidCopy_RemovesThePartialCopy_AndIsDeferred()
     {
@@ -836,17 +873,25 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     [Fact]
     public async Task PromotionWithoutACompleteOriginalAtTheEnd_KeepsAndCountsBothFiles()
     {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
         using WebApplicationFactory<Program> host = CreateHost(SimulatedDisk.Shared(long.MaxValue));
         using HttpClient client = _context.CreateClient(host);
         byte[] pdf = SizedPdf(4096);
         Guid fileId = await UploadAcceptedAsync(client, await _context.CreateOwnerAsync(), pdf);
 
-        // Something shortens the original after it was copied, so it is not the uploaded file.
+        // Another program shortens the original after it was copied, so it is not the uploaded file. It
+        // ignores the file lock of the promotion, which .NET does not.
         await ScanCleanAsync(host, new ManualTime(), step =>
         {
             if (step == StoredFilePromotionStep.RemovingOriginal)
             {
-                File.WriteAllBytes(_context.QuarantinePath(fileId), pdf[..100]);
+                using Process truncate = Process.Start("truncate", ["-s", "100", _context.QuarantinePath(fileId)]);
+                truncate.WaitForExit();
+                Assert.Equal(0, truncate.ExitCode);
             }
         });
 

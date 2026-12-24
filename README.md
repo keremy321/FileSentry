@@ -294,17 +294,17 @@ Unknown or malformed keys fail startup.
 An upload that does not fit returns `507` ProblemDetails with `STORAGE_CAPACITY_EXCEEDED`,
 normally before its body is read. It can also come after the body was received: the total
 limit is checked again before the file is stored, and another program can fill the disk
-meanwhile. In every case the upload leaves no record and no stored bytes, and the response does
-not say which limit was reached. Downloads, deletes, and maintenance keep working.
+meanwhile. In every case the upload leaves no record, and the response does not say which limit
+was reached. Its files are removed. If that fails, they stay as uncharged bytes, which are counted,
+until storage maintenance removes them. Downloads, deletes, and maintenance keep working.
 
 **Minimum free space.** Before reading a body, the API reserves the most that upload can
-write: 10 MiB in temp storage and 10 MiB in quarantine. The second copy is always assumed,
-because moving a file between volumes copies it even when both are on the same disk, as with
-Compose's named volumes. Reservations for areas on the same filesystem add up; separate
-filesystems are checked separately. On the filesystem that holds clean storage, uploads also
-leave 10 MiB for finishing files that were already scanned. With everything on one disk, an
-upload therefore needs 30 MiB above the minimum. If free space cannot be read, the upload is
-rejected.
+write: 10 MiB in temp storage and 10 MiB in quarantine. An accepted file is always copied to
+quarantine, and for a moment both files exist. Reservations for areas on the same filesystem
+add up; separate filesystems are checked separately. On the filesystem that holds clean
+storage, uploads also leave 10 MiB for finishing files that were already scanned. With
+everything on one disk, an upload therefore needs 30 MiB above the minimum. If free space
+cannot be read, the upload is rejected.
 
 Moving a clean-scanned file from quarantine to clean storage reserves space in the same way.
 If there is too little, the file keeps the status `Scanning`, stays in quarantine, and stays
@@ -355,7 +355,8 @@ rejected slightly too early.
 
 Moving a file to clean storage is not refused because of this limit, since it stores nothing
 additional. Its second copy can exceed the limit by one file (at most 10 MiB) until the move
-completes. Lowering the limit keeps existing files; new uploads are rejected until usage falls.
+completes, or for a moment by two if an earlier move left a copy that is replaced. Lowering the
+limit keeps existing files; new uploads are rejected until usage falls.
 
 What these limits do not cover:
 
@@ -474,9 +475,11 @@ Requirements and operating guidance:
 - Keep storage on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or
   ZFS. FAT and exFAT have none, and clean files then end as `ScanFailed`; the API logs an
   error at startup. Quarantine and clean storage must be different directories, or the API
-  does not start. Live-upload
+  does not start. The filesystem must also be able to flush files and directories (`fsync`), as
+  these are; otherwise every upload is rejected with `500`. Live-upload
   protection uses advisory file locks. .NET ignores some lock failures on network filesystems, and on
-  Windows expired temp files are not reclaimed.
+  Windows expired temp files are not reclaimed. Moving a file to clean storage needs a file lock too
+  (`flock`). If the filesystem cannot give it, the file stays `Scanning` and the API logs an error.
 - The API refuses to start when .NET file locking is disabled
   (`DOTNET_SYSTEM_IO_DISABLEFILELOCKING` or `System.IO.DisableFileLocking`). Every
   process sharing a storage root must be this application.

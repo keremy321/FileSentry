@@ -37,6 +37,7 @@ public sealed class StoredFilePromotionTests : IDisposable
                 (StoredFilePromotionStep.Copying, false),
                 (StoredFilePromotionStep.Copying, false),
                 (StoredFilePromotionStep.Copied, false),
+                (StoredFilePromotionStep.Publishing, false),
                 (StoredFilePromotionStep.Published, true)
             ],
             finalNameExists);
@@ -132,19 +133,28 @@ public sealed class StoredFilePromotionTests : IDisposable
         Assert.Equal(replaced, File.Exists(TemporaryPath));
     }
 
+    // Incomplete ones come from versions that copied directly to the final name.
     [Theory]
-    [InlineData(0, true)]
-    [InlineData(1, true)]
-    [InlineData(200_000, true)]
-    [InlineData(299_999, true)]
-    [InlineData(300_000, false)]
-    public async Task IncompleteCopy_IsRemovedOnlyIfItIsShorter(int length, bool removed)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(200_000)]
+    [InlineData(299_999)]
+    [InlineData(300_000)]
+    public async Task CopyOfAnEarlierAttempt_KeepsItsNameUntilTheNewCopyHasIt(int length)
     {
         File.WriteAllBytes(FinalPath, _content[..length]);
+        using FileStream earlier = File.OpenRead(FinalPath);
+        var lengths = new List<long>();
 
-        Assert.Equal(removed, await RemoveIncompleteAsync());
+        Assert.True(await CopyAsync(step => lengths.Add(new FileInfo(FinalPath).Length)));
 
-        Assert.Equal(!removed, File.Exists(FinalPath));
+        Assert.Equal([.. Enumerable.Repeat<long>(length, 6), _content.Length], lengths);
+        Assert.Equal(_content, File.ReadAllBytes(FinalPath));
+        Assert.False(File.Exists(TemporaryPath));
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.False(StoredFilePromotion.IsOpenFile(FinalPath, earlier.SafeFileHandle));
+        }
     }
 
     [Theory]
@@ -157,9 +167,41 @@ public sealed class StoredFilePromotionTests : IDisposable
         other[differentByte] ^= 1;
         File.WriteAllBytes(FinalPath, other);
 
-        Assert.False(await RemoveIncompleteAsync());
+        Assert.False(await CopyAsync());
 
         Assert.Equal(other, File.ReadAllBytes(FinalPath));
+        Assert.False(File.Exists(TemporaryPath));
+    }
+
+    [Theory]
+    [InlineData(300_000, false)]
+    [InlineData(300_000, true)]
+    [InlineData(200_000, false)]
+    [InlineData(200_000, true)]
+    public async Task CopyOfAnEarlierAttempt_IsKept_WhenTheOriginalLostItsName(int length, bool toAnotherFile)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        File.WriteAllBytes(FinalPath, _content[..length]);
+
+        await Assert.ThrowsAsync<IOException>(() => CopyAsync(step =>
+        {
+            if (step == StoredFilePromotionStep.Publishing)
+            {
+                File.Delete(OriginalPath);
+                if (toAnotherFile)
+                {
+                    File.WriteAllBytes(OriginalPath, _content);
+                }
+            }
+        }));
+
+        Assert.Equal(_content[..length], File.ReadAllBytes(FinalPath));
+        Assert.Equal(toAnotherFile, File.Exists(OriginalPath));
+        Assert.False(File.Exists(TemporaryPath));
     }
 
     [Fact]
@@ -253,9 +295,9 @@ public sealed class StoredFilePromotionTests : IDisposable
             return;
         }
 
-        StoredFilePromotion.FlushDirectory(_root);
+        StoredFilePromotion.FlushDirectory(_root, StorageDisk.Default);
         IOException exception = Assert.Throws<IOException>(
-            () => StoredFilePromotion.FlushDirectory(Path.Combine(_root, "missing")));
+            () => StoredFilePromotion.FlushDirectory(Path.Combine(_root, "missing"), StorageDisk.Default));
         Assert.DoesNotContain(_root, exception.Message, StringComparison.Ordinal);
     }
 
@@ -277,23 +319,17 @@ public sealed class StoredFilePromotionTests : IDisposable
     private async Task<bool> CopyAsync(StoredFilePromotionObserver? observer = null)
     {
         await using FileStream original = OpenOriginal();
-        return await StoredFilePromotion.TryCopyAsync(
+        await using FileStream? copy = await StoredFilePromotion.TryCopyAsync(
             original,
+            OriginalPath,
             TemporaryPath,
             FinalPath,
             _content.Length,
             Convert.ToHexString(SHA256.HashData(_content)),
+            StorageDisk.Default,
             observer,
             CancellationToken.None);
-    }
-
-    private async Task<bool> RemoveIncompleteAsync()
-    {
-        await using FileStream original = OpenOriginal();
-        return await StoredFilePromotion.TryRemoveIncompleteCopyAsync(
-            FinalPath,
-            original,
-            CancellationToken.None);
+        return copy is not null;
     }
 
     private async Task<bool> RemoveTemporaryAsync(FileStream complete)
