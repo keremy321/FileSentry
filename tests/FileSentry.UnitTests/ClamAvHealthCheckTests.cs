@@ -74,11 +74,20 @@ public sealed class ClamAvHealthCheckTests
     [Fact]
     public async Task CheckHealthAsync_PropagatesCallerCancellation()
     {
-        using var cancellationSource = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var cancellationSource = new CancellationTokenSource();
 
+        // Canceled while the health check waits for the answer, however long the machine took to
+        // get there. A timer could close the connection before the server has read the command.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RunWithServerAsync(
-            stream => Task.Delay(Timeout.InfiniteTimeSpan),
-            cancellationToken: cancellationSource.Token));
+            async stream =>
+            {
+                await cancellationSource.CancelAsync();
+                await Task.Delay(Timeout.InfiniteTimeSpan);
+            },
+            timeoutSeconds: 300,
+            cancellationToken: cancellationSource.Token)
+            // The health check would also end with this exception after its own timeout.
+            .WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
     private static async Task<HealthCheckResult> RunWithServerAsync(

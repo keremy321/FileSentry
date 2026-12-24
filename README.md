@@ -105,6 +105,9 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --detach -
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps --all
 ```
 
+This builds the API image from the source code. To run a published image instead, see
+[Use the published image](docs/releasing.md#use-the-published-image).
+
 The `migrate` service applies all checked-in EF migrations and provisions the
 configured passwordless service identity before the API starts. It should show
 `Exited (0)` while `api`, `postgresql`, and `clamav` become healthy. The first
@@ -194,8 +197,8 @@ Invoke-RestMethod -Headers $headers -Uri "$baseUrl/api/v1/auth/me"
 ```
 
 Registration returns `201 Created`; login returns a short-lived bearer token.
-Authentication endpoints are rate-limited per client IP. Do not log or persist the
-token outside a suitable secret store.
+Authentication endpoints are rate-limited per client IP address (IPv6: per /64). Do
+not log or persist the token outside a suitable secret store.
 
 ### Service authentication
 
@@ -628,7 +631,8 @@ Core backend are documented in [examples/README.md](examples/README.md).
   detection, failed scans, downloads, and deletes.
 - Audit fields are strictly controlled and contain no bytes, passwords, JWTs,
   arbitrary client objects, or raw malware.
-- Authentication defaults to 10 attempts per 60-second fixed window per client IP.
+- Authentication defaults to 10 attempts per 60-second fixed window per client
+  IP address (IPv6: per /64).
 - Upload defaults to 10 attempts per 60-second fixed window per authenticated user.
 - A rejected request returns `429` ProblemDetails with `AUTH_RATE_LIMITED` or
   `UPLOAD_RATE_LIMITED`. Concurrent uploads are limited separately; see
@@ -673,6 +677,8 @@ workflow uses `pull_request_target` or repository secrets.
 | `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
 | `security.yml` | Gitleaks over full history including merge diffs (any finding fails, and a scan that covers no commits fails); Trivy configuration scan (any misconfiguration fails, and the Dockerfile must be covered); Trivy API-image scan (fixable HIGH/CRITICAL vulnerabilities or any embedded secret fails, and OS and application dependency coverage is required). Runs weekly as well. |
 | `codeql.yml` | CodeQL C# `security-extended` analysis built with the pinned SDK, on pushes, pull requests, and weekly. |
+| `release-candidate.yml` | A dry run of the container release for pull requests that change the release files: tests of the release scripts, one image build, scan, SBOM, and a publication to a local registry. The owner can also start it by hand to publish a release candidate. |
+| `release.yml` | Runs only for `v*` tags. Promotes the verified candidate of the tagged commit and creates a draft release. See [Releasing](docs/releasing.md). |
 
 Dependabot (`.github/dependabot.yml`) proposes weekly updates for NuGet, the .NET SDK,
 GitHub Actions, the Dockerfile base images, and the Compose images. PostgreSQL major

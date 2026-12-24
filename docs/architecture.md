@@ -302,9 +302,10 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
 - **Several workers.** The row lock allows one promotion per file. A worker that loses its
   database connection while it copies can continue for a moment. The next worker removes the
   temporary name first, and a file without a name can no longer be linked. So the old copy is not
-  published, and at worst both workers publish the same verified content once. Owner deletion removes
-  the temporary name before the final one for the same reason. One case remains: a worker that lost its
-  connection after opening the original, but before creating the copy, can still finish a copy of a
+  published. If it was published just before that, the next worker verifies and uses it. Either way
+  the same verified content is published once. Owner deletion removes the temporary name before the
+  final one for the same reason. One case remains: a worker that lost its connection after opening
+  the original, but before creating the copy, can still finish a copy of a
   file that its owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
   storage maintenance reports it as `DeletedRecordFile`.
 - **One directory for both areas.** If quarantine and clean storage lead to the same directory, for

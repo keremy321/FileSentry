@@ -1,0 +1,270 @@
+name: Release candidate
+
+# Builds the API image once, scans it, and rehearses the publication on a local registry. This
+# dry run is the default and writes nothing outside the runner. Only a run that the owner starts
+# with the mode "publish" copies the scanned bytes to GHCR as the candidate of its commit.
+# release.yml later promotes that candidate. See docs/releasing.md.
+on:
+  pull_request:
+    paths:
+      - .github/scripts/check-trivy-report.py
+      - .github/scripts/release-image.sh
+      - .github/scripts/test-release-image.sh
+      - .github/workflows/release-candidate.yml
+      - .github/workflows/release.yml
+      - deploy/.env.example
+      - deploy/docker-compose.published.yml
+      - deploy/docker-compose.yml
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the release commit, which must be the current commit of main
+        required: true
+        type: string
+      mode:
+        description: A dry run publishes nothing
+        required: true
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - publish
+
+permissions: {}
+
+# Runs that publish are never cancelled; the publish job has its own group.
+concurrency:
+  group: release-candidate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/keremy321/filesentry-api
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preflight:
+    name: Release preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read # read workflow results and the environment
+      contents: read
+      security-events: read # read code scanning results
+
+    steps:
+      - name: Check out repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The run always builds its own commit, because the signed provenance names that commit.
+      - name: Check the release commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ] || [ "$COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error title=Container release::Start this workflow on main with the current commit of main, $GITHUB_SHA."
+            exit 1
+          fi
+          .github/scripts/release-image.sh check-commit "$COMMIT"
+
+      # A dry run only reports what would stop a publication.
+      - name: Check the required jobs, the scan results, and the environment
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          status=0
+          .github/scripts/release-image.sh check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA" || status=1
+          .github/scripts/release-image.sh check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA" || status=1
+          .github/scripts/release-image.sh check-environment "$GITHUB_REPOSITORY" container-release || status=1
+          if [ "$MODE" = dry-run ] && [ "$status" -ne 0 ]; then
+            echo "::warning title=Container release::This commit cannot be published yet. The dry run continues."
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Install ORAS
+        run: |
+          .github/scripts/release-image.sh install-oras "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Lint the release scripts
+        run: shellcheck .github/scripts/*.sh
+
+      - name: Test the release scripts
+        run: .github/scripts/test-release-image.sh
+
+  build:
+    name: Build and scan the candidate
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.scan.outputs.digest }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The only image build of a release.
+      - name: Build the candidate
+        run: .github/scripts/release-image.sh build "$RUNNER_TEMP/candidate/image"
+
+      - name: Scan the candidate and create the SBOM
+        id: scan
+        run: |
+          digest="$(.github/scripts/release-image.sh scan "$RUNNER_TEMP/candidate/image" "$RUNNER_TEMP/candidate")"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Scanned image: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # A run can wait up to 30 days for its approval. A repeated run cannot replace an artifact, so
+      # each attempt has its own name, and the next jobs use the id.
+      - name: Keep the scanned bytes for the next jobs
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.mode == 'publish' && 30 || 1 }}
+
+  # Runs the commands of the publish job against a registry on the runner.
+  rehearse:
+    name: Rehearse the publication
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the scanned bytes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+
+      - name: Install ORAS
+        run: |
+          .github/scripts/release-image.sh install-oras "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Publish to a local registry and compare the digests
+        env:
+          SCANNED: ${{ needs.build.outputs.digest }}
+        run: |
+          registry="$(.github/scripts/release-image.sh start-registry rehearsal)"
+          image="$registry/${IMAGE#*/}"
+          published="$(.github/scripts/release-image.sh push-candidate "$RUNNER_TEMP/candidate/image" "$image" "$SCANNED")"
+          .github/scripts/release-image.sh compare-digests scanned "$SCANNED" published "$published"
+          .github/scripts/release-image.sh tag-candidate "$image" "$GITHUB_SHA" "$published"
+          .github/scripts/release-image.sh promote "$image" v0.0.0-rehearsal "$published"
+          docker rm --force rehearsal
+
+  publish:
+    name: Publish the candidate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish'
+    needs: [preflight, build, rehearse]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: container-release # the owner must approve
+    # Shared with release.yml, so that two runs can never check and add the same tag at once.
+    concurrency:
+      group: container-release-publish
+      cancel-in-progress: false
+    permissions:
+      actions: read # read workflow results, the environment, and the approval
+      attestations: write # store the signed provenance and SBOM
+      contents: read
+      id-token: write # sign the attestations
+      packages: write # push the candidate to GHCR
+      security-events: read # read code scanning results
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # "Re-run failed jobs" skips the preflight job, and a weekly scan may have failed while the run
+      # was waiting for its approval.
+      - name: Check the approval, the required jobs, and the scan results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/release-image.sh check-approval "$GITHUB_REPOSITORY" container-release "$GITHUB_RUN_ID"
+          .github/scripts/release-image.sh check-required-jobs "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          .github/scripts/release-image.sh check-code-scanning "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+
+      - name: Download the scanned bytes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+
+      - name: Install ORAS
+        run: |
+          .github/scripts/release-image.sh install-oras "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+
+      # The image has no tag until everything below has succeeded.
+      - name: Push the scanned bytes and read the digest back
+        id: push
+        env:
+          SCANNED: ${{ needs.build.outputs.digest }}
+        run: |
+          digest="$(.github/scripts/release-image.sh push-candidate "$RUNNER_TEMP/candidate/image" "$IMAGE" "$SCANNED")"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+
+      - name: Attest the SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/candidate/sbom.cdx.json
+
+      - name: Compare the digests and mark the candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCANNED: ${{ needs.build.outputs.digest }}
+          PUBLISHED: ${{ steps.push.outputs.digest }}
+        run: |
+          attested="$(.github/scripts/release-image.sh attested-digest "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$IMAGE" "$PUBLISHED")"
+          .github/scripts/release-image.sh compare-digests scanned "$SCANNED" attested "$attested" published "$PUBLISHED"
+          .github/scripts/release-image.sh tag-candidate "$IMAGE" "$GITHUB_SHA" "$PUBLISHED"
+          {
+            echo "Published the candidate of commit \`$GITHUB_SHA\`:"
+            echo
+            echo "\`$IMAGE@$PUBLISHED\`"
+          } >> "$GITHUB_STEP_SUMMARY"
