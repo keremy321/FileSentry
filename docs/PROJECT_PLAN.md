@@ -4,7 +4,8 @@ FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NE
 Core, PostgreSQL, ClamAV, and Docker.
 
 **Status:** v1.1.0 was released on 2026-12-24, with a container image on GHCR and a preview of the
-C# client on nuget.org. No later work has started.
+C# client on nuget.org. v1.2.0 is approved and in
+progress; see [the current task](ai/CURRENT_TASK.md).
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -227,12 +228,14 @@ grows.
 
 ### After v1.1.0
 
-Not started. Each item needs an issue that the owner approves.
-
-- v1.2 operations: OpenTelemetry, storage maintenance metrics, a time budget for
-  maintenance runs, and a volume-identity check.
+- v1.2.0 Observability & Reliability, in issues #71 to #90: metrics over OTLP that are off by default,
+  an optional Prometheus example with alerts, a limit for the scan backlog, waiting instead of failing
+  while ClamAV or storage is unavailable, a time limit for maintenance, a check of the storage volume,
+  and resource budgets compared with v1.1.0.
+- v1.3.0: tracing (#91), if operating v1.2.0 shows a need for it.
 - Later, if users ask: a Python SDK, webhooks, more integration examples, and YARA or
-  other scan engines. Webhooks and extra engines need a security design first.
+  other scan engines. Each needs an issue that the owner approves. Webhooks and extra engines
+  need a security design first.
 
 ## v1.0.0 release acceptance criteria
 
@@ -325,7 +328,7 @@ Accepted or unverified risks:
 - The rule that cleanup never touches files a request did not create has direct test
   coverage only for temp-name collisions.
 
-Follow-ups:
+Follow-ups (several are now issues of v1.2.0):
 
 - Check for new ClamAV versions by hand. Dependabot refreshes the pinned digest but cannot
   propose a new `_base` version.
@@ -350,7 +353,7 @@ Not planned unless an issue says so:
 - independent/distributed worker architecture where scale requires it;
 - multiple engines, YARA, sandboxing, or content disarm;
 - administrative operational views;
-- metrics and tracing beyond the v1.2 topics above.
+- metrics and tracing beyond v1.2.0 and #91.
 
 Setup and usage are in the [README](../README.md); the repeatable presentation flow
 is in [demo.md](demo.md).
