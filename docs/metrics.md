@@ -57,7 +57,7 @@ Issue [#75](https://github.com/keremy321/FileSentry/issues/75). The backlog limi
 | `filesentry.upload.active` | UpDownCounter, `{upload}` | - | 1 | How many uploads run now? |
 | `filesentry.storage.free` | Gauge, `By` | `filesentry.storage.area` | 3 | How much disk space is left? |
 | `filesentry.storage.reserved` | Gauge, `By` | `filesentry.storage.area` | 3 | How much of it is reserved for running work? |
-| `filesentry.storage.free.minimum` | Gauge, `By` | - | 1 | At which value are uploads rejected? |
+| `filesentry.storage.free.minimum` | Gauge, `By` | - | 1 | How much space must always stay free? |
 | `filesentry.storage.readable` | Gauge, `{state}` | `filesentry.storage.area` | 3 | Can the free space be measured (`1`) or not (`0`)? |
 
 - `filesentry.upload.outcome`:
@@ -73,6 +73,8 @@ Issue [#75](https://github.com/keremy321/FileSentry/issues/75). The backlog limi
   - `store`: writing, checking, and flushing the file in quarantine, wherever this happens in the code;
   - `commit`: the database transaction without the time of `store`.
 - `filesentry.storage.area`: `temp`, `quarantine`, `clean`.
+- Uploads are rejected somewhat above `filesentry.storage.free.minimum`, because running work, the new upload, and one
+  promotion must fit as well. The outcome `storage_capacity_exceeded` shows the real rejections.
 - Each upload request that passed authentication counts exactly once, also if it is rejected before its body is read.
 
 ## Scanning and workers
@@ -95,6 +97,8 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
 - `filesentry.scan.outcome`: `clean`, `infected`, `failed`. Only `failed` has an `error.type`: `timeout`,
   `scanner_unavailable`, `malformed_response`, `scanner_error`, `scanner_size_limit`, `file_missing`, `storage_error`,
   `worker_interrupted`, `unknown`, or `other`.
+- An attempt counts once, when it is finalized. If a clean file cannot be promoted and the attempt fails, it counts as
+  `failed` with `storage_error` or `file_missing`. A deferred promotion counts only when it ends.
 - `filesentry.scan.retries` counts each failed attempt for which another one is planned.
 - `filesentry.file.status` here: `clean`, `infected`, `scan_failed`. A file counts once, when its final result is stored. A
   failed scan is final only if no other attempt is planned. `filesentry.scan.time_to_result` follows the same rule.
