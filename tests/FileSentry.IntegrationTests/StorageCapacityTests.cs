@@ -913,7 +913,8 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         byte[] pdf = SizedPdf(4096);
         Guid fileId = await UploadAcceptedAsync(client, ownerId, pdf);
 
-        Assert.True(await ScanCleanAsync(host, new ManualTime(), FailingCopy(errno: 5)));
+        // EINVAL, which is not known to concern all of storage.
+        Assert.True(await ScanCleanAsync(host, new ManualTime(), FailingCopy(errno: 22)));
 
         FileRecord record = (await _context.LoadRecordAsync(fileId))!;
         Assert.Equal(FileRecordStatus.ScanFailed, record.Status);
