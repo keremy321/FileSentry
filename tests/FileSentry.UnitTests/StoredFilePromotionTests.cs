@@ -106,7 +106,7 @@ public sealed class StoredFilePromotionTests : IDisposable
         Assert.False(File.Exists(FinalPath));
     }
 
-    // Another worker took over, and possibly started its own copy under the same name.
+    // The file lock keeps other promotions away, but not other programs.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -223,7 +223,7 @@ public sealed class StoredFilePromotionTests : IDisposable
         Assert.True(File.Exists(OriginalPath));
     }
 
-    // Another worker published the copy, but its temporary name still exists.
+    // Interrupted after the copy got its final name.
     [Fact]
     public async Task TemporaryCopy_ThatWasPublishedMeanwhile_LosesOnlyItsTemporaryName()
     {
@@ -342,7 +342,7 @@ public sealed class StoredFilePromotionTests : IDisposable
             CancellationToken.None);
     }
 
-    // Changes storage while the original is read, as another worker could.
+    // Changes storage while the original is read, as another program could.
     private sealed class ObservedStream(string path, Action? onFirstRead)
         : FileStream(path, FileMode.Open, FileAccess.Read)
     {

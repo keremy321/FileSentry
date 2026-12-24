@@ -115,6 +115,37 @@ public sealed class StorageDiskTests
             new(StoredFileOpener.Open(path, StoredFileOpener.OpenCloseOnExec), ownsHandle: true);
     }
 
+    // The lock belongs to the open file, so a child process that inherited it would keep the lock
+    // after the promotion has ended.
+    [Fact]
+    public void LockedFile_IsNotInheritedByChildProcesses()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string path = Path.GetTempFileName();
+        try
+        {
+            Assert.Equal(
+                StoredFileStatus.Available,
+                StoredFileOpener.TryOpenRead(path, 0, bufferSize: 0, out FileStream? opened));
+            using FileStream file = opened!;
+            Assert.Equal(0, StorageDisk.Default.TryLock(file.SafeFileHandle));
+
+            string flags = File.ReadLines($"/proc/self/fdinfo/{file.SafeFileHandle.DangerousGetHandle()}")
+                .Single(line => line.StartsWith("flags:", StringComparison.Ordinal));
+            int value = Convert.ToInt32(flags["flags:".Length..].Trim(), fromBase: 8);
+
+            Assert.NotEqual(0, value & StoredFileOpener.OpenCloseOnExec);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void Lock_ReportsAnotherErrorOfTheKernel()
     {
