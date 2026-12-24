@@ -441,15 +441,19 @@ Downloads, deletes, and maintenance never ask the guard.
 
 1. Correlation middleware validates one supplied `X-Correlation-ID` or generates
    one.
-2. The authentication selector gives an explicit Bearer header precedence. JWT
+2. If the direct sender is a configured trusted proxy, the client address and scheme
+   come from the last value of its forwarded headers. Otherwise these headers are
+   ignored.
+3. The authentication selector gives an explicit Bearer header precedence. JWT
    validates issuer, audience, lifetime, signature, and subject; otherwise an
    enabled service credential is compared in fixed time and resolved to its
    passwordless persisted owner identity.
-3. Authorization requires an authenticated caller for file routes.
-4. Focused rate-limit policies partition authentication by IP and uploads by user.
-5. Controllers pass identity and correlation to focused application services.
-6. Database queries include both file ID and owner ID for object access.
-7. ProblemDetails responses expose stable codes without sensitive diagnostics.
+4. Authorization requires an authenticated caller for file routes.
+5. Focused rate-limit policies partition authentication by IPv4 address or IPv6 /64
+   network, and uploads by user.
+6. Controllers pass identity and correlation to focused application services.
+7. Database queries include both file ID and owner ID for object access.
+8. ProblemDetails responses expose stable codes without sensitive diagnostics.
 
 ## Deployment boundary
 

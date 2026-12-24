@@ -120,8 +120,8 @@ after a crash.
 ### Storage maintenance
 
 A second in-process background service reconciles records with temp, quarantine,
-and clean bytes. It removes uncharged state (expired temp files, orphaned bytes, and
-old deleted records) and, only when retention is enabled, the charged bytes of
+and clean bytes. It removes uncharged state (expired temp files, orphaned bytes, copies
+left by interrupted promotions, and old deleted records) and, only when retention is enabled, the charged bytes of
 expired failed scans after verifying them. It runs
 `ReportOnly` unless `StorageMaintenance:Mode` is exactly `Enforce`, and only one run
 executes at a time across processes. See the README "Storage maintenance" section
@@ -271,14 +271,14 @@ configured stable passwordless service owner before starting the API.
     quarantine, and resumes later without a rescan.
 17. Pagination cursors only mark a position. The owner always comes from the
     authenticated caller.
-18. Stored bytes are opened only through `StoredFileOpener`, which checks the opened file.
-    A file that cannot be read is never treated as missing.
+18. Scans, promotions, and downloads open stored files only through `StoredFileOpener`, which
+    checks the opened file. A file that cannot be read is never treated as missing.
 19. A promotion locks the opened original (`flock`), because a worker that lost its database
     lock can still be running. As long as the original exists, every attempt makes and flushes
     its own copy, `<storage name>.promoting`. It gets its final name with a hard link, which
-    never replaces anything, or with one rename over an older copy with the same content. The
-    original is removed only after the file in clean storage was verified again. Files with
-    other content are kept.
+    never replaces anything, or with one rename over an older copy that is complete or an
+    unfinished part of the same content. The original is removed only after the file in clean
+    storage was verified again. Files with other content are kept.
 20. An upload is flushed to disk before its database commit and response. A failed flush
     (`fsync`) of a stored file is always a failure, and storage must support hard links, file
     locks, and flushing.

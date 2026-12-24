@@ -15,8 +15,8 @@ file does not repeat them.
 - Work only on the issue you were assigned. If you were given neither an issue nor a
   direct request, ask instead of choosing one.
 - Follow the parallel-work rules in `AGENTS.md`.
-- GitHub shows the live status. The table below shows only the planned order. M1, M2, #32, and
-  #33 are done; #34 is left and needs the owner for every tag and publication.
+- GitHub shows the live status. The table below shows only the planned order. M1, M2, #32,
+  #33, #62, and #67 are done; #34 is left and needs the owner for every tag and publication.
 
 | Milestone | Issues | Can start after |
 |---|---|---|
@@ -32,7 +32,7 @@ file does not repeat them.
 | | #56 and #60 reliable tests | nothing |
 | M3: Distribution and release | #32 container release | #29, #31 |
 | | #33 NuGet preview | #28 |
-| | #62 stricter image check | #32 |
+| | #62 stricter image check, #67 script for backup and restore | #32 |
 | | #34 final verification and release | all of the above |
 
 ## Decisions for v1.1.0
