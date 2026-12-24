@@ -56,8 +56,9 @@ both client interfaces.
 A manual run on `main` also verifies the exact commit against the main push workflows
 and code scans. Pull requests cannot satisfy this release check and skip it.
 To exercise the package steps locally from the repository root with Bash, Python 3.11+
-and the pinned SDK, run the following in a subshell. Set `NUGET_USER` first if the
-package is already owned.
+and the pinned SDK, set `NUGET_USER` to the NuGet profile that owns the package, and run
+the following in a subshell. If the version of the client project is already published,
+this and a manual run stop with `already exists`. Raise the version first.
 
 ```bash
 (
@@ -74,7 +75,9 @@ package is already owned.
 
 ## Publish only after final release approval
 
-1. Complete [the final release verification](https://github.com/keremy321/FileSentry/issues/34).
+1. Raise `<Version>` in the client project and in the install commands of the READMEs through
+   review. Complete the final verification in the issue of this release, as
+   [#34](https://github.com/keremy321/FileSentry/issues/34) did for v1.1.0.
    Use the same full commit SHA for the container and client. Check the client project
    version, README and release notes before choosing it. Wait for successful CI, CodeQL
    and security runs on that exact `main` push and a green manual dry run. The workflow
@@ -85,9 +88,10 @@ package is already owned.
    Substitute the recorded 40-character SHA for `FINAL_SHA`.
 
    ```bash
+   version=1.1.0-preview.2   # the version in the client project
    git fetch origin main
-   git tag -a client-v1.1.0-preview.1 FINAL_SHA -m "FileSentry.Client 1.1.0-preview.1"
-   git push origin refs/tags/client-v1.1.0-preview.1
+   git tag -a "client-v$version" FINAL_SHA -m "FileSentry.Client $version"
+   git push origin "refs/tags/client-v$version"
    ```
 
 3. In the **NuGet preview** tag run, check the exact SHA, tag, workflow revision,
@@ -99,7 +103,7 @@ package is already owned.
 4. Wait for [NuGet validation and indexing](https://learn.microsoft.com/en-us/nuget/nuget-org/publish-a-package).
    Verify the owner, version, README, repository commit and symbols. Install the exact
    preview from nuget.org in a fresh project with an empty package cache and build
-   the client example. Record the result in #34.
+   the client example. Record the result in the release issue.
 
 ## Recovery
 

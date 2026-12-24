@@ -18,7 +18,7 @@ The primary design rule is:
 |---|---|
 | Runtime | .NET 10, exact SDK 10.0.405 pinned in `global.json`; ASP.NET Core 10.0.16 runtime image |
 | API | ASP.NET Core controllers with development OpenAPI |
-| C# client | Pack-ready .NET 10 `FileSentry.Client` library using service API-key authentication |
+| C# client | .NET 10 `FileSentry.Client` library using service API-key authentication |
 | Architecture | Modular monolith |
 | Database | PostgreSQL 17 |
 | Persistence | Entity Framework Core with Npgsql migrations |

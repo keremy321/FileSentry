@@ -108,8 +108,8 @@ tests with exactly this image, on the release commit. The empty configuration ha
 Docker context, so the first line keeps the endpoint, for example of rootless Docker:
 
 ```bash
-endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
-DOCKER_HOST="$endpoint" DOCKER_CONFIG="$(mktemp -d)" docker pull "$image"
+endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}')" &&
+  DOCKER_HOST="$endpoint" DOCKER_CONFIG="$(mktemp -d)" docker pull "$image"
 git checkout "$commit"
 FILESENTRY_TEST_IMAGE="$image" scripts/test-clean-install.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-upgrade.sh

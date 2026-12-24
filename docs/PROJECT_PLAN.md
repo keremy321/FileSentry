@@ -350,7 +350,7 @@ Not planned unless an issue says so:
 - independent/distributed worker architecture where scale requires it;
 - multiple engines, YARA, sandboxing, or content disarm;
 - administrative operational views;
-- metrics and tracing beyond the v1.2 plan.
+- metrics and tracing beyond the v1.2 topics above.
 
 Setup and usage are in the [README](../README.md); the repeatable presentation flow
 is in [demo.md](demo.md).
