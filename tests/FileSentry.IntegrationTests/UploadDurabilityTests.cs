@@ -271,20 +271,37 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         AssertNothingReservedOrUncharged(host);
     }
 
+    // Without the right to search the directory, a file in it looks missing to simple checks.
+    private const UnixFileMode Unwritable = UnixFileMode.UserRead | UnixFileMode.UserExecute;
+    private const UnixFileMode Unsearchable = UnixFileMode.UserRead;
+
     // The bytes are in quarantine by then, so the upload is accepted and the leftover is counted.
-    [Fact]
-    public async Task TempFileThatCannotBeRemoved_DoesNotRejectTheUpload_AndIsCounted()
+    // After a failed flush the upload is rejected, and the leftover is counted as well.
+    [Theory]
+    [InlineData(Unwritable, FlushDirectory, HttpStatusCode.Accepted)]
+    [InlineData(Unsearchable, FlushDirectory, HttpStatusCode.Accepted)]
+    [InlineData(Unwritable, FlushData, HttpStatusCode.InternalServerError)]
+    [InlineData(Unsearchable, FlushData, HttpStatusCode.InternalServerError)]
+    public async Task TempFileThatCannotBeRemoved_IsCounted(
+        UnixFileMode mode,
+        string blockedAt,
+        HttpStatusCode expected)
     {
         if (!CanEnforcePosixPermissions())
         {
             return;
         }
 
+        bool accepted = expected == HttpStatusCode.Accepted;
         var probe = new UploadProbe(unnamedFiles: true, step =>
         {
-            if (step == FlushDirectory)
+            if (step == blockedAt)
             {
-                SetDirectoryMode(TempRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                SetDirectoryMode(TempRoot, mode);
+                if (!accepted)
+                {
+                    throw new IOException("Simulated flush failure.", 5);
+                }
             }
 
             return Task.CompletedTask;
@@ -295,7 +312,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         try
         {
             using HttpResponseMessage response = await _context.UploadAsync(client, ownerId, _pdf);
-            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            Assert.Equal(expected, response.StatusCode);
         }
         finally
         {
@@ -303,10 +320,91 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         }
 
         Assert.Single(Names(TempRoot));
-        Assert.Equal(_pdf, File.ReadAllBytes(Assert.Single(Names(QuarantineRoot))));
-        Assert.Equal(Size, await _context.GetChargedBytesAsync(ownerId));
+        Assert.Equal(accepted ? 1 : 0, Names(QuarantineRoot).Length);
+        Assert.Equal(accepted ? Size : 0, await _context.GetChargedBytesAsync(ownerId));
         Assert.Equal(FileIngestionService.MaximumFileSizeBytes, Guard(host).Uncharged.CurrentBytes);
         Assert.Equal(0, Guard(host).ReservedBytes);
+    }
+
+    // The failure to remove the file must not hide why the upload was rejected.
+    [Theory]
+    [InlineData(Unwritable)]
+    [InlineData(Unsearchable)]
+    public async Task TempFileOfATooLargeUploadThatCannotBeRemoved_IsCounted(UnixFileMode mode)
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        using WebApplicationFactory<Program> host = CreateHost(probe: null);
+        using HttpClient client = _context.CreateClient(host);
+        MultipartBody body = MultipartBody.Create(
+            SizedPdf((int)FileIngestionService.MaximumFileSizeBytes + 1));
+        GatedContent content = body.ToGatedContent(body.FileStart + Size);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        Task<HttpResponseMessage> upload = _context.SendAsync(
+            client, HttpMethod.Post, "/api/v1/files", ownerId, content);
+        try
+        {
+            await WaitUntilAsync(() => Names(TempRoot).Length == 1, "the temp file exists");
+            SetDirectoryMode(TempRoot, mode);
+            content.Release();
+            using HttpResponseMessage response = await upload.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        }
+        finally
+        {
+            content.Release();
+            RestoreDirectoryMode(TempRoot);
+        }
+
+        Assert.Single(Names(TempRoot));
+        Assert.Equal(FileIngestionService.MaximumFileSizeBytes, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(0, Guard(host).ReservedBytes);
+    }
+
+    // The bytes can still be in the directory that is gone, for example on an unmounted volume.
+    [Fact]
+    public async Task TempFileInADirectoryThatDisappeared_IsCounted()
+    {
+        string moved = Path.Combine(_root, "moved");
+        var probe = new UploadProbe(unnamedFiles: true, step =>
+        {
+            if (step == FlushDirectory)
+            {
+                Directory.Move(TempRoot, moved);
+            }
+
+            return Task.CompletedTask;
+        });
+        using WebApplicationFactory<Program> host = CreateHost(probe);
+        using HttpClient client = _context.CreateClient(host);
+
+        using HttpResponseMessage response =
+            await _context.UploadAsync(client, await _context.CreateOwnerAsync(), _pdf);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Single(Names(moved));
+        Assert.Equal(FileIngestionService.MaximumFileSizeBytes, Guard(host).Uncharged.CurrentBytes);
+    }
+
+    // As before, an area can be a link to a directory on another disk.
+    [Fact]
+    public async Task TempDirectoryThatIsALink_LeavesNothing()
+    {
+        string target = Path.Combine(_root, "target");
+        Directory.CreateDirectory(target);
+        Directory.CreateSymbolicLink(TempRoot, target);
+        using WebApplicationFactory<Program> host = CreateHost(probe: null);
+        using HttpClient client = _context.CreateClient(host);
+
+        using HttpResponseMessage response =
+            await _context.UploadAsync(client, await _context.CreateOwnerAsync(), _pdf);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Empty(Names(target));
+        AssertNothingReservedOrUncharged(host);
     }
 
     // ------------------------------------------------------------------ stopped process

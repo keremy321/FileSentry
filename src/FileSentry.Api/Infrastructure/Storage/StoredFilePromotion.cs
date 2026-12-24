@@ -271,9 +271,10 @@ public static class StoredFilePromotion
         return true;
     }
 
-    // Removes an entry of a promotion and confirms that it is gone. Unlike StoredFileRemover it
-    // accepts a storage area that is a link, as opening and copying do: the entry was identified
-    // before, or has a name that only promotions use, and no charge depends on the removal.
+    // Removes an entry of a promotion, or the temp file of an upload, and confirms that it is gone.
+    // Unlike StoredFileRemover it accepts a storage area that is a link, as opening and copying do:
+    // the entry was identified before, or has a name that only its creator uses, and no charge
+    // depends on the removal.
     public static void Remove(string path)
     {
         File.Delete(path);
@@ -348,9 +349,15 @@ public static class StoredFilePromotion
             return;
         }
 
-        int descriptor = StoredFileOpener.Open(
-            path,
-            StoredFileOpener.OpenNonBlocking | StoredFileOpener.OpenCloseOnExec);
+        int descriptor;
+        do
+        {
+            descriptor = StoredFileOpener.Open(
+                path,
+                StoredFileOpener.OpenNonBlocking | StoredFileOpener.OpenCloseOnExec);
+        }
+        while (descriptor < 0 && Marshal.GetLastPInvokeError() == StoredFileOpener.Eintr);
+
         if (descriptor < 0)
         {
             throw CreateException("A storage area could not be opened.");

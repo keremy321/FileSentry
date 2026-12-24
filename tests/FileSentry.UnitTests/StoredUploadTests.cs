@@ -304,6 +304,22 @@ public sealed class StoredUploadTests : IDisposable
         Assert.Equal(File.GetUnixFileMode(TempPath), File.GetUnixFileMode(FinalPath));
     }
 
+    // EISDIR and EOPNOTSUPP select the named copy. EIO, EACCES, ENOENT, ENOTDIR, EINVAL, ENOSPC,
+    // EROFS, and EDQUOT must reject the upload instead.
+    [Theory]
+    [InlineData(21, true)]
+    [InlineData(95, true)]
+    [InlineData(5, false)]
+    [InlineData(13, false)]
+    [InlineData(2, false)]
+    [InlineData(20, false)]
+    [InlineData(22, false)]
+    [InlineData(28, false)]
+    [InlineData(30, false)]
+    [InlineData(122, false)]
+    public void MissingSupportForUnnamedFiles_IsRecognisedByItsErrorCode(int error, bool unsupported) =>
+        Assert.Equal(unsupported, StorageErrors.IsUnnamedFileUnsupported(error));
+
     [Fact]
     public void FilesystemWithoutUnnamedFiles_IsRecognised()
     {
@@ -325,12 +341,13 @@ public sealed class StoredUploadTests : IDisposable
             return;
         }
 
-        // O_PATH: the file is open, but the kernel refuses to flush it (EBADF).
+        // O_PATH: the file is open, but the kernel refuses to flush it (EBADF, for which .NET throws
+        // this exception).
         const int openPathOnly = 0x200000;
         using var handle = new SafeFileHandle(StoredFileOpener.Open(TempPath, openPathOnly), ownsHandle: true);
         Assert.False(handle.IsInvalid);
 
-        Assert.ThrowsAny<IOException>(() => new UploadDisk().Flush(handle));
+        Assert.Throws<UnauthorizedAccessException>(() => new UploadDisk().Flush(handle));
     }
 
     [Fact]

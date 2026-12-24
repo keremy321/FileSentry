@@ -485,8 +485,7 @@ public sealed class FileIngestionService(
             // A failed CreateNew means the path is not ours to delete.
             if (tempUpload.Created)
             {
-                DeleteIfPresent(tempPath);
-                tempUpload.ReleaseOwnership();
+                TryReleaseTempFile(tempUpload);
             }
 
             throw;
@@ -635,21 +634,13 @@ public sealed class FileIngestionService(
         "Invalid multipart request",
         "The request must be valid multipart/form-data.");
 
-    private static void DeleteIfPresent(string path)
-    {
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
-    }
-
-    // The quarantined copy is complete, so the temp file is not needed anymore. A failure does not
-    // reject the upload: the cleanup tries again, logs it, and counts the bytes.
+    // Removes a temp file that is not needed anymore. A failure does not change the result of the
+    // upload: the cleanup tries again, logs it, and counts the bytes.
     private static void TryReleaseTempFile(TempUpload tempUpload)
     {
         try
         {
-            DeleteIfPresent(tempUpload.Path);
+            StoredFilePromotion.Remove(tempUpload.Path);
             tempUpload.ReleaseOwnership();
         }
         catch (Exception exception) when (
@@ -662,7 +653,8 @@ public sealed class FileIngestionService(
     {
         try
         {
-            DeleteIfPresent(tempPath);
+            // Fails if the directory is missing or cannot be searched: the bytes may still exist.
+            StoredFilePromotion.Remove(tempPath);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)

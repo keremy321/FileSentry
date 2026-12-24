@@ -27,7 +27,7 @@ public class UploadDisk
                 NewFileMode);
             error = descriptor < 0 ? Marshal.GetLastPInvokeError() : 0;
         }
-        while (error == Eintr);
+        while (error == StoredFileOpener.Eintr);
 
         if (descriptor >= 0)
         {
@@ -35,7 +35,7 @@ public class UploadDisk
         }
 
         // Without the path, because the message can reach a log.
-        return error is Eisdir or Eopnotsupp
+        return StorageErrors.IsUnnamedFileUnsupported(error)
             ? null
             : throw new IOException("A file could not be created in quarantine.", error);
     }
@@ -60,10 +60,6 @@ public class UploadDisk
 
     // 0666, which the process umask reduces, as for the temp file.
     private const int NewFileMode = 0x1B6;
-
-    private const int Eintr = 4;
-    private const int Eisdir = 21;
-    private const int Eopnotsupp = 95;
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true, CharSet = CharSet.Ansi)]
     private static extern int Open(string path, int flags, int mode);
