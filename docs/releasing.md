@@ -53,8 +53,8 @@ git fetch origin
 commit="$(git rev-parse origin/main)"
 ```
 
-CI, the security scans, and CodeQL run on `main` by themselves. Start the upgrade test yourself and
-wait for it, because a candidate needs it too. The CodeQL and Trivy results of the commit in code
+CI, the security scans, and CodeQL run on `main` by themselves. Start the upgrade and restore tests
+yourself and wait for them, because a candidate needs them too. The CodeQL and Trivy results of the commit in code
 scanning must also be empty:
 
 ```bash
@@ -103,14 +103,15 @@ gh attestation verify "oci://$image" \
 Add `--predicate-type https://cyclonedx.org/bom` to verify the SBOM. With `--format json` the output
 also contains the SBOM itself.
 
-Check that the image can be pulled without a login, then run the install and upgrade tests with
-exactly this image, on the release commit:
+Check that the image can be pulled without a login, then run the install, upgrade, and restore
+tests with exactly this image, on the release commit:
 
 ```bash
 DOCKER_CONFIG="$(mktemp -d)" docker pull "$image"
 git checkout "$commit"
 FILESENTRY_TEST_IMAGE="$image" scripts/test-clean-install.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-upgrade.sh
+FILESENTRY_TEST_IMAGE="$image" scripts/test-backup-restore.sh
 ```
 
 ### 4. Create the version tag
