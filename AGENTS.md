@@ -80,11 +80,11 @@ Never claim a command or test passed unless it was actually run successfully. If
 ## Project Boundaries
 
 - The system is an ASP.NET Core modular monolith, not a microservice system.
-- The API, background scanner, persistence, and security components remain in the same deployable application for the initial release.
+- The API, background scanner, persistence, and security components remain in the same deployable application.
 - PostgreSQL is the source of truth for workflow state.
 - File storage remains outside the web root.
 - ClamAV is an internal infrastructure dependency.
-- A frontend, cloud storage, message broker, Kubernetes, LLM features, OCR, and document preview are outside the initial release.
+- A frontend, cloud storage, message broker, Kubernetes, LLM features, OCR, and document preview are out of scope.
 
 ## Security Invariants
 
@@ -100,7 +100,7 @@ These rules must never be weakened:
 - Enforce size limits while streaming; do not buffer full uploads in memory.
 - Do not log file contents, bearer tokens, passwords, secrets, or raw malware samples.
 - Do not commit credentials, `.env`, runtime uploads, database files, antivirus databases, or generated build artifacts.
-- ClamAV TCP port 3310 has no transport security. Bind it to loopback only while the API runs on the host; remove the host mapping after the API is containerized.
+- ClamAV TCP port 3310 has no transport security. Keep it on the private Compose network and never map it to a host port there. If the API runs outside Compose during development, bind the port to loopback only.
 
 ## C# and ASP.NET Conventions
 
