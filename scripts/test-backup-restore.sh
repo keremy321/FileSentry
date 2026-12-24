@@ -93,6 +93,7 @@ log "Restoring into empty volumes with new passwords and keys."
 for volume in postgres-data filesentry-temp filesentry-quarantine filesentry-clean; do
   docker volume rm "${project}_$volume" > /dev/null
 done
+mv "$work_dir/service.header" "$work_dir/old-service.header"
 set_new_secrets
 
 "${compose[@]}" up --detach --wait postgresql > /dev/null 2>&1
@@ -130,6 +131,7 @@ SQL
 log "Checking the restored installation."
 start_current_stack
 request 401 GET /api/v1/files --header "@$work_dir/alice.header"
+request 401 GET /api/v1/files --header "@$work_dir/old-service.header"
 login alice
 wait_for_status alice pending.pdf Clean
 check_download alice pending.pdf
