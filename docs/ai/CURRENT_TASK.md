@@ -7,8 +7,9 @@ v1.1.0 is released (commit `241d19a`; issue #34 records its checks). The owner a
 v1.3.0. Issue #90 contains the rules for all v1.2.0 issues.
 
 The owner also approved merging a v1.2.0 pull request without asking again, if it meets the criteria of
-its issue, passed an independent review, and all required checks are green. Tags, releases, and
-publishing always need the owner.
+its issue, preserves the security invariants in `AGENTS.md`, passed an independent review, and all
+required checks are green. All other rules in `AGENTS.md` still apply, such as merging one at a time.
+Tags, releases, and publishing always need the owner.
 
 ## Where the work is defined
 
@@ -29,7 +30,8 @@ file does not repeat them.
 - The scan backlog is limited by default, at first to 1,000 waiting files.
 - Files wait while ClamAV is unavailable. Everything that a file itself can cause still counts as an
   attempt.
-- With a wrong or uncertain storage volume, the API does not start, serves nothing, and deletes nothing.
+- With a wrong or uncertain storage volume, the API does not start. If this is found while it runs, all
+  file operations and maintenance stop until a check succeeds. Nothing is served or deleted.
 - The default deployment must stay within resource budgets that are compared with v1.1.0.
 - Only #82 may add an EF Core migration.
 

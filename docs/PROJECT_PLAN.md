@@ -4,7 +4,8 @@ FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NE
 Core, PostgreSQL, ClamAV, and Docker.
 
 **Status:** v1.1.0 was released on 2026-12-24, with a container image on GHCR and a preview of the
-C# client on nuget.org. No later work has started.
+C# client on nuget.org. v1.2.0 is approved and in
+progress; see [the current task](ai/CURRENT_TASK.md).
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
