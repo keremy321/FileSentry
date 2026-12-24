@@ -1,0 +1,49 @@
+name: Benchmark
+
+# Compares the resource use and the speed of the current version with v1.1.0. Hosted machines vary
+# too much for a pull request check, so this runs weekly and on demand and blocks nothing.
+# docs/performance.md describes the method and the budgets.
+on:
+  schedule:
+    - cron: "17 4 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  benchmark:
+    name: Compare with v1.1.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      # The baseline uses the Compose files of the tag v1.1.0.
+      - name: Check out repository with tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run the short benchmark
+        run: scripts/benchmark.sh --short --output "$RUNNER_TEMP/benchmark"
+
+      - name: Show the report
+        if: always()
+        run: cat "$RUNNER_TEMP/benchmark/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the single values
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark
+          path: ${{ runner.temp }}/benchmark
