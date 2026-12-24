@@ -304,9 +304,10 @@ public sealed class FileScanWorkflowService(
                     await FinalizeCleanAsync(record, attempt, now, cancellationToken);
                 if (outcome != FinalizationOutcome.Finalized)
                 {
-                    // Persists only the time of the next promotion attempt and a failed flush.
-                    await dbContext.SaveChangesAsync(cancellationToken);
-                    await transaction.CommitAsync(cancellationToken);
+                    // Persists only the time of the next promotion attempt and a failed flush, also
+                    // while the host stops.
+                    await dbContext.SaveChangesAsync(CancellationToken.None);
+                    await transaction.CommitAsync(CancellationToken.None);
                     return outcome;
                 }
 
@@ -385,15 +386,15 @@ public sealed class FileScanWorkflowService(
                     or StoredFileStatus.UnexpectedSize
                     or StoredFileStatus.Available)
             {
-                await RemoveInterruptedCopiesAsync(
-                    record, original, temporaryPath, cleanPath, clean.Value, cancellationToken);
+                await RemoveInterruptedCopyAsync(
+                    record, original, temporaryPath, cleanPath, cancellationToken);
                 // Also needed next to an older copy, which exists until the new one replaces it.
                 reservation = capacityGuard.TryReservePromotion(record.SizeBytes);
                 bool hasSpace = false;
                 if (reservation is not null)
                 {
                     (hasSpace, copy) = await TryCopyAsync(
-                        record, original, temporaryPath, cleanPath, cancellationToken);
+                        record, original, quarantinePath, temporaryPath, cleanPath, cancellationToken);
                 }
 
                 if (!hasSpace)
@@ -413,13 +414,24 @@ public sealed class FileScanWorkflowService(
                 if (copy is null)
                 {
                     clean = StoredFileOpener.Check(cleanPath, record.SizeBytes);
-                    return clean == StoredFileStatus.Unreadable
-                        ? DeferUnreadablePromotion(record, attempt, now, quarantine, clean)
-                        : throw new IOException("Clean storage holds other content for this file.");
-                }
+                    if (clean == StoredFileStatus.Unreadable)
+                    {
+                        return DeferUnreadablePromotion(record, attempt, now, quarantine, clean);
+                    }
 
-                // A copy that this one replaced is already counted.
-                leavesSecondCopy = clean != StoredFileStatus.Available;
+                    if (clean != StoredFileStatus.Available
+                        || StorageInspector.Probe(quarantinePath).Status != StorageProbeStatus.Absent)
+                    {
+                        throw new IOException("Clean storage holds other content for this file.");
+                    }
+
+                    // Another worker removed the original meanwhile, so only this file is left.
+                }
+                else
+                {
+                    // A copy that this one replaced is already counted.
+                    leavesSecondCopy = clean != StoredFileStatus.Available;
+                }
             }
             else if (original is not null || quarantine != StoredFileStatus.Missing)
             {
@@ -627,20 +639,18 @@ public sealed class FileScanWorkflowService(
         }
     }
 
-    // Removes what an interrupted promotion left in clean storage, so that a new copy can be made.
-    // Only after the original proved to be complete, and never anything that could be other
-    // content: that makes the promotion fail with every file kept.
-    private async Task RemoveInterruptedCopiesAsync(
+    // Removes what an interrupted promotion left under the temporary name, so that a new copy can be
+    // made. Only after the original proved to be complete, and never anything that could be other
+    // content: that makes the promotion fail with every file kept. What has the final name stays
+    // until the new copy replaces it.
+    private async Task RemoveInterruptedCopyAsync(
         FileRecord record,
         FileStream original,
         string temporaryPath,
         string cleanPath,
-        StoredFileStatus clean,
         CancellationToken cancellationToken)
     {
-        bool hasTemporaryCopy =
-            StorageInspector.Probe(temporaryPath).Status != StorageProbeStatus.Absent;
-        if (clean != StoredFileStatus.UnexpectedSize && !hasTemporaryCopy)
+        if (StorageInspector.Probe(temporaryPath).Status == StorageProbeStatus.Absent)
         {
             return;
         }
@@ -650,18 +660,10 @@ public sealed class FileScanWorkflowService(
             throw new IOException("The quarantined file is not the file that was uploaded.");
         }
 
-        if (hasTemporaryCopy
-            && !await StoredFilePromotion.TryRemoveTemporaryCopyAsync(
-                temporaryPath, cleanPath, original, cancellationToken))
+        if (!await StoredFilePromotion.TryRemoveTemporaryCopyAsync(
+            temporaryPath, cleanPath, original, cancellationToken))
         {
             throw new IOException("The temporary name of a promotion holds other content.");
-        }
-
-        // A complete copy keeps its name until the new one replaces it.
-        if (clean == StoredFileStatus.UnexpectedSize
-            && !await StoredFilePromotion.TryRemoveIncompleteCopyAsync(cleanPath, original, cancellationToken))
-        {
-            throw new IOException("Clean storage holds other content for this file.");
         }
 
         logger.LogInformation(
@@ -704,12 +706,13 @@ public sealed class FileScanWorkflowService(
         }
     }
 
-    // Returns the open copy, which now has the final name in clean storage, or null if there is other
-    // content. HasSpace is false when the copy ran out of space. The original is unchanged in every
-    // case. Other failures throw.
+    // Returns the open copy, which now has the final name in clean storage. It is null if there is
+    // other content, or a complete file whose original is gone. HasSpace is false when the copy ran
+    // out of space. The original is unchanged in every case. Other failures throw.
     private async Task<(bool HasSpace, FileStream? Copy)> TryCopyAsync(
         FileRecord record,
         FileStream original,
+        string quarantinePath,
         string temporaryPath,
         string cleanPath,
         CancellationToken cancellationToken)
@@ -718,6 +721,7 @@ public sealed class FileScanWorkflowService(
         {
             return (true, await StoredFilePromotion.TryCopyAsync(
                 original,
+                quarantinePath,
                 temporaryPath,
                 cleanPath,
                 record.SizeBytes,

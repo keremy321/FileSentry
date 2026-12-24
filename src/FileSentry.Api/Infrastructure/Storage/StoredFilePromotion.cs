@@ -18,8 +18,8 @@ public enum StoredFilePromotionStep
     // The copy is complete, verified, and on disk, still only under its temporary name.
     Copied = 2,
 
-    // Directly before the copy gets its final name. If a complete copy of an earlier attempt has
-    // that name, it was verified and is about to be replaced.
+    // Directly before the copy gets its final name. If a copy of an earlier attempt has that name,
+    // it was compared and is about to be replaced.
     Publishing = 3,
 
     // The copy has its final name, and still its temporary one if it replaced nothing.
@@ -51,9 +51,9 @@ public sealed class HardLinksNotSupportedException(int error)
 // On Linux the final name is linked to the open file. That never replaces an existing entry, which
 // File.Move does when the entry appears after its own check. It also publishes exactly the bytes
 // written here, and fails if another process removed the temporary name in the meantime. Only a
-// complete copy of an earlier attempt is replaced, by a rename within clean storage. Clean storage
-// therefore needs hard links, which every filesystem meant for Linux servers has. Other
-// platforms are not deployment targets and use File.Move.
+// copy of an earlier attempt is replaced, by a rename within clean storage. Clean storage therefore
+// needs hard links, which every filesystem meant for Linux servers has. Other platforms are not
+// deployment targets and use File.Move.
 public static class StoredFilePromotion
 {
     private const int CopyBufferSize = 128 * 1024;
@@ -62,16 +62,18 @@ public static class StoredFilePromotion
     private const int FilesystemBlockSize = 4096;
 
     // Copies the original and gives the copy its final name. Returns the open copy, which the caller
-    // closes. A complete copy that already has the name is replaced in one step, because nothing
-    // shows whether it is on disk: flushing it again could succeed although an earlier flush
-    // failed. Returns null if anything else has the name; it is then unchanged and the copy is
-    // gone. Throws when the original does not have the expected content or the copy fails. The copy
-    // is then removed again if possible, but the temporary name can remain.
+    // closes. A copy of an earlier attempt that already has the name is replaced in one step, because
+    // nothing shows whether it is on disk: flushing it again could succeed although an earlier flush
+    // failed. Returns null if other content has the name, or a complete file whose original is gone
+    // by now; it is then unchanged and the copy is gone. Throws when the original does not have the
+    // expected content or the copy fails. The copy is then removed again if possible, but the
+    // temporary name can remain.
     //
     // The clean-up covers the failures a promotion handles. Whatever else ends it, such as the
     // process being killed, leaves the copy for the next attempt.
     public static async Task<FileStream?> TryCopyAsync(
         FileStream original,
+        string originalPath,
         string temporaryPath,
         string finalPath,
         long sizeBytes,
@@ -130,7 +132,7 @@ public static class StoredFilePromotion
 
             // Also when an entry appeared since the check.
             published = published || await TryReplaceAsync(
-                original, copy, temporaryPath, finalPath, sizeBytes, sha256, observer, cancellationToken);
+                original, originalPath, copy, temporaryPath, finalPath, sha256, observer, cancellationToken);
             if (published)
             {
                 observer?.Invoke(StoredFilePromotionStep.Published);
@@ -163,26 +165,39 @@ public static class StoredFilePromotion
         }
     }
 
-    // Puts the flushed copy in place of a complete copy of an earlier attempt. The rename is one
-    // step, so a complete file has the final name at every moment, also for a worker that lost its
-    // claim and is about to remove the original. Returns false, and changes nothing, if the final
-    // name holds anything but the uploaded content. Throws if an entry changed meanwhile.
+    // Puts the flushed copy in place of what an earlier attempt left under the final name: a complete
+    // copy, or an incomplete one from versions before temporary names existed. The final name is
+    // never removed, only given to another file in one step. So a complete file keeps having it, also
+    // when a worker that lost its claim is about to remove the original.
     //
-    // Between the comparisons and the rename either entry can still be replaced. That takes write
-    // access to private storage, or a worker that lost its claim at that moment.
+    // Returns false, and changes nothing, if the final name holds other content, or a complete file
+    // whose original is gone. A worker that took over has then possibly finished the promotion.
+    // Throws if an entry changed meanwhile.
+    //
+    // Between the comparisons and the rename, an entry can still be replaced by a program with write
+    // access to private storage, and the temporary name by a worker that took over. The caller
+    // therefore identifies and verifies the file again before it removes the original.
     private static async Task<bool> TryReplaceAsync(
         FileStream original,
+        string originalPath,
         FileStream copy,
         string temporaryPath,
         string finalPath,
-        long sizeBytes,
         string sha256,
         StoredFilePromotionObserver? observer,
         CancellationToken cancellationToken)
     {
-        _ = StoredFileOpener.TryOpenRead(finalPath, sizeBytes, bufferSize: 0, out FileStream? opened);
+        _ = StoredFileOpener.TryOpenRead(finalPath, expectedSizeBytes: null, bufferSize: 0, out FileStream? opened);
         await using FileStream? existing = opened;
-        if (existing is null || !await HasContentAsync(existing, sha256, cancellationToken))
+        if (existing is null)
+        {
+            return false;
+        }
+
+        bool isIncomplete = existing.Length < original.Length;
+        if (!(isIncomplete
+            ? await IsPartOfAsync(existing, original, allowZeroBlocks: false, cancellationToken)
+            : await HasContentAsync(existing, sha256, cancellationToken)))
         {
             return false;
         }
@@ -195,8 +210,26 @@ public static class StoredFilePromotion
             return true;
         }
 
+        if (IsOpenFile(finalPath, copy.SafeFileHandle))
+        {
+            // A worker that lost its claim renamed the temporary name after this copy had taken it.
+            return true;
+        }
+
         // The final name can also belong to the original, if both areas are one directory.
         EnsureOriginalIsNotNeeded(original.SafeFileHandle, finalPath, existing.SafeFileHandle);
+        if (StorageInspector.Probe(originalPath).Status == StorageProbeStatus.Absent)
+        {
+            if (!isIncomplete)
+            {
+                return false;
+            }
+        }
+        else if (!IsOpenFile(originalPath, original.SafeFileHandle))
+        {
+            throw new IOException("The quarantined file was replaced during its promotion.");
+        }
+
         if (!IsOpenFile(temporaryPath, copy.SafeFileHandle))
         {
             throw new IOException("The temporary name of a promotion was taken over.");
@@ -217,36 +250,18 @@ public static class StoredFilePromotion
         return Matches(await SHA256.HashDataAsync(content, cancellationToken), sha256);
     }
 
-    // Removes an incomplete copy that has the final name. Versions before temporary names existed
-    // could leave one. Only a file that is shorter than the original and equal to its beginning
-    // qualifies, so nothing is lost that the original does not contain. Returns false, and changes
-    // nothing, for everything else. The caller has verified the original.
-    public static Task<bool> TryRemoveIncompleteCopyAsync(
-        string path,
-        FileStream original,
-        CancellationToken cancellationToken) =>
-        TryRemoveCopyAsync(path, original, finalPath: null, cancellationToken);
-
     // Removes what a promotion left under its temporary name. The caller has verified the complete
     // file. After a power loss, blocks that were not flushed yet can read as zeros, so those count
     // as part of a copy too. Returns false, and changes nothing, for any other content.
     //
     // A worker that lost its claim can publish its copy or remove it at any moment. Then only the
     // temporary name is removed, if it is still there. The caller verifies what has the final name.
-    public static Task<bool> TryRemoveTemporaryCopyAsync(
+    public static async Task<bool> TryRemoveTemporaryCopyAsync(
         string path,
         string finalPath,
         FileStream complete,
-        CancellationToken cancellationToken) =>
-        TryRemoveCopyAsync(path, complete, finalPath, cancellationToken);
-
-    private static async Task<bool> TryRemoveCopyAsync(
-        string path,
-        FileStream complete,
-        string? finalPath,
         CancellationToken cancellationToken)
     {
-        bool isTemporary = finalPath is not null;
         // Of any size: a worker that lost its claim can still be writing a temporary copy.
         StoredFileStatus status = StoredFileOpener.TryOpenRead(
             path,
@@ -255,7 +270,7 @@ public static class StoredFilePromotion
             out FileStream? opened);
         if (opened is null)
         {
-            if (status == StoredFileStatus.Unsafe && isTemporary && AreSameFile(path, finalPath!))
+            if (status == StoredFileStatus.Unsafe && AreSameFile(path, finalPath))
             {
                 Remove(path);
                 return true;
@@ -266,8 +281,7 @@ public static class StoredFilePromotion
         }
 
         await using FileStream copy = opened;
-        if ((!isTemporary && copy.Length >= complete.Length)
-            || !await IsPartOfAsync(copy, complete, allowZeroBlocks: isTemporary, cancellationToken))
+        if (!await IsPartOfAsync(copy, complete, allowZeroBlocks: true, cancellationToken))
         {
             return false;
         }

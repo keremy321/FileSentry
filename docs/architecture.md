@@ -274,8 +274,8 @@ While it runs, the worker holds the record's row lock. The steps are:
    application, and gets the original's permissions at the end.
 3. Compare size and SHA-256 with the record, and flush the copy to disk.
 4. Link the open copy to its final name, then remove the temporary name. The link is one step
-   that fails if anything already has the final name. If that is a complete copy of an earlier
-   attempt, with the recorded SHA-256, one rename replaces it instead. Anything else stays.
+   that fails if anything already has the final name. If that is a copy of an earlier attempt, one
+   rename replaces it instead. Anything else stays.
 5. Open the file in clean storage again, check that it is this copy, verify its SHA-256, and flush it
    and the directory.
 6. Remove the original, but only if the final name still belongs to the file verified in step 5,
@@ -303,31 +303,38 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   flushed, the original stays and the promotion is deferred, as described below, however often this
   happens. The next attempt never flushes the old copy again: as long as the original exists, every
   attempt makes its own copy. This does not depend on a record of the failure, which can be lost if
-  the database is on the same disk. The failure is still stored with the scan attempt, whose result
-  stays `Clean`, so that later errors of the operating system defer the promotion too, for example
-  because the filesystem became read-only. The last flush, of quarantine after the original was
-  removed, is the exception: its failure is only logged, because the clean file is on disk by then.
-  At worst a power loss brings the original back, and maintenance reports it.
-- **Replacing an older copy.** The new copy is complete and flushed before one rename puts it in
-  place, so a complete file has the final name at every moment. This matters for a worker that lost
-  its database connection after its last comparison and still removes the original. Directly before
-  the rename, the final name must belong to the file that was just verified, which must not be the
-  original, and the temporary name to the new copy. A worker whose copy was replaced does not
-  remove the original. Between the comparison and the rename an entry can still change: through
-  another program with write access to private storage, or if this worker lost its connection and
-  the next one starts a copy under the same temporary name at that moment. The original still exists
-  then, unless a third worker without a connection removes it in the same moment.
+  the database is on the same disk. The failure is still stored with the scan attempt, also while
+  the host stops. The result stays `Clean`; the code only makes later errors of the operating system
+  defer the promotion too, for example because the filesystem became read-only. The last flush, of
+  quarantine after the original was removed, is the exception: its failure is only logged, because
+  the clean file is on disk by then. At worst a power loss brings the original back, and maintenance
+  reports it.
+- **Replacing an older copy.** A promotion never removes the final name. The new copy is complete
+  and flushed before one rename puts it in place, so a complete file that has the final name is
+  followed by another complete one. This matters for a worker that lost its database connection after
+  its last comparison and still removes the original.
+- **Comparisons before the rename.** The final name must belong to the file that was just compared,
+  which must not be the original. The name in quarantine must belong to the original that was copied,
+  and the temporary name to the new copy. If the name in quarantine is gone, another worker has
+  finished: its complete file stays and is used as described below. A worker whose copy was replaced
+  does not remove the original.
+- **What can change after them.** Another program with write access to private storage can still
+  replace an entry before the rename. So can the next worker, if this one lost its connection: it
+  starts its copy under the same temporary name, and the rename then moves that possibly incomplete
+  file. The next worker accepts its copy under the final name when it is complete. If it stops
+  before that, the following attempt replaces the incomplete file, because the original still
+  exists. It would be gone only if a third worker without a connection removed it at that moment.
 - **Only the clean file is left.** Then there is nothing to copy from, so it is verified and flushed
   again. The attempt that removed the original had flushed it successfully.
 - **Why the original is not renamed.** Even on one volume, a rename would move whatever has the
   original's name at that moment. The copy reads the file that was checked, so an entry that is
   swapped in is never promoted and, if it is a FIFO, cannot block the worker. The cost is one more
   write of at most 10 MiB, whose space was always reserved.
-- **Other content is kept.** Older versions copied directly to the final name. A file there is
-  removed only if the original is verified and the file is shorter than, and equal to the beginning
-  of, the original. A complete copy is replaced as described above. Everything else makes the
-  promotion fail with `StorageError`, and every file stays. The same happens when the original was
-  replaced.
+- **Other content is kept.** A file with the final name is replaced only if the original is verified
+  and the file is complete, with the recorded SHA-256, or shorter than, and equal to the beginning
+  of, the original. Versions that copied directly to the final name can have left such a shorter
+  file. Everything else, also zeros after a power loss, makes the promotion fail with `StorageError`,
+  and every file stays. The same happens when the original was replaced.
 - **Leftover temporary copies.** They are compared before they are removed. Every 4 KiB block must
   equal the original's or be all zeros, which a power loss can leave. Anything else was not written
   by a promotion of this file: it stays, and the promotion fails, because no copy can be made. It
@@ -336,10 +343,10 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   database connection while it copies can continue for a moment. The next worker removes the
   temporary name first, and a file without a name can no longer be linked. So the old copy is not
   published. If it was published just before that, the next worker replaces it with its own. Either
-  way the same verified content has the final name. Owner deletion removes the temporary name before the
-  final one for the same reason. One case remains: a worker that lost its connection after opening
-  the original, but before creating the copy, can still finish a copy of a
-  file that its owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
+  way the same verified content has the final name. Owner deletion removes the temporary name before
+  the final one for the same reason. One case remains: a worker that lost its connection after
+  opening the original, but before creating the copy, can still finish a copy of a file that its
+  owner has deleted meanwhile. It is never served, because the record is `Deleted`, and
   storage maintenance reports it as `DeletedRecordFile`.
 - **One directory for both areas.** If quarantine and clean storage lead to the same directory, for
   example through a volume that is mounted twice, the verified copy is the original itself. The API does
