@@ -29,7 +29,7 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade test, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; Dependabot |
+| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; Dependabot |
 | Distribution | Workflows for GHCR and NuGet, each behind the owner's approval; nothing published yet |
 
 ## Repository layout
@@ -60,7 +60,7 @@ FileSentry/
 |-- examples/
 |   |-- FileSentry.AspNetExample/
 |   `-- FileSentry.ConsoleExample/
-|-- scripts/              (clean installation and upgrade tests)
+|-- scripts/              (clean installation, upgrade, and restore tests)
 |-- src/FileSentry.Api/
 |-- src/FileSentry.Client/
 |-- tests/
@@ -299,8 +299,8 @@ per-owner storage quotas, a server-wide storage capacity limit, file-list paging
 quota usage, storage maintenance with opt-in retention, adversarial tests,
 and hardened GitHub Actions CI with CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit,
 and Dependabot. The release-readiness work added recoverable promotion, uploads flushed to
-disk, checked opening of stored files, trusted proxies, tests of the clean installation and
-the upgrade from v1.0.0, operating guides, and release workflows that have not published
+disk, checked opening of stored files, trusted proxies, tests of the clean
+installation, the upgrade from v1.0.0, and a restore, operating guides, and release workflows that have not published
 anything yet. `main` is
 protected by a ruleset requiring the six CI and security checks plus code-scanning
 results. The current goal is the v1.1.0 release; see `docs/ai/CURRENT_TASK.md`.

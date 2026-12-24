@@ -122,7 +122,8 @@ through owner-protected endpoints.
 
 ### v1.1.0 release readiness
 
-- repeatable tests of the clean installation and of the upgrade from v1.0.0 with rollback;
+- repeatable tests of the clean installation, the upgrade from v1.0.0 with rollback, and a restore
+  from a backup;
 - guides for deployment behind a reverse proxy, backup, restore, and upgrade;
 - one function that opens stored files for scanning, promotion, and download, and checks the
   opened file instead of only its path;
