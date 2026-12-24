@@ -50,9 +50,9 @@ while (($# > 0)); do
 done
 
 if [[ "$mode" == full ]]; then
-  rounds=5 idle_seconds=60 single_files=20 small_files=100 large_files=15 backlog_files=1000
+  rounds=5 idle_seconds=60 single_files=20 small_files=200 large_files=15 backlog_files=1000
 else
-  rounds=3 idle_seconds=30 single_files=8 small_files=60 large_files=6 backlog_files=0
+  rounds=3 idle_seconds=30 single_files=10 small_files=200 large_files=15 backlog_files=0
 fi
 settle_seconds=20
 small_bytes=100000
@@ -367,7 +367,9 @@ measure_load() {
   record_memory "$metric" "$side"
   record_query "$side" "$metric.scan" "SELECT 1000 * extract(epoch FROM \"CompletedAtUtc\" - \"StartedAtUtc\")
     FROM \"ScanAttempts\" WHERE \"StartedAtUtc\" > '$since'"
-  record_query "$side" "$metric.throughput" "SELECT count(*) / extract(epoch FROM max(\"UpdatedAtUtc\") - min(\"CreatedAtUtc\"))
+  # From the first scan, because the worker can sleep for up to a second before it.
+  record_query "$side" "$metric.throughput" "SELECT count(*) / extract(epoch FROM max(\"UpdatedAtUtc\") -
+    (SELECT min(\"StartedAtUtc\") FROM \"ScanAttempts\" WHERE \"StartedAtUtc\" > '$since'))
     FROM \"FileRecords\" WHERE \"CreatedAtUtc\" > '$since'"
 }
 
