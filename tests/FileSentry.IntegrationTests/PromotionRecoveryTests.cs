@@ -1466,6 +1466,40 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         await AssertPromotedAsync(host, record);
     }
 
+    // With a failing disk each try can take seconds, and new files are scanned only between batches.
+    [Fact]
+    public async Task ErrorOfAllOfStorage_EndsTheBatchEarly_AndEveryFileGetsItsTurn()
+    {
+        TryUseFilesystems(two: false);
+        for (int index = 0; index < 8; index++)
+        {
+            File.WriteAllBytes(QuarantinePath(await InsertScannedCleanAsync()), _content);
+        }
+
+        using WebApplicationFactory<Program> host = CreateHost();
+        int tried = 0;
+        StoredFilePromotionObserver failing = step =>
+        {
+            if (step == Copying)
+            {
+                tried++;
+                throw new IOException("Simulated storage error.", 5);
+            }
+        };
+
+        Assert.Equal(0, await PrepareAsync(host, failing));
+        Assert.Equal(5, tried);
+        Assert.Equal(0, await PrepareAsync(host, failing));
+        Assert.Equal(8, tried);
+
+        // All of them wait now, so the next poll does nothing.
+        Assert.Equal(0, await PrepareAsync(host, failing));
+        Assert.Equal(8, tried);
+
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(8, await PrepareAsync(host));
+    }
+
     // EINTR, EAGAIN, EBUSY, EINVAL, EMFILE, EOPNOTSUPP, and EUCLEAN. Having waited for another error
     // before makes no difference.
     [Theory]

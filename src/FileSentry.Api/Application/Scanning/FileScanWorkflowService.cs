@@ -27,6 +27,10 @@ public sealed class FileScanWorkflowService(
 {
     private const int RecoveryBatchSize = 100;
 
+    // So many failures in a row are most likely a problem of all of storage. The batch then ends, so
+    // that a slow error, such as a failing disk, cannot keep the worker from scanning new files.
+    private const int MaximumUnreadableInARow = 5;
+
     private readonly StorageDisk _disk = storageDisk ?? StorageDisk.Default;
 
     public async Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken)
@@ -180,6 +184,7 @@ public sealed class FileScanWorkflowService(
             .Take(RecoveryBatchSize)
             .ToListAsync(cancellationToken);
         int recovered = 0;
+        int unreadableInARow = 0;
         foreach (Guid fileRecordId in completedIds)
         {
             FinalizationOutcome outcome =
@@ -188,11 +193,13 @@ public sealed class FileScanWorkflowService(
             {
                 recovered++;
             }
-            else if (outcome == FinalizationOutcome.PromotionDeferred)
+
+            unreadableInARow = outcome == FinalizationOutcome.PromotionUnreadable ? unreadableInARow + 1 : 0;
+            if (outcome == FinalizationOutcome.PromotionDeferred || unreadableInARow == MaximumUnreadableInARow)
             {
-                // The rest would most likely not fit either. This cannot starve a smaller file:
-                // the deferred one moves behind every file that is already due, so each poll
-                // starts with the next one.
+                // The rest would most likely not fit, or fail, either. This cannot starve another file:
+                // the deferred ones move behind every file that is already due, so each poll starts
+                // with the next one.
                 break;
             }
         }
@@ -1104,7 +1111,7 @@ public sealed class FileScanWorkflowService(
         PromotionDeferred,
 
         // Storage or stored content could not be used: read, written, locked, flushed, or removed. The
-        // next file is still tried, because the cause can be this one.
+        // next files are still tried, because the cause can be this one.
         PromotionUnreadable
     }
 }
