@@ -437,6 +437,13 @@ uploads could all pass the check before any of them writes.
 
 Downloads, deletes, and maintenance never ask the guard.
 
+## Metrics
+
+Planned for v1.2.0. The code records metrics with the `Meter` API of .NET. Only the startup code knows OpenTelemetry. If the
+operator sets an OTLP endpoint, the API sends the allowed metrics there in the background; otherwise nothing is
+collected or sent. No new service is required, and no decision about a file depends on a metric. The
+[metrics document](metrics.md) lists every metric and the rules for them.
+
 ## Request security pipeline
 
 1. Correlation middleware validates one supplied `X-Correlation-ID` or generates
