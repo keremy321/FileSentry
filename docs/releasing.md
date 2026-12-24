@@ -104,10 +104,12 @@ Add `--predicate-type https://cyclonedx.org/bom` to verify the SBOM. With `--for
 also contains the SBOM itself.
 
 Check that the image can be pulled without a login, then run the install, upgrade, and restore
-tests with exactly this image, on the release commit:
+tests with exactly this image, on the release commit. The empty configuration has no login, but also no
+Docker context, so the first line keeps the endpoint, for example of rootless Docker:
 
 ```bash
-DOCKER_CONFIG="$(mktemp -d)" docker pull "$image"
+endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}')" &&
+  DOCKER_HOST="$endpoint" DOCKER_CONFIG="$(mktemp -d)" docker pull "$image"
 git checkout "$commit"
 FILESENTRY_TEST_IMAGE="$image" scripts/test-clean-install.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-upgrade.sh
@@ -200,6 +202,6 @@ built by this repository from that commit. It does not prove that the image has 
 failure cases against a local registry. It runs together with a complete dry run in every pull request
 that changes the release files.
 
-These steps could not be tried without publishing: the first push to GHCR and the visibility of the
-new package, the approval of the environment and reading it with the token of the run, the signing in
-GitHub Actions, and the creation of the draft release. Watch them closely in the first release.
+A dry run cannot try the push to GHCR, the approval of the environment, the signing in GitHub Actions,
+and the creation of the draft release. All of them worked in the first release, v1.1.0. Issue #34 records
+its checks.

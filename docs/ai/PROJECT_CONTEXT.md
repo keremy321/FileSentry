@@ -18,7 +18,7 @@ The primary design rule is:
 |---|---|
 | Runtime | .NET 10, exact SDK 10.0.405 pinned in `global.json`; ASP.NET Core 10.0.16 runtime image |
 | API | ASP.NET Core controllers with development OpenAPI |
-| C# client | Pack-ready .NET 10 `FileSentry.Client` library using service API-key authentication |
+| C# client | .NET 10 `FileSentry.Client` library using service API-key authentication |
 | Architecture | Modular monolith |
 | Database | PostgreSQL 17 |
 | Persistence | Entity Framework Core with Npgsql migrations |
@@ -30,7 +30,7 @@ The primary design rule is:
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
 | CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; Dependabot |
-| Distribution | Workflows for GHCR and NuGet, each behind the owner's approval; nothing published yet |
+| Distribution | API image on GHCR and client preview on nuget.org, published by workflows behind the owner's approval |
 
 ## Repository layout
 
@@ -287,23 +287,21 @@ configured stable passwordless service owner before starting the API.
 
 ## Current verified state
 
-The following is merged to `main`. The latest release is v1.0.0, so everything after the
-v1.0 MVP is unreleased. The v1.0 MVP, the v1.1 deployment and SDK work, the
-storage-quota and supply-chain work, and storage reconciliation and retention implement
-infrastructure health,
-Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
+The latest release is v1.1.0 of 2026-12-24, built from commit `241d19a`. It contains everything
+described here. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
+supply-chain work, and storage reconciliation and retention implement infrastructure
+health, Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,
-an all-container Compose topology, a pack-ready .NET client SDK, runnable console
-and ASP.NET integration examples, release-ready preview package metadata and docs,
-per-owner storage quotas, a server-wide storage capacity limit, file-list paging and
+an all-container Compose topology, a .NET client SDK, runnable console and ASP.NET
+integration examples, per-owner storage quotas, a server-wide storage capacity limit, file-list paging and
 quota usage, storage maintenance with opt-in retention, adversarial tests,
 and hardened GitHub Actions CI with CodeQL, Gitleaks, Trivy, a fail-closed NuGet audit,
 and Dependabot. The release-readiness work added recoverable promotion, uploads flushed to
 disk, checked opening of stored files, trusted proxies, tests of the clean
-installation, the upgrade from v1.0.0, and a restore, operating guides, and release workflows that have not published
-anything yet. `main` is
-protected by a ruleset requiring the six CI and security checks plus code-scanning
-results. The current goal is the v1.1.0 release; see `docs/ai/CURRENT_TASK.md`.
+installation, the upgrade from v1.0.0, and a restore, operating guides, and release
+workflows. `main` is protected by a ruleset requiring the six CI and security checks plus
+code-scanning results. Another ruleset stops `v*` tags from being moved or deleted. For what
+comes next, see `docs/ai/CURRENT_TASK.md`.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The
 final v1.0 local gate passed from an isolated clone with a zero-warning Release
@@ -322,7 +320,7 @@ Actions validates Compose and builds the API image in addition to the existing
 solution gates. The hardened CI, security, and CodeQL workflows have passed on
 hosted runners on `main` since PR #16.
 
-The SDK is versioned `1.1.0-preview.1` and intentionally remains unpublished. Its
+The SDK is published on nuget.org as the preview `FileSentry.Client` 1.1.0-preview.1. Its
 safe consumer workflow is upload, wait for a terminal scan status, continue only on
 `Clean`, then stream the download. A clean result reduces risk but is not a safety
 guarantee. The release-preparation gate verified the package README and metadata,

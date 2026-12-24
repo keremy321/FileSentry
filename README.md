@@ -105,7 +105,8 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --detach -
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps --all
 ```
 
-This builds the API image from the source code. To run a published image instead, see
+This builds the API image from the source code. To run the published image
+`ghcr.io/keremy321/filesentry-api:v1.1.0` instead, see
 [Use the published image](docs/releasing.md#use-the-published-image).
 
 The `migrate` service applies all checked-in EF migrations and provisions the
@@ -583,9 +584,14 @@ the space first.
 
 ## C# client SDK
 
-The pack-ready [.NET client](src/FileSentry.Client/README.md) wraps the existing
-service-authenticated `/api/v1/files` contract. It is currently versioned
-`1.1.0-preview.1` for development and has not been published to NuGet.
+The [.NET client](src/FileSentry.Client/README.md) wraps the existing
+service-authenticated `/api/v1/files` contract. It is available
+[on nuget.org](https://www.nuget.org/packages/FileSentry.Client) as a preview, so its
+interface can still change:
+
+```powershell
+dotnet add package FileSentry.Client --version 1.1.0-preview.1
+```
 
 ```csharp
 using FileSentry.Client;

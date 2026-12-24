@@ -1,7 +1,7 @@
 # FileSentry integration examples
 
-These projects reference `src/FileSentry.Client` directly. No NuGet package is
-published or required.
+These projects reference `src/FileSentry.Client` directly, so they need no NuGet package.
+In your own project, install the [published preview](../src/FileSentry.Client/README.md#install).
 
 The required security sequence is:
 

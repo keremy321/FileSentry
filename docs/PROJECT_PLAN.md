@@ -3,9 +3,8 @@
 FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NET
 Core, PostgreSQL, ClamAV, and Docker.
 
-**Status:** v1.0.0 is released. The v1.1 deployment, client SDK, integration-example,
-storage-quota, supply-chain, storage-maintenance, and release-readiness work is merged but
-unreleased. The current goal is the v1.1.0 release, described in `docs/ai/CURRENT_TASK.md`.
+**Status:** v1.1.0 was released on 2026-12-24, with a container image on GHCR and a preview of the
+C# client on nuget.org. No later work has started.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -137,7 +136,9 @@ through owner-protected endpoints.
 ### v1.1.0 distribution
 
 - workflows that build the API image once and publish exactly the scanned bytes to GHCR, and
-  that publish the NuGet preview, each only after the owner approves. Nothing is published yet.
+  that publish the NuGet preview, each only after the owner approves;
+- first publications: `ghcr.io/keremy321/filesentry-api:v1.1.0` and `FileSentry.Client`
+  1.1.0-preview.1.
 
 ## Architecture and trust boundaries
 
@@ -218,18 +219,15 @@ grows.
 4. Owner-authorized metadata, download, and delete operations.
 5. Audit, correlation, rate limiting, operational hardening, and CI.
 6. v1.1: containerized API and service authentication, C# client SDK, integration
-   examples, and SDK `1.1.0-preview.1` release preparation (unpublished).
+   examples, and preparation of the SDK preview.
 7. Storage quotas and CI supply-chain hardening.
 8. Storage reconciliation and retention.
-
-### Current phase: v1.1.0 release
-
-The work is split into GitHub issues across three milestones: core changes and release
-readiness (both complete), and distribution. Only the final verification and the release
-itself (#34) are left. `docs/ai/CURRENT_TASK.md` gives the decisions, and each issue holds
-its own scope and acceptance criteria.
+9. v1.1.0 core changes, release readiness, and distribution, in the milestones M1 to M3. The
+   release was verified and published in issue #34.
 
 ### After v1.1.0
+
+Not started. Each item needs an issue that the owner approves.
 
 - v1.2 operations: OpenTelemetry, storage maintenance metrics, a time budget for
   maintenance runs, and a volume-identity check.
@@ -253,7 +251,7 @@ its own scope and acceptance criteria.
 
 ## Definition of Done
 
-These requirements were met for v1.0.0 and are checked again for v1.1.0 in issue #34. An
+These requirements were met for v1.0.0 and v1.1.0. Issue #34 records the v1.1.0 checks. An
 item is not complete merely because an implementation or document claims it is.
 
 - [x] Core acceptance criteria pass.
@@ -344,7 +342,7 @@ Follow-ups:
 
 ## Future enhancements
 
-Not planned for v1.1.0 unless an issue says so:
+Not planned unless an issue says so:
 
 - removal of the `Microsoft.Bcl.Cryptography` pin once IdentityModel requires a
   patched version;
@@ -352,7 +350,7 @@ Not planned for v1.1.0 unless an issue says so:
 - independent/distributed worker architecture where scale requires it;
 - multiple engines, YARA, sandboxing, or content disarm;
 - administrative operational views;
-- metrics and tracing beyond the v1.2 plan.
+- metrics and tracing beyond the v1.2 topics above.
 
 Setup and usage are in the [README](../README.md); the repeatable presentation flow
 is in [demo.md](demo.md).
