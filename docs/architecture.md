@@ -194,17 +194,19 @@ as an orphan.
   Quarantine bytes are removed during ingestion only after a definite
   `NotCommitted`. `Committed` returns the normal `202`. `Unknown` keeps the bytes
   for maintenance and returns `500`.
-- **Ownership of cleanup.** Ingestion deletes only a temp file it created with
-  `CreateNew`, and only a quarantine file it created itself. Both ways to create one, described
-  below, fail if anything has the name, so whatever is there after a failure is not this upload's.
+- **Ownership of cleanup.** Ingestion deletes only a temp file and a quarantine file that it
+  created itself. Creating them fails if anything has the name, so whatever is there then is not
+  this upload's. On Linux, the entry is also compared with the file that is still open directly
+  before its removal. If the name belongs to another file by then, that file stays and the log says
+  so. The upload's own bytes may still exist under another name, so they are counted as uncharged.
 
 ### Storing an accepted upload
 
 An upload is confirmed only after its bytes, their name in quarantine, and its record are on disk.
 It works the same way whether temp and quarantine are on one volume or, as in Compose, on two:
 
-1. Receive the body into the temp file and validate it.
-2. Copy it from the open temp file to a file without a name in quarantine (`O_TMPFILE`). Size and
+1. Receive the body into the temp file and validate it through the handle that stays open.
+2. Copy it from the same open file to a file without a name in quarantine (`O_TMPFILE`). Size and
    SHA-256 of the copied bytes must match what was received.
 3. Flush the copy to disk.
 4. Take the database locks and insert the record.
@@ -214,8 +216,13 @@ It works the same way whether temp and quarantine are on one volume or, as in Co
 
 If any step before the commit fails, the upload is rejected: `507` if the disk or a disk quota is
 full, otherwise `500`. No record or charge remains, and the files are removed, or counted as
-uncharged bytes if that fails. A failed flush is never repeated, because Linux reports a write
-error only once, and a second flush can succeed although the data is lost.
+uncharged bytes if that fails.
+
+Every error of a flush counts, for uploads and for promotions, also that the filesystem is read-only
+or cannot flush, and that the call was interrupted. The .NET flush hides these on Linux, so
+`StorageDisk` calls `fsync` itself, once. Storage must therefore support `fsync` for files and
+directories. A failed flush is not repeated for the same file, because Linux reports a write error
+only once, and a second flush can succeed although the data is lost.
 
 What a stopped process or a power loss leaves, and what handles it:
 
@@ -250,7 +257,10 @@ could be neither scanned nor removed.
   as flushed; a disk or virtual machine that ignores flushes can still lose confirmed uploads.
   The record is only as durable as the PostgreSQL settings and its volume; the defaults flush
   every commit. Uploads confirmed by versions without these flushes, and bytes that are damaged
-  later, are not covered: such a file is rejected when it is promoted.
+  later, are not covered: such a file is rejected when it is promoted. The upload does not check
+  once more, directly before the commit, that the name still belongs to its file, because the entry
+  could be replaced just as well right after the commit. That needs write access to the private
+  storage, and the promotion checks the content.
 
 ## Promotion to clean storage
 
@@ -280,6 +290,7 @@ The state in storage after an interruption decides what the next attempt does:
 | Between the final name and the removal of the temporary one (4) | Original, one copy with two names | Removes the temporary name, then as below |
 | Before the original is removed (5-6) | Original, complete copy | Verifies both, removes the original |
 | After the original is removed, before the commit (7) | Complete copy | Verifies it |
+| A flush failed (3, 5) | Original, no copy or a complete one | Verifies the original, removes the copy, copies again |
 
 The record stays `Scanning`, charged once, and not downloadable until the commit. The existing
 recovery of completed scan attempts starts the next attempt, without a new scan.
@@ -287,6 +298,14 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
 - **Power loss.** The flushes make the order above hold on disk too: the final name never refers to
   an incomplete file, and the original is removed only after the copy and its name are on disk.
   This relies on the filesystem and the disk keeping what they confirmed as flushed.
+- **Failed flushes.** If the copy, the verified file, or the directory of clean storage cannot be
+  flushed, the original stays and the promotion is deferred, as described below, however often this
+  happens. The failure is stored with the scan attempt, whose result stays `Clean`. So the next
+  attempt makes a new copy instead of flushing the old one again. While the old one cannot be
+  removed or a new one cannot be written, for example because the filesystem became read-only, the
+  promotion waits as well. The last flush, of quarantine after the original was removed, is the
+  exception: its failure is only logged, because the clean file is on disk by then. At worst a power
+  loss brings the original back, and maintenance reports it.
 - **Why no rename.** Even on one volume, a rename would move whatever has the original's name at
   that moment. The copy reads the file that was checked, so an entry that is swapped in is never
   promoted and, if it is a FIFO, cannot block the worker. The cost is one more write of at most
@@ -314,8 +333,8 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   original directly before the removal, so a directory that is replaced in between does not matter.
 - **Waiting instead of failing.** Too little space defers a promotion (see
   [Storage capacity](#storage-capacity)). Unreadable content defers it too, if a file may already
-  be in clean storage, and so does an original that cannot be removed. The record then stays
-  `Scanning`, no scan attempt is used, and the delays grow up to the configured maximum.
+  be in clean storage, and so do a failed flush and an original that cannot be removed. The record
+  then stays `Scanning`, no scan attempt is used, and the delays grow up to the configured maximum.
 - **Bounds.** A normal promotion reads the original once and the copy once, at most 10 MiB each.
   Recovery reads the original up to three times. Cancellation is checked for every block, and before
   the final name is given. A cancelled promotion removes its incomplete copy.

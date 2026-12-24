@@ -66,6 +66,7 @@ public static class StoredFilePromotion
         string finalPath,
         long sizeBytes,
         string sha256,
+        StorageDisk disk,
         StoredFilePromotionObserver? observer,
         CancellationToken cancellationToken)
     {
@@ -99,7 +100,7 @@ public static class StoredFilePromotion
 
             // On disk before the final name exists, or a power loss could leave an incomplete
             // file under it.
-            copy.Flush(flushToDisk: true);
+            disk.Flush(copy.SafeFileHandle);
             observer?.Invoke(StoredFilePromotionStep.Copied);
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -288,8 +289,8 @@ public static class StoredFilePromotion
 
     // Removes an entry of a promotion, or the temp file of an upload, and confirms that it is gone.
     // Unlike StoredFileRemover it accepts a storage area that is a link, as opening and copying do:
-    // the entry was identified before, or has a name that only its creator uses, and no charge
-    // depends on the removal.
+    // the entry was identified before, or has a name that only promotions use, and the charge of a
+    // record never depends on the removal.
     public static void Remove(string path)
     {
         File.Delete(path);
@@ -324,7 +325,8 @@ public static class StoredFilePromotion
         return entry.IsSameFile(opened);
     }
 
-    private static bool IsOpenFileOrGone(string path, SafeFileHandle handle)
+    // As above, but a confirmed absence also counts. Throws if the entry cannot be compared.
+    internal static bool IsOpenFileOrGone(string path, SafeFileHandle handle)
     {
         try
         {
@@ -367,9 +369,8 @@ public static class StoredFilePromotion
         }
     }
 
-    // Makes created and removed names in a storage area survive a power loss. Linux only. Uploads
-    // pass their own flush.
-    public static void FlushDirectory(string path, Action<SafeFileHandle>? flush = null)
+    // Makes created and removed names in a storage area survive a power loss. Linux only.
+    public static void FlushDirectory(string path, StorageDisk disk)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -391,8 +392,7 @@ public static class StoredFilePromotion
         }
 
         using var handle = new SafeFileHandle(descriptor, ownsHandle: true);
-        // Ignores only that a filesystem does not support this for directories.
-        (flush ?? RandomAccess.FlushToDisk)(handle);
+        disk.Flush(handle);
     }
 
     // Also used for uploads that enter quarantine.

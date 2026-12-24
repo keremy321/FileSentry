@@ -330,24 +330,43 @@ public sealed class StoredUploadTests : IDisposable
             return;
         }
 
-        Assert.Null(new UploadDisk().TryCreateUnnamedFile(queues));
+        Assert.Null(new StorageDisk().TryCreateUnnamedFile(queues));
     }
 
-    [Fact]
-    public void Flush_ReachesTheKernel_AndReportsItsError()
+    // The entry is replaced before the cleanup of a failed upload. Only the upload's own file may be
+    // removed, also when the other one has the same content.
+    [Theory]
+    [InlineData(true, "own")]
+    [InlineData(true, "other")]
+    [InlineData(true, "gone")]
+    [InlineData(false, "own")]
+    [InlineData(false, "other")]
+    [InlineData(false, "gone")]
+    public async Task Cleanup_RemovesOnlyTheEntryOfTheUpload(bool unnamed, string entry)
     {
         if (!OperatingSystem.IsLinux())
         {
             return;
         }
 
-        // O_PATH: the file is open, but the kernel refuses to flush it (EBADF, for which .NET throws
-        // this exception).
-        const int openPathOnly = 0x200000;
-        using var handle = new SafeFileHandle(StoredFileOpener.Open(TempPath, openPathOnly), ownsHandle: true);
-        Assert.False(handle.IsInvalid);
+        using FileStream temp = OpenTemp();
+        using StoredUpload upload = Create(temp, new TestDisk { SupportsUnnamedFiles = unnamed });
+        await StoreAsync(upload);
+        string moved = Path.Combine(_root, "moved");
+        if (entry != "own")
+        {
+            File.Move(FinalPath, moved);
+        }
 
-        Assert.Throws<UnauthorizedAccessException>(() => new UploadDisk().Flush(handle));
+        if (entry == "other")
+        {
+            File.WriteAllBytes(FinalPath, _content);
+        }
+
+        Assert.Equal(entry != "other", upload.TryRemoveEntry());
+
+        Assert.Equal(entry == "other", File.Exists(FinalPath));
+        Assert.Equal(entry != "own", File.Exists(moved));
     }
 
     [Fact]
@@ -361,7 +380,7 @@ public sealed class StoredUploadTests : IDisposable
         string missing = Path.Combine(_root, "missing");
 
         IOException exception = Assert.Throws<IOException>(
-            () => new UploadDisk().TryCreateUnnamedFile(missing));
+            () => new StorageDisk().TryCreateUnnamedFile(missing));
 
         Assert.DoesNotContain(missing, exception.ToString(), StringComparison.Ordinal);
     }
@@ -375,7 +394,7 @@ public sealed class StoredUploadTests : IDisposable
         FileShare.ReadWrite | FileShare.Delete,
         bufferSize: 0);
 
-    private StoredUpload Create(FileStream temp, UploadDisk disk) => new(
+    private StoredUpload Create(FileStream temp, StorageDisk disk) => new(
         FinalPath,
         temp,
         _content.Length,
@@ -395,7 +414,7 @@ public sealed class StoredUploadTests : IDisposable
         Assert.Equal(StoredFileStatus.Available, StoredFileOpener.Check(FinalPath, _content.Length));
     }
 
-    private sealed class TestDisk : UploadDisk
+    private sealed class TestDisk : StorageDisk
     {
         public bool SupportsUnnamedFiles { get; init; } = true;
 

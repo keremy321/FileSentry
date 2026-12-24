@@ -1,69 +1,6 @@
-using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace FileSentry.Api.Infrastructure.Storage;
-
-// The two filesystem calls that decide whether an accepted upload survives a power loss. Tests
-// register a subclass to record them, to let them fail, or to act like a filesystem without
-// unnamed files.
-public class UploadDisk
-{
-    // Creates a file without a name in a directory. It disappears with its last handle, also when
-    // the process is killed, so it never needs a cleanup. Returns null if that is not supported.
-    public virtual SafeFileHandle? TryCreateUnnamedFile(string directory)
-    {
-        if (!OperatingSystem.IsLinux() || GetUnnamedFileFlags() is not int unnamed)
-        {
-            return null;
-        }
-
-        int descriptor;
-        int error;
-        do
-        {
-            descriptor = Open(
-                directory,
-                unnamed | OpenWriteOnly | StoredFileOpener.OpenCloseOnExec,
-                NewFileMode);
-            error = descriptor < 0 ? Marshal.GetLastPInvokeError() : 0;
-        }
-        while (error == StoredFileOpener.Eintr);
-
-        if (descriptor >= 0)
-        {
-            return new SafeFileHandle(descriptor, ownsHandle: true);
-        }
-
-        // Without the path, because the message can reach a log.
-        return StorageErrors.IsUnnamedFileUnsupported(error)
-            ? null
-            : throw new IOException("A file could not be created in quarantine.", error);
-    }
-
-    // Returns only when the operating system reports the data as written to disk. Never call it
-    // again for the same file after a failure: Linux reports a write error once and may drop the
-    // data, so the second call can succeed although the data is lost.
-    public virtual void Flush(SafeFileHandle handle) => RandomAccess.FlushToDisk(handle);
-
-    // O_TMPFILE. It contains O_DIRECTORY, whose value differs between architectures. An unknown
-    // architecture uses the named file instead.
-    private static int? GetUnnamedFileFlags() => RuntimeInformation.ProcessArchitecture switch
-    {
-        Architecture.X64 or Architecture.X86 or Architecture.S390x
-            or Architecture.LoongArch64 or Architecture.RiscV64 => 0x410000,
-        Architecture.Arm64 or Architecture.Arm or Architecture.Armv6
-            or Architecture.Ppc64le => 0x404000,
-        _ => null
-    };
-
-    private const int OpenWriteOnly = 0x1;
-
-    // 0666, which the process umask reduces, as for the temp file.
-    private const int NewFileMode = 0x1B6;
-
-    [DllImport("libc", EntryPoint = "open", SetLastError = true, CharSet = CharSet.Ansi)]
-    private static extern int Open(string path, int flags, int mode);
-}
 
 // Puts one accepted upload into quarantine so that its bytes and its name are on disk before the
 // database record is committed.
@@ -81,11 +18,12 @@ public sealed class StoredUpload(
     FileStream tempFile,
     long sizeBytes,
     string sha256,
-    UploadDisk disk) : IDisposable
+    StorageDisk disk) : IDisposable
 {
     private readonly string _directory = Path.GetDirectoryName(quarantinePath)
         ?? throw new ArgumentException("A quarantine path needs a directory.", nameof(quarantinePath));
 
+    // Stays open until the cleanup is done, because it tells which file this upload created.
     private FileStream? _copy;
 
     // True from the moment this upload created the entry in quarantine. Only then may its cleanup
@@ -120,14 +58,14 @@ public sealed class StoredUpload(
         if (_copy is null)
         {
             // Fails if anything has the name, including a link.
-            await using var named = new FileStream(
+            _copy = new FileStream(
                 quarantinePath,
                 FileMode.CreateNew,
                 FileAccess.Write,
-                FileShare.Read,
+                FileShare.Read | FileShare.Delete,
                 bufferSize: 0);
             CreatedEntry = true;
-            await WriteAsync(named, cancellationToken);
+            await WriteAsync(_copy, cancellationToken);
         }
         else if (StoredFilePromotion.TryLink(_copy.SafeFileHandle, quarantinePath))
         {
@@ -138,10 +76,26 @@ public sealed class StoredUpload(
             throw new IOException("The generated quarantine path is unexpectedly occupied.");
         }
 
-        StoredFilePromotion.FlushDirectory(_directory, disk.Flush);
+        StoredFilePromotion.FlushDirectory(_directory, disk);
     }
 
-    // Frees the space of a copy that got no name. Call it before the reservation is released.
+    // Removes the entry of an upload that was not committed, and confirms that it is gone. Returns
+    // false, and changes nothing, if the name now belongs to another file. Throws if the removal
+    // cannot be confirmed. Call it only when CreatedEntry is set.
+    public bool TryRemoveEntry()
+    {
+        if (OperatingSystem.IsLinux()
+            && !StoredFilePromotion.IsOpenFileOrGone(quarantinePath, _copy!.SafeFileHandle))
+        {
+            return false;
+        }
+
+        StoredFileRemover.DeleteAndConfirmAbsent(quarantinePath);
+        return true;
+    }
+
+    // Frees the space of a copy that has no name. Call it after the cleanup of the entry and before
+    // the reservation is released.
     public void Dispose() => _copy?.Dispose();
 
     // Fails if the bytes are not those that were received and validated.

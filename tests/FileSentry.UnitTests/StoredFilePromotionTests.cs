@@ -253,9 +253,9 @@ public sealed class StoredFilePromotionTests : IDisposable
             return;
         }
 
-        StoredFilePromotion.FlushDirectory(_root);
+        StoredFilePromotion.FlushDirectory(_root, StorageDisk.Default);
         IOException exception = Assert.Throws<IOException>(
-            () => StoredFilePromotion.FlushDirectory(Path.Combine(_root, "missing")));
+            () => StoredFilePromotion.FlushDirectory(Path.Combine(_root, "missing"), StorageDisk.Default));
         Assert.DoesNotContain(_root, exception.Message, StringComparison.Ordinal);
     }
 
@@ -283,6 +283,7 @@ public sealed class StoredFilePromotionTests : IDisposable
             FinalPath,
             _content.Length,
             Convert.ToHexString(SHA256.HashData(_content)),
+            StorageDisk.Default,
             observer,
             CancellationToken.None);
     }

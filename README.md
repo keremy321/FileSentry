@@ -294,8 +294,9 @@ Unknown or malformed keys fail startup.
 An upload that does not fit returns `507` ProblemDetails with `STORAGE_CAPACITY_EXCEEDED`,
 normally before its body is read. It can also come after the body was received: the total
 limit is checked again before the file is stored, and another program can fill the disk
-meanwhile. In every case the upload leaves no record and no stored bytes, and the response does
-not say which limit was reached. Downloads, deletes, and maintenance keep working.
+meanwhile. In every case the upload leaves no record, and the response does not say which limit
+was reached. Its files are removed. If that fails, they stay as uncharged bytes, which are counted,
+until storage maintenance removes them. Downloads, deletes, and maintenance keep working.
 
 **Minimum free space.** Before reading a body, the API reserves the most that upload can
 write: 10 MiB in temp storage and 10 MiB in quarantine. An accepted file is always copied to
@@ -473,7 +474,8 @@ Requirements and operating guidance:
 - Keep storage on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or
   ZFS. FAT and exFAT have none, and clean files then end as `ScanFailed`; the API logs an
   error at startup. Quarantine and clean storage must be different directories, or the API
-  does not start. Live-upload
+  does not start. The filesystem must also be able to flush files and directories (`fsync`), as
+  these are; otherwise every upload is rejected with `500`. Live-upload
   protection uses advisory file locks. .NET ignores some lock failures on network filesystems, and on
   Windows expired temp files are not reclaimed.
 - The API refuses to start when .NET file locking is disabled

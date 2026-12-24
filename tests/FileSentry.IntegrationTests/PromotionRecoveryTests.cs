@@ -9,10 +9,13 @@ using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
+using FileSentry.Api.Persistence;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Win32.SafeHandles;
 using static FileSentry.Api.Infrastructure.Storage.StoredFilePromotionStep;
 using static FileSentry.IntegrationTests.StorageMaintenanceTestContext;
 
@@ -652,6 +655,225 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(record.Id))!.Status);
     }
 
+    // ------------------------------------------------------------------ failed flushes
+
+    public static TheoryData<PromotionFlush, int, bool> FailedFlushes()
+    {
+        var data = new TheoryData<PromotionFlush, int, bool>();
+        foreach (PromotionFlush flush in new[] { PromotionFlush.Copy, PromotionFlush.VerifiedFile, PromotionFlush.CleanArea })
+        {
+            // EIO, EROFS, ENOSPC, and EINVAL from the kernel.
+            foreach (int error in new[] { 5, 30, 28, FlushProbe.Einval })
+            {
+                data.Add(flush, error, false);
+            }
+
+            data.Add(flush, 5, true);
+        }
+
+        return data;
+    }
+
+    // As long as the flush fails, the file waits with its clean result: it is not Clean, not
+    // scanned again, and never ScanFailed. Each attempt flushes a new copy, because a second flush
+    // of the same one could succeed although its data is lost.
+    [Theory]
+    [MemberData(nameof(FailedFlushes))]
+    public async Task FailedFlush_KeepsTheOriginal_AndIsRetriedWithANewCopy_WithoutAScan(
+        PromotionFlush failing,
+        int error,
+        bool twoFilesystems)
+    {
+        if (!OperatingSystem.IsLinux() || !TryUseFilesystems(twoFilesystems))
+        {
+            return;
+        }
+
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        var disk = new FlushProbe { Failing = failing, Error = error };
+        int copies = 0;
+        void CountCopies(StoredFilePromotionStep step) => copies += step == Starting ? 1 : 0;
+
+        // More often than a scan is retried.
+        const int attempts = 6;
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            Assert.Equal(0, await PrepareAsync(host, CountCopies, disk: disk));
+
+            Assert.Equal(attempt, copies);
+            Assert.Equal(attempt, disk.Failures);
+            // Nothing is flushed after the failure.
+            Assert.Equal(failing, disk.Flushed.Last());
+            Assert.Equal(attempt * (int)failing, disk.Flushed.Count);
+            Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+            Assert.Empty(LengthOf(TemporaryPath(record)));
+            Assert.Equal(failing == PromotionFlush.Copy ? [] : [Size], LengthOf(CleanPath(record)));
+            // The second copy is counted once, however often it is replaced.
+            Assert.Equal(failing == PromotionFlush.Copy ? 0 : Size, Guard(host).Uncharged.CurrentBytes);
+            Assert.Equal(0, Guard(host).ReservedBytes);
+            await AssertUnfinishedAsync(host, record);
+
+            // Neither tried again before it is due, nor offered to the scanner.
+            Assert.Equal(0, await PrepareAsync(host, CountCopies, disk: disk));
+            Assert.Equal(attempt, copies);
+            Assert.False(await TryClaimAsync(host));
+            _time.Now += TimeSpan.FromHours(1);
+            Assert.False(await TryClaimAsync(host));
+        }
+
+        disk.Failing = null;
+        using WebApplicationFactory<Program> restarted = CreateHost();
+        Assert.Equal(1, await PrepareAsync(restarted, CountCopies, disk: disk));
+
+        Assert.Equal(attempts + 1, copies);
+        await AssertPromotedAsync(restarted, record);
+        Assert.Null((await LoadAttemptAsync(record)).FailureCode);
+    }
+
+    [Fact]
+    public async Task UnflushedCopyThatCannotBeRemoved_IsNotFlushedAgain()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        var disk = new FlushProbe { Failing = PromotionFlush.CleanArea, Error = 5 };
+        Assert.Equal(0, await PrepareAsync(host, disk: disk));
+        Assert.Equal(1, disk.Failures);
+
+        // From here on every flush would succeed.
+        disk.Failing = null;
+        int flushes = disk.Flushed.Count;
+        SetDirectoryMode(CleanRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                _time.Now += TimeSpan.FromHours(1);
+                Assert.Equal(0, await PrepareAsync(host, disk: disk));
+                await AssertUnfinishedAsync(host, record);
+            }
+        }
+        finally
+        {
+            RestoreDirectoryMode(CleanRoot);
+        }
+
+        Assert.Equal(flushes, disk.Flushed.Count);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+        Assert.Equal(Size, Guard(host).Uncharged.CurrentBytes);
+
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(1, await PrepareAsync(host, disk: disk));
+        await AssertPromotedAsync(host, record);
+    }
+
+    // As when the filesystem becomes read-only: neither the failed copy can be removed nor a new one
+    // created.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CleanStorageThatCannotBeChangedAfterAFailedFlush_CausesNoScan(bool copyRemains)
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        void Protect() => SetDirectoryMode(CleanRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var disk = new FlushProbe
+        {
+            Failing = PromotionFlush.Copy,
+            Error = 30,
+            OnFailure = copyRemains ? Protect : () => { }
+        };
+        try
+        {
+            Assert.Equal(0, await PrepareAsync(host, disk: disk));
+            Protect();
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                _time.Now += TimeSpan.FromHours(1);
+                Assert.Equal(0, await PrepareAsync(host, disk: disk));
+                await AssertUnfinishedAsync(host, record);
+                Assert.False(await TryClaimAsync(host));
+            }
+        }
+        finally
+        {
+            RestoreDirectoryMode(CleanRoot);
+        }
+
+        Assert.Equal(1, disk.Failures);
+        Assert.Equal(copyRemains ? [Size] : [], LengthOf(TemporaryPath(record)));
+        Assert.Equal(copyRemains ? Size : 0, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+
+        disk.Failing = null;
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(1, await PrepareAsync(host, disk: disk));
+        await AssertPromotedAsync(host, record);
+    }
+
+    // Whatever has the final name by the next attempt is only removed if the original still has the
+    // same content and is another file.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedFlush_NeverLeadsToTheRemovalOfTheOnlyCompleteFile(bool originalIsDamaged)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        var disk = new FlushProbe { Failing = PromotionFlush.CleanArea, Error = 5 };
+        Assert.Equal(0, await PrepareAsync(host, disk: disk));
+
+        byte[] damaged = [.. _content];
+        damaged[^1] ^= 1;
+        File.WriteAllBytes(originalIsDamaged ? QuarantinePath(record) : CleanPath(record), damaged);
+        _time.Now += TimeSpan.FromHours(1);
+        disk.Failing = null;
+        Assert.Equal(1, await PrepareAsync(host, disk: disk));
+
+        await AssertFailedAsync(host, record);
+        Assert.Equal(originalIsDamaged ? damaged : _content, File.ReadAllBytes(QuarantinePath(record)));
+        Assert.Equal(originalIsDamaged ? _content : damaged, File.ReadAllBytes(CleanPath(record)));
+    }
+
+    // The clean file and its name are on disk by then. At worst the original comes back after a
+    // power loss, next to the clean file.
+    [Fact]
+    public async Task FailedFlushAfterTheOriginalWasRemoved_DoesNotFailThePromotion()
+    {
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+        var disk = new FlushProbe { Failing = PromotionFlush.QuarantineArea, Error = 5 };
+
+        Assert.Equal(1, await PrepareAsync(host, disk: disk));
+
+        Assert.Equal(OperatingSystem.IsLinux() ? 1 : 0, disk.Failures);
+        await AssertPromotedAsync(host, record);
+    }
+
     // ------------------------------------------------------------------ original and permissions
 
     [Fact]
@@ -1155,16 +1377,38 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
     private async Task<int> PrepareAsync(
         WebApplicationFactory<Program> host,
         StoredFilePromotionObserver? observer = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        StorageDisk? disk = null)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
-        var workflow = ActivatorUtilities.CreateInstance<FileScanWorkflowService>(
+        FileScanWorkflowService workflow = CreateWorkflow(scope, observer ?? (_ => { }), disk);
+        return await Task.Run(() => workflow.PrepareDurableWorkAsync(cancellationToken), CancellationToken.None)
+            .WaitAsync(2 * BlockingLimit, CancellationToken.None);
+    }
+
+    private FileScanWorkflowService CreateWorkflow(
+        AsyncServiceScope scope,
+        StoredFilePromotionObserver observer,
+        StorageDisk? disk) => ActivatorUtilities.CreateInstance<FileScanWorkflowService>(
             scope.ServiceProvider,
             Options.Create(new ScannerWorkerOptions()),
             _time,
-            observer ?? (_ => { }));
-        return await Task.Run(() => workflow.PrepareDurableWorkAsync(cancellationToken), CancellationToken.None)
-            .WaitAsync(2 * BlockingLimit, CancellationToken.None);
+            observer,
+            disk ?? StorageDisk.Default);
+
+    // Whether a worker would scan any file now.
+    private async Task<bool> TryClaimAsync(WebApplicationFactory<Program> host)
+    {
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        return await CreateWorkflow(scope, _ => { }, disk: null).TryClaimNextAsync(default) is not null;
+    }
+
+    private async Task<ScanAttempt> LoadAttemptAsync(FileRecord record)
+    {
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<FileSentryDbContext>()
+            .ScanAttempts.AsNoTracking()
+            .SingleAsync(attempt => attempt.FileRecordId == record.Id);
     }
 
     private static StoredFilePromotionObserver InterruptAt(StoredFilePromotionStep interruptedAt) => step =>
@@ -1291,6 +1535,61 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
     }
 
     private sealed class ProcessKilled : Exception;
+
+    // The flushes of one promotion, in their order.
+    public enum PromotionFlush
+    {
+        Copy = 1,
+        VerifiedFile = 2,
+        CleanArea = 3,
+        QuarantineArea = 4
+    }
+
+    // Recognises each flush by the file or directory it gets, so one that is left out or that does
+    // not go through the disk is noticed.
+    private sealed class FlushProbe : StorageDisk
+    {
+        public const int Einval = 22;
+
+        public PromotionFlush? Failing { get; set; }
+
+        public int Error { get; init; }
+
+        public Action OnFailure { get; init; } = () => { };
+
+        public int Failures { get; private set; }
+
+        public List<PromotionFlush> Flushed { get; } = [];
+
+        public override void Flush(SafeFileHandle handle)
+        {
+            string path = new FileInfo($"/proc/self/fd/{handle.DangerousGetHandle()}").LinkTarget!;
+            PromotionFlush flush = path.EndsWith(".promoting", StringComparison.Ordinal)
+                ? PromotionFlush.Copy
+                : File.Exists(path)
+                    ? PromotionFlush.VerifiedFile
+                    : path.EndsWith("clean", StringComparison.Ordinal)
+                        ? PromotionFlush.CleanArea
+                        : PromotionFlush.QuarantineArea;
+            Flushed.Add(flush);
+            if (flush != Failing)
+            {
+                base.Flush(handle);
+                return;
+            }
+
+            Failures++;
+            OnFailure();
+            if (Error != Einval)
+            {
+                throw new StorageFlushException(Error);
+            }
+
+            // The kernel refuses to flush this file.
+            using SafeFileHandle unflushable = File.OpenHandle("/proc/self/status");
+            base.Flush(unflushable);
+        }
+    }
 
     private sealed class ManualTime : TimeProvider
     {

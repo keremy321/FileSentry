@@ -40,12 +40,14 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
     private const string FlushDirectory = "flush directory";
     private const string Commit = "commit";
     private const string Committed = "committed";
+    private const int Einval = 22;
 
     private readonly AuthenticationApiFactory _factory;
     private readonly StorageMaintenanceTestContext _context;
     private readonly string _root;
     private readonly List<string> _directories = [];
     private readonly byte[] _pdf = SizedPdf(Size);
+    private int _earlierLogMessages;
 
     public UploadDurabilityTests(AuthenticationApiFactory factory)
     {
@@ -60,7 +62,11 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
 
     private string QuarantineRoot => Path.Combine(_root, "quarantine");
 
-    public Task InitializeAsync() => _context.ResetAsync();
+    public Task InitializeAsync()
+    {
+        _earlierLogMessages = _factory.LogMessages.Count;
+        return _context.ResetAsync();
+    }
 
     public async Task DisposeAsync()
     {
@@ -140,8 +146,8 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         {
             foreach (string step in new[] { FlushData, FlushDirectory })
             {
-                // EIO, ENOSPC, EDQUOT.
-                foreach (int error in new[] { 5, 28, 122 })
+                // EIO, EROFS, ENOSPC, EDQUOT, and EINVAL from the kernel.
+                foreach (int error in new[] { 5, 30, 28, 122, Einval })
                 {
                     data.Add(layout, step, error);
                 }
@@ -155,19 +161,18 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
     [MemberData(nameof(FailedFlushes))]
     public async Task FailedFlush_RejectsTheUpload_AndLeavesNothing(UploadLayout layout, string failing, int error)
     {
-        if (!TryUse(layout))
+        if (!TryUse(layout) || (error == Einval && !OperatingSystem.IsLinux()))
         {
             return;
         }
 
         var steps = new ConcurrentQueue<string>();
+        bool outOfSpace = error is 28 or 122;
         bool fail = true;
         var probe = new UploadProbe(layout != UploadLayout.NoUnnamedFiles, step =>
         {
             steps.Enqueue(step);
-            return fail && step == failing
-                ? throw new IOException("Simulated flush failure.", error)
-                : Task.CompletedTask;
+            return fail && step == failing ? throw FlushFailure(error) : Task.CompletedTask;
         });
         using WebApplicationFactory<Program> host = CreateHost(probe);
         using HttpClient client = _context.CreateClient(host);
@@ -176,10 +181,10 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         using HttpResponseMessage response = await _context.UploadAsync(client, ownerId, _pdf);
 
         Assert.Equal(
-            error == 5 ? HttpStatusCode.InternalServerError : HttpStatusCode.InsufficientStorage,
+            outOfSpace ? HttpStatusCode.InsufficientStorage : HttpStatusCode.InternalServerError,
             response.StatusCode);
         Assert.Equal(
-            error == 5 ? "UPLOAD_FAILED" : StorageCapacityService.CapacityExceededCode,
+            outOfSpace ? StorageCapacityService.CapacityExceededCode : "UPLOAD_FAILED",
             await ReadProblemCodeAsync(response));
         // Not repeated, and nothing was committed after it.
         Assert.Equal(failing, steps.Last());
@@ -219,7 +224,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
             }
 
             SetDirectoryMode(QuarantineRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            throw new IOException("Simulated flush failure.", 5);
+            throw FlushFailure(5);
         });
         using WebApplicationFactory<Program> host = CreateHost(probe);
         using HttpClient client = _context.CreateClient(host);
@@ -300,7 +305,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
                 SetDirectoryMode(TempRoot, mode);
                 if (!accepted)
                 {
-                    throw new IOException("Simulated flush failure.", 5);
+                    throw FlushFailure(5);
                 }
             }
 
@@ -387,6 +392,107 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Single(Names(moved));
         Assert.Equal(FileIngestionService.MaximumFileSizeBytes, Guard(host).Uncharged.CurrentBytes);
+    }
+
+    // ------------------------------------------------------------------ replaced entries
+
+    // Another file takes the name while the body is still received. The upload is validated and
+    // stored from the file it created, and the other file is neither read nor removed.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TempFileReplacedBeforeItsValidation_IsNotUsed_AndTheOtherFileIsKept(bool receivedIsValid)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        byte[] other = [.. "other"u8];
+        byte[] received = receivedIsValid ? _pdf : [.. other, .. _pdf];
+        using WebApplicationFactory<Program> host = CreateHost(probe: null);
+        using HttpClient client = _context.CreateClient(host);
+        MultipartBody body = MultipartBody.Create(received);
+        GatedContent content = body.ToGatedContent(body.FileStart + (Size / 2));
+        Guid ownerId = await _context.CreateOwnerAsync();
+        Task<HttpResponseMessage> upload = _context.SendAsync(
+            client, HttpMethod.Post, "/api/v1/files", ownerId, content);
+        string tempFile;
+        byte[] replacement = receivedIsValid ? other : _pdf;
+        try
+        {
+            await WaitUntilAsync(() => Names(TempRoot).Length == 1, "the temp file exists");
+            tempFile = Names(TempRoot)[0];
+            await WaitUntilAsync(() => CountOpenHandles(tempFile) == 2, "the temp file is open for reading");
+            File.Delete(tempFile);
+            File.WriteAllBytes(tempFile, replacement);
+        }
+        finally
+        {
+            content.Release();
+        }
+
+        using HttpResponseMessage response = await upload.WaitAsync(TimeSpan.FromSeconds(30));
+
+        if (receivedIsValid)
+        {
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            Assert.Equal(_pdf, File.ReadAllBytes(Assert.Single(Names(QuarantineRoot))));
+        }
+        else
+        {
+            Assert.Equal("INVALID_FILE_SIGNATURE", await ReadProblemCodeAsync(response));
+            Assert.Empty(Names(QuarantineRoot));
+        }
+
+        Assert.Equal([tempFile], Names(TempRoot));
+        Assert.Equal(replacement, File.ReadAllBytes(tempFile));
+        // The upload cannot know whether its own file still has another name.
+        Assert.Equal(FileIngestionService.MaximumFileSizeBytes, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(0, Guard(host).ReservedBytes);
+        AssertLogged("The name of a temporary upload file belongs to another file");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QuarantineEntryReplacedBeforeTheCleanup_IsKept_AndCounted(bool unnamedFiles)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string moved = Path.Combine(_root, "moved");
+        string entry = string.Empty;
+        var probe = new UploadProbe(unnamedFiles, step =>
+        {
+            if (step != FlushDirectory)
+            {
+                return Task.CompletedTask;
+            }
+
+            entry = Assert.Single(Names(QuarantineRoot));
+            File.Move(entry, moved);
+            File.WriteAllText(entry, "other");
+            throw FlushFailure(5);
+        });
+        using WebApplicationFactory<Program> host = CreateHost(probe);
+        using HttpClient client = _context.CreateClient(host);
+
+        using HttpResponseMessage response =
+            await _context.UploadAsync(client, await _context.CreateOwnerAsync(), _pdf);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal([entry], Names(QuarantineRoot));
+        Assert.Equal("other", File.ReadAllText(entry));
+        Assert.Equal(_pdf, File.ReadAllBytes(moved));
+        Assert.Empty(Names(TempRoot));
+        // The bytes of the upload, which still exist here.
+        Assert.Equal(Size, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(0, Guard(host).ReservedBytes);
+        Assert.Equal(0, await CountRecordsAsync());
+        AssertLogged("in quarantine belongs to another file");
     }
 
     // As before, an area can be a link to a directory on another disk.
@@ -592,12 +698,35 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
             {
                 builder.ConfigureTestServices(services =>
                 {
-                    services.AddSingleton<UploadDisk>(probe.Disk);
+                    services.AddSingleton<StorageDisk>(probe.Disk);
                     services.ConfigureDbContext<FileSentryDbContext>(options =>
                         options.AddInterceptors(probe.Commands, probe.Transactions));
                 });
             }
         });
+
+    // What the application throws for a failed flush. EINVAL comes from a real flush, of a file that
+    // the kernel cannot flush.
+    private static Exception FlushFailure(int error)
+    {
+        if (error != Einval)
+        {
+            return new StorageFlushException(error);
+        }
+
+        using SafeFileHandle handle = File.OpenHandle("/proc/self/status");
+        return Assert.Throws<StorageFlushException>(() => StorageDisk.Default.Flush(handle));
+    }
+
+    // One message, without a path.
+    private void AssertLogged(string message)
+    {
+        string logged = Assert.Single(
+            _factory.LogMessages.Skip(_earlierLogMessages),
+            candidate => candidate.Contains(message, StringComparison.Ordinal));
+        Assert.DoesNotContain(_root, logged, StringComparison.Ordinal);
+        Assert.DoesNotContain(".quarantine", logged, StringComparison.Ordinal);
+    }
 
     private static string[] Names(string root) => Directory.GetFileSystemEntries(root);
 
@@ -646,7 +775,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
             Transactions = new CommitObserver(this);
         }
 
-        public UploadDisk Disk { get; }
+        public StorageDisk Disk { get; }
 
         public DbCommandInterceptor Commands { get; }
 
@@ -674,7 +803,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
             }
         }
 
-        private sealed class ObservedDisk(UploadProbe probe, bool unnamedFiles) : UploadDisk
+        private sealed class ObservedDisk(UploadProbe probe, bool unnamedFiles) : StorageDisk
         {
             // The tests need a filesystem that supports them, unless they turn them off.
             public override SafeFileHandle? TryCreateUnnamedFile(string directory) =>

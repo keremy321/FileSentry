@@ -33,7 +33,7 @@ public sealed class FileIngestionService(
     IOptions<UploadLimitOptions> uploadLimits,
     TimeProvider timeProvider,
     ILogger<FileIngestionService> logger,
-    UploadDisk? uploadDisk = null)
+    StorageDisk? storageDisk = null)
 {
     public const long MaximumFileSizeBytes = 10 * 1024 * 1024;
     public const string ConcurrencyLimitedCode = "UPLOAD_CONCURRENCY_LIMITED";
@@ -44,8 +44,6 @@ public sealed class FileIngestionService(
     private const int MaximumMultipartSectionCount = 8;
     private const int MaximumNonFileSectionBytes = 16 * 1024;
     private const int MaximumClientMediaTypeLength = 256;
-
-    private static readonly UploadDisk DefaultUploadDisk = new();
 
     public async Task<FileUploadResponse> IngestAsync(
         Stream requestBody,
@@ -63,7 +61,6 @@ public sealed class FileIngestionService(
         var tempUpload = new TempUpload(storagePaths.CreateTempPath());
         using ActiveUploadRegistry.Lease activeUpload =
             activeUploads.Register(Path.GetFileName(tempUpload.Path));
-        string? quarantinePath = null;
         StoredUpload? storedUpload = null;
         Guid fileId = Guid.Empty;
         long retainedBytes = 0;
@@ -86,7 +83,7 @@ public sealed class FileIngestionService(
             reservation.ShrinkToFileSize(uploadedFile.SizeBytes);
 
             FileFormatValidationResult validation = await formatValidator.ValidateAsync(
-                uploadedFile.TempPath,
+                tempUpload.Content,
                 cancellationToken);
             ValidateDetectedFormat(uploadedFile.ExpectedFormat, validation);
 
@@ -94,7 +91,6 @@ public sealed class FileIngestionService(
             fileId = Guid.NewGuid();
             DateTimeOffset now = timeProvider.GetUtcNow();
             string storageName = storagePaths.CreateStorageName(fileId);
-            quarantinePath = storagePaths.GetQuarantinePath(storageName);
             var record = new FileRecord
             {
                 Id = fileId,
@@ -116,11 +112,11 @@ public sealed class FileIngestionService(
             // is taken. No file has the generated name yet.
             retainedBytes = record.SizeBytes;
             storedUpload = new StoredUpload(
-                quarantinePath,
+                storagePaths.GetQuarantinePath(storageName),
                 tempUpload.Content,
                 record.SizeBytes,
                 record.Sha256,
-                uploadDisk ?? DefaultUploadDisk);
+                storageDisk ?? StorageDisk.Default);
             await storedUpload.PrepareAsync(cancellationToken);
 
             await using IDbContextTransaction transaction =
@@ -215,14 +211,11 @@ public sealed class FileIngestionService(
         }
         finally
         {
-            // First, because an unfinished copy uses space until it is closed.
-            storedUpload?.Dispose();
-
             // A temp path this request never created (CreateNew failed or was never reached)
             // may belong to someone else.
             if (tempUpload.Created)
             {
-                TryDeleteTempFile(tempUpload.Path, correlationId);
+                TryDeleteTempFile(tempUpload, correlationId);
             }
 
             // Cleanup must never touch bytes this request did not create, and only a definite
@@ -231,8 +224,7 @@ public sealed class FileIngestionService(
             // once the file lock proves no committed row exists.
             if (storedUpload is { CreatedEntry: true }
                 && commitOutcome == IngestionCommitOutcome.NotCommitted
-                && quarantinePath is not null
-                && !TryRemoveUncommittedQuarantineBytes(fileId, quarantinePath, correlationId))
+                && !TryRemoveUncommittedQuarantineBytes(fileId, storedUpload, correlationId))
             {
                 capacityService.RecordUnchargedBytes(retainedBytes);
             }
@@ -243,7 +235,9 @@ public sealed class FileIngestionService(
                 capacityService.RecordUnchargedBytes(retainedBytes);
             }
 
-            // Released after the temp file was deleted.
+            // Released after the removals, which compare the entries with these open files. Before
+            // the reservation ends, because an unfinished copy uses space until it is closed.
+            storedUpload?.Dispose();
             tempUpload.Dispose();
         }
     }
@@ -409,7 +403,6 @@ public sealed class FileIngestionService(
         string? clientMediaType,
         CancellationToken cancellationToken)
     {
-        string tempPath = tempUpload.Path;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
 
         try
@@ -417,7 +410,7 @@ public sealed class FileIngestionService(
             // Exclusive creation as before; FileShare.Read lets this process keep a shared
             // lease handle that maintenance's exclusive probe cannot acquire.
             await using var destination = new FileStream(
-                tempPath,
+                tempUpload.Path,
                 new FileStreamOptions
                 {
                     Mode = FileMode.CreateNew,
@@ -473,7 +466,6 @@ public sealed class FileIngestionService(
 
             await destination.FlushAsync(cancellationToken);
             return new UploadedTempFile(
-                tempPath,
                 originalFileName,
                 expectedFormat,
                 clientMediaType,
@@ -640,8 +632,7 @@ public sealed class FileIngestionService(
     {
         try
         {
-            StoredFilePromotion.Remove(tempUpload.Path);
-            tempUpload.ReleaseOwnership();
+            _ = tempUpload.TryRemove();
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
@@ -649,12 +640,20 @@ public sealed class FileIngestionService(
         }
     }
 
-    private void TryDeleteTempFile(string tempPath, string correlationId)
+    private void TryDeleteTempFile(TempUpload tempUpload, string correlationId)
     {
         try
         {
-            // Fails if the directory is missing or cannot be searched: the bytes may still exist.
-            StoredFilePromotion.Remove(tempPath);
+            if (tempUpload.TryRemove())
+            {
+                return;
+            }
+
+            // The upload's own file may still exist under another name.
+            capacityService.RecordUnchargedBytes(MaximumFileSizeBytes);
+            logger.LogError(
+                "The name of a temporary upload file belongs to another file, which was kept. CorrelationId={CorrelationId}",
+                correlationId);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
@@ -671,13 +670,22 @@ public sealed class FileIngestionService(
 
     private bool TryRemoveUncommittedQuarantineBytes(
         Guid storageObjectId,
-        string quarantinePath,
+        StoredUpload storedUpload,
         string correlationId)
     {
         try
         {
-            StoredFileRemover.DeleteAndConfirmAbsent(quarantinePath);
-            return true;
+            if (storedUpload.TryRemoveEntry())
+            {
+                return true;
+            }
+
+            // The upload's own bytes may still exist under another name, so they are counted.
+            logger.LogError(
+                "The name of uncommitted upload {StorageObjectId} in quarantine belongs to another file, which was kept. CorrelationId={CorrelationId}",
+                storageObjectId,
+                correlationId);
+            return false;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -750,7 +758,24 @@ public sealed class FileIngestionService(
 
         public void MarkCreated() => Created = true;
 
-        public void ReleaseOwnership() => Created = false;
+        // Returns false, and changes nothing, if the name now belongs to another file. Throws if
+        // the removal cannot be confirmed: a directory that is missing or cannot be searched may
+        // still hold the bytes. Without the lease nothing shows whose file it is, so it is kept.
+        public bool TryRemove()
+        {
+            if (_lease is null)
+            {
+                throw new IOException("A temporary file could not be compared with its open handle.");
+            }
+
+            if (!StoredFilePromotion.TryRemove(Path, _lease.SafeFileHandle, _lease.Length))
+            {
+                return false;
+            }
+
+            Created = false;
+            return true;
+        }
 
         // Read-only with shared access: on Unix .NET takes a shared flock that blocks an
         // exclusive probe, and the sharing flags keep validation and the removal working.
@@ -772,7 +797,6 @@ public sealed class FileIngestionService(
     }
 
     private sealed record UploadedTempFile(
-        string TempPath,
         string OriginalFileName,
         SupportedFileFormat ExpectedFormat,
         string? ClientMediaType,

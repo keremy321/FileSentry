@@ -212,7 +212,8 @@ Then put the same value into `deploy/.env` and run `docker compose up --detach`.
 - Keep the volumes on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS, not
   on a network share, FAT, or exFAT. FileSentry needs reliable file locks and hard links; without
   hard links every clean file ends as `ScanFailed`. Some bind mounts in Docker Desktop do not support
-  them either. Use disk encryption if the files are sensitive.
+  them either. It also needs `fsync` for files and directories, or it rejects every upload. Use disk
+  encryption if the files are sensitive.
 - Never mount one volume or directory for both `quarantine` and `clean`. The API does not start then.
 
 ## Health checks and monitoring
