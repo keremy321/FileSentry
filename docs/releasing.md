@@ -45,9 +45,10 @@ No secrets are needed. The workflows use only the `GITHUB_TOKEN` of the run.
 ### 1. Publish the candidate
 
 Choose the release commit. It must be the current commit of `main`, and `<Version>` in
-`src/FileSentry.Api/FileSentry.Api.csproj` must be the version you release, because the metrics contain it. If the C# client is released from
-the same commit, **merge nothing until both are published**: the client workflow refuses a commit that
-is no longer the current one. If anything is merged before that, start again with the new commit.
+`src/FileSentry.Api/FileSentry.Api.csproj` must be the version you release, because the metrics
+contain it. If the C# client is released from the same commit, **merge nothing until both are
+published**: the client workflow refuses a commit that is no longer the current one. If anything is
+merged before that, start again with the new commit.
 
 ```bash
 git fetch origin
