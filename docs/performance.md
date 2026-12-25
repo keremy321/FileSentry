@@ -139,6 +139,9 @@ runs each against v1.1.0 on GitHub machines, [before](https://github.com/keremy3
   The budget stays at +30%, and the median of the runs meets it, but a single run can reach +31%. Starting the scans
   later would hide this, but every result would come later too.
 
+**The final comparison for v1.2.0**, three full runs of `0ed3cf7`, met all budgets in every run. The restart needed +6.6 to +7.3%, and the
+4 large uploads at once +2.6 to +21.9%, median +19.4%. The [release notes](release-notes/v1.2.0.md#benchmark-against-v110) have all values.
+
 ## Budgets
 
 A budget is the largest allowed change against v1.1.0, measured on the same machine in the same run.
@@ -387,17 +390,18 @@ becomes worse.
 them, while ClamAV still has the old ones. So the measurement must include real updates. `scripts/test-low-resource.sh`
 does this with uploads during the whole time, among them documents that become 100 MB when ClamAV unpacks them:
 
-| Highest memory of all containers (MiB) | Default, 3 rounds | Profile, 5 rounds |
+| Highest memory of all containers (MiB) | Default, 3 rounds | Profile, 6 rounds |
 |---|---|---|
-| Reload | 2,058 to 2,093 | 1,122 to 1,148 |
+| Reload | 2,058 to 2,093 | 1,119 to 1,148 |
 | Daily update | 2,080 to 2,101 | 1,756 to 1,792 |
 | Complete update | 2,086 to 2,100 | 1,766 to 1,785 |
-| Time from the start until the signatures are in use | 11 to 21 s | 13 to 28 s |
+| Time from the start until the signatures are in use | 11 to 21 s | 13 to 32 s |
 | Longest time from an upload to its result | 21 s | 47 s |
 
 These are GitHub machines: [the default](https://github.com/keremy321/FileSentry/actions/runs/51754209487) and
-the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759125132) and
-[one round](https://github.com/keremy321/FileSentry/actions/runs/51759128376). In the first run, the job with the profile
+the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759125132),
+[one](https://github.com/keremy321/FileSentry/actions/runs/51759128376), and
+[one more round](https://github.com/keremy321/FileSentry/actions/runs/51762346536). In the first run, the job with the profile
 failed: it had no `IdleTimeout` yet, and the script had a mistake that is corrected. Memory is measured as
 [in the benchmark](#how-it-is-measured), so the file cache is not included. All files were scanned at the first attempt.
 
@@ -458,8 +462,8 @@ a small difference.
 
 - The numbers are only valid for comparisons on one machine. Never compare two reports from different machines.
 - Loading an update is measured with `clamdscan --reload`. A real update also tests the new signatures in a separate
-  process before that, which needs memory too. Issue #89 measures a real update.
+  process before that, which needs memory too. The test of the [low-resource profile](#low-resource-profile) measures this.
 - Random files are the simplest case for ClamAV. Large documents and archives with much content need more time.
-- There are only a few hundred files, and the database is almost empty. `scripts/benchmark-large.sh` measures
+- There are only a few thousand files, and the database is almost empty. `scripts/benchmark-large.sh` measures
   [large installations](deployment.md#large-installations).
 - The hourly storage maintenance does not run during the measurements.

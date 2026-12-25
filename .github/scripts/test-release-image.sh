@@ -202,19 +202,25 @@ refuses "a tag that points to another commit" "does not point to" in_clone "$rel
 
 # --- Required jobs and environment -----------------------------------------------------------------------
 
-required="$(sed --quiet "s/^  '\([a-z]*\.yml|.*\)'$/\1/p" "$release")"
-[[ "$(wc --lines <<< "$required")" -ge 10 ]] || fail "The required jobs could not be read from release-image.sh."
+required="$(sed --quiet "s/^  '\([a-z-]*\.yml|.*\)'$/\1/p" "$release")"
+[[ "$(wc --lines <<< "$required")" -ge 14 ]] || fail "The required jobs could not be read from release-image.sh."
 while IFS='|' read -r file job; do
-  grep --quiet --line-regexp --fixed-strings -e "    name: $job" "$workflows/$file" \
+  if grep --quiet --line-regexp --fixed-strings -e "    name: $job" "$workflows/$file"; then continue; fi
+  # The name of a matrix job ends with one of its values, as in "Failures of the stack (default)".
+  value="${job##* (}"
+  { grep --quiet --fixed-strings -e "    name: ${job% (*} (\${{ matrix." "$workflows/$file" \
+    && grep --quiet --extended-regexp -e "(^|[^[:alnum:]-])${value%)}([^[:alnum:]-]|$)" \
+      <<< "$(grep --after-context=6 'matrix' "$workflows/$file")"; } \
     || fail "$file has no job named '$job'."
 done <<< "$required"
+mapfile -t required_workflows < <(cut --delimiter='|' --fields=1 <<< "$required" | sort --unique)
 
 # Usage: create_runs [jq change of the runs] [jq change of the jobs] [workflow]. Both apply only to that
 # workflow, by default security.yml.
 create_runs() {
   local file run_id=100
   rm --force "$GH_FAKE"/repos_*
-  for file in ci.yml security.yml codeql.yml upgrade.yml; do
+  for file in "${required_workflows[@]}"; do
     local runs='.' jobs='.'
     if [[ "$file" == "${3:-security.yml}" ]]; then runs="${1:-.}" jobs="${2:-.}"; fi
     run_id=$((run_id + 10))
@@ -233,7 +239,7 @@ check_jobs=("$release" check-required-jobs "$repository" "$commit")
 create_runs
 succeeds "all required jobs passed" "${check_jobs[@]}"
 # Without this filter, GitHub could also return jobs of earlier attempts.
-equals "$(grep --count '/runs/[0-9]*/jobs .*filter=latest' "$GH_FAKE/calls")" 4
+equals "$(grep --count '/runs/[0-9]*/jobs .*filter=latest' "$GH_FAKE/calls")" "${#required_workflows[@]}"
 create_runs '.' '.[0].conclusion = "failure"'
 refuses "a required job failed" "1 required job(s) did not pass" "${check_jobs[@]}"
 create_runs '.' '.[0].conclusion = "skipped"'
@@ -242,10 +248,14 @@ create_runs '.' '.[0] |= (.conclusion = null | .status = "in_progress")'
 refuses "a required job is still running" "1 required job(s) did not pass" "${check_jobs[@]}"
 create_runs '.' 'del(.[0])'
 refuses "a required job is missing" "1 required job(s) did not pass" "${check_jobs[@]}"
-for job in 'Upgrade from v1.0.0' 'Upgrade from v1.1.0' 'Backup and restore'; do
-  create_runs '.' "map(select(.name == \"$job\").conclusion = \"failure\")" upgrade.yml
+# These do not run by themselves on main, so they are easily forgotten.
+for entry in 'upgrade.yml|Upgrade from v1.0.0' 'upgrade.yml|Upgrade from v1.1.0' 'upgrade.yml|Backup and restore' \
+  'upgrade.yml|Wrong, moved, and lost volumes' 'monitoring.yml|Metrics and alerts' \
+  'stack-failures.yml|Failures of the stack (default)' 'stack-failures.yml|Failures of the stack (low-resource)'; do
+  file="${entry%%|*}" job="${entry#*|}"
+  create_runs '.' "map(select(.name == \"$job\").conclusion = \"failure\")" "$file"
   refuses "the job '$job' failed" "1 required job(s) did not pass" "${check_jobs[@]}"
-  create_runs '.' "map(select(.name != \"$job\"))" upgrade.yml
+  create_runs '.' "map(select(.name != \"$job\"))" "$file"
   refuses "the job '$job' is missing" "1 required job(s) did not pass" "${check_jobs[@]}"
 done
 create_runs '[]'
