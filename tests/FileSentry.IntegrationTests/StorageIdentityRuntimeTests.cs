@@ -226,7 +226,7 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
     {
         using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
         WriteRemovableFiles();
-        // Not more than one removal in quarantine and clean storage relies on one check.
+        // Not more than one removal relies on one check.
         var stored = new List<int>();
         gate().Checks = 0;
         gate().BeforeCheck = () => stored.Add(CountStoredFiles());
@@ -309,7 +309,8 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
     }
 
     private int CountStoredFiles() =>
-        StoredFiles(factory.QuarantineRootPath).Length + StoredFiles(factory.CleanRootPath).Length;
+        new[] { factory.TempRootPath, factory.QuarantineRootPath, factory.CleanRootPath }
+            .Sum(root => StoredFiles(root).Length);
 
     private void AssertSwappedVolumeIsUnchangedAndRestore()
     {

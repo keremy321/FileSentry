@@ -91,8 +91,8 @@ internal sealed class StorageMaintenanceRun
     };
 
     // The one place that decides whether an area can be trusted now. Every run asks it for each area
-    // before its first step, and again before each removal in quarantine or clean storage. An area
-    // that failed once stays excluded from this run.
+    // before its first step, and again before each removal. An area that failed once stays excluded from this
+    // run.
     public bool VerifyArea(StorageArea area)
     {
         if (!IsVerified(area))

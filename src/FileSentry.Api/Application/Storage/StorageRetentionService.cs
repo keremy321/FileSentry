@@ -114,6 +114,11 @@ public sealed class StorageRetentionService(
         foreach (StorageEntry candidate in selection.OldestCandidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!run.VerifyArea(StorageArea.Temp))
+            {
+                return Task.CompletedTask;
+            }
+
             attempted++;
             if (ProcessTempCandidate(run, candidate) && ++counted >= run.MaximumActionsPerPass)
             {

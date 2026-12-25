@@ -125,7 +125,7 @@ files, so a wrong `temp` volume without a marker cannot be noticed at the first 
 - before an upload is received, and after its bytes went to quarantine, directly before its commit;
 - before a download opens its file, and before a delete removes bytes;
 - before each step of the worker, after a claim, before a promotion, and before it removes the original;
-- before a maintenance run, before each of its passes, and before each removal in quarantine and clean storage.
+- before a maintenance run, before each of its passes, and before each removal.
 
 There is no stored result that could become old, and work continues once the markers match again. The worker asks
 again after its usual delay of at most 10 seconds. Requests get `503 STORAGE_NOT_VERIFIED`. The ID itself is read
@@ -209,9 +209,8 @@ candidates of both listings are removed, if the second count is within the limit
 candidates at the moment between the two listings, and the second one counted every
 candidate of that moment that was still there. This is the same guarantee as with one uninterrupted listing.
 
-Roots are verified at the start of each run. Orphan removals re-verify their area immediately before
-each removal, and failed-scan retention re-verifies both areas before and after it; temp
-removals rely on the start-of-run verification. An area whose enumeration fails is
+Roots are verified at the start of each run. Temp and orphan removals re-verify their area immediately before
+each removal, and failed-scan retention re-verifies both areas before and after it. An area whose enumeration fails is
 excluded from the rest of the run. A missing parent directory, or a parent that is a
 link, never counts as confirmed absence. This applies to owner deletion and to
 infected cleanup as well.
