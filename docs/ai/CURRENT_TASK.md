@@ -11,7 +11,7 @@ its issue, preserves the security invariants in `AGENTS.md`, passed an independe
 required checks are green. All other rules in `AGENTS.md` still apply, such as merging one at a time.
 Tags, releases, and publishing always need the owner.
 
-Merged so far (2026-12-25): #71 to #75, #77, #79, #80, #85, and #86. The issues and the pull requests on GitHub
+Merged so far (2026-12-25): #71 to #81, #85 to #87, and #89. The issues and the pull requests on GitHub
 have the current state.
 
 ## Where the work is defined
@@ -44,6 +44,10 @@ file does not repeat them.
 - `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in
   `MetricAllowList`.
 - Only #82 may add an EF Core migration.
+- An idle scanner worker looks for work only every 10 seconds. A signal in the same process wakes it at once.
+- The benchmark uses 800 small files. With 200, the worker of v1.1.0 slept during most of the uploads, so the two
+  versions did not do the same work.
+- The low-resource profile is optional and sets no memory limits. It is not for servers with 2 GB.
 
 ## Decisions from v1.1.0 that still apply
 
