@@ -18,6 +18,7 @@ internal sealed class StorageMaintenanceRun
     private readonly int[] _loggedLines = new int[Enum.GetValues<StorageFinding>().Length];
     private readonly ILogger _logger;
     private int _loggedFailures;
+    private bool _leftUnchecked;
 
     public StorageMaintenanceRun(
         StorageMaintenanceReport report,
@@ -55,6 +56,14 @@ internal sealed class StorageMaintenanceRun
     public bool QuarantineRootVerified { get; set; }
 
     public bool CleanRootVerified { get; set; }
+
+    // True if every area and every retained record went through the checking passes. A cleanup that
+    // reached its limit does not change that, because it only leaves expired items for a later run.
+    public bool IsComplete =>
+        TempRootVerified && QuarantineRootVerified && CleanRootVerified && !_leftUnchecked;
+
+    // For a check that could not be made.
+    public void MarkIncomplete() => _leftUnchecked = true;
 
     // Once an area fails verification or enumeration, every later pass of this run that
     // depends on it is skipped (fail closed).

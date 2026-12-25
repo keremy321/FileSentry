@@ -127,9 +127,11 @@ Issue [#77](https://github.com/keremy321/FileSentry/issues/77), and
 
 - `filesentry.maintenance.mode`: `report_only`, `enforce`.
 - `filesentry.maintenance.outcome`:
-  - `complete`: everything was checked. This also applies if the circuit breaker prevented removals; the finding
-    `circuit_open` shows that;
-  - `incomplete`: a part was not checked, because the time limit was reached or a storage area could not be trusted;
+  - `complete`: every storage area and every retained record was checked. This also applies if the circuit breaker
+    prevented removals, which the finding `circuit_open` shows, or if a cleanup reached a limit and left expired items for a
+    later run;
+  - `incomplete`: a part was not checked, because a storage area could not be trusted, the API stopped, or the time limit
+    (planned in #81) was reached;
   - `skipped`: another run holds the lock;
   - `failed`: an unexpected error ended the run.
 - `filesentry.maintenance.finding`: `unverifiable_root`, `unexpected_entry`, `unverifiable_entry`, `future_timestamp`,
@@ -137,10 +139,20 @@ Issue [#77](https://github.com/keremy321/FileSentry/issues/77), and
   `deleted_record_file`, `missing_bytes`, `size_mismatch`, `duplicate_copy`, `misplaced_copy`, `unpromoted_copy`,
   `expired_failed_scan`, `expired_deleted_record`, `content_mismatch`, `interrupted_promotion`.
 - `filesentry.maintenance.resolved` can only have `expired_temp_file`, `orphaned_file`, `deleted_record_file`,
-  `expired_failed_scan`, `expired_deleted_record`, and `interrupted_promotion`.
+  `expired_failed_scan`, `expired_deleted_record`, and `interrupted_promotion`. It also counts what a run removed before it
+  failed or was stopped.
 - `filesentry.maintenance.findings` has the numbers of the last run that ended as `complete` or `incomplete`, equal to its
   log line. After a complete run every type has a value, also `0`. After an incomplete run only the types above `0` have
-  one, because `0` would not be certain. #81 defines how several incomplete runs form one complete check.
+  one, because `0` would not be certain. A run that stopped with the API does not change this metric. #81 defines how
+  several incomplete runs form one complete check.
+- Some numbers have limits, also after a complete run:
+  - If a cleanup reached a limit, at least one `expired_*` finding is above `0`.
+  - `expired_temp_file` counts all expired temp files, because every file is listed. A run looks at up to 10,000 of them
+    more closely, so other findings about the rest can be missing.
+  - `expired_failed_scan` and `expired_deleted_record` can be lower than the real number, because these cleanups stop at
+    `MaximumActionsPerPass`.
+  - `content_mismatch` covers only files whose content maintenance read.
+  - Records with the status `Scanning` or `Infected` belong to the scanner and are not checked here.
 
 ## Backlog, stored bytes, and signatures
 

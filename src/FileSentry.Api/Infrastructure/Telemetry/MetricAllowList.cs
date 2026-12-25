@@ -17,6 +17,12 @@ internal static class MetricAllowList
         // Scanning and workers
 
         // Storage maintenance
+        new(FileSentryMeter.Name, "filesentry.maintenance.runs",
+            "filesentry.maintenance.mode", "filesentry.maintenance.outcome"),
+        new(FileSentryMeter.Name, "filesentry.maintenance.duration", "filesentry.maintenance.outcome"),
+        new(FileSentryMeter.Name, "filesentry.maintenance.findings", "filesentry.maintenance.finding"),
+        new(FileSentryMeter.Name, "filesentry.maintenance.resolved", "filesentry.maintenance.finding"),
+        new(FileSentryMeter.Name, "filesentry.maintenance.last_complete"),
 
         // Backlog, stored bytes, and signatures
 
