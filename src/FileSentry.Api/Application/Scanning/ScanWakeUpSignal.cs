@@ -27,7 +27,7 @@ public sealed class ScanWakeUpSignal(TimeProvider timeProvider)
         {
             // The caller looks into the database after this, so it also finds the file of a signal
             // that is set right now and still ends up in the old one.
-            Volatile.Write(ref _signal, CreateSignal());
+            Interlocked.Exchange(ref _signal, CreateSignal());
         }
     }
 
