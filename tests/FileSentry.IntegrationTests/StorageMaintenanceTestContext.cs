@@ -657,6 +657,26 @@ internal sealed class DatabaseSession : IAsyncDisposable
         return (T)(await command.ExecuteScalarAsync())!;
     }
 
+    // Runs a batch in this session and returns the value of its last statement as text.
+    public async Task<string> LastValueAsync(NpgsqlBatch batch)
+    {
+        batch.Connection = _connection;
+        batch.Transaction = _transaction;
+        await using NpgsqlDataReader reader = await batch.ExecuteReaderAsync();
+        string value = string.Empty;
+        do
+        {
+            while (await reader.ReadAsync())
+            {
+                // The driver returns null for a function without a result.
+                value = reader.GetValue(0)?.ToString() ?? string.Empty;
+            }
+        }
+        while (await reader.NextResultAsync());
+
+        return value;
+    }
+
     // Starts a statement that may block (for example waiting for a lock) without awaiting it.
     public Task ExecuteInBackground(string sql, params (string Name, object Value)[] parameters) =>
         Task.Run(() => ExecuteAsync(sql, parameters));

@@ -126,72 +126,185 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
         }
     }
 
+    // Far below the limit uploads share the lock, and close to it they need it alone. Nine files are
+    // about to commit under the shared lock and are visible to nobody. The next upload must wait for
+    // them: without them it would fit.
+    [Fact]
+    public async Task UploadCloseToTheLimit_WaitsForEveryUploadThatSharesTheLock()
+    {
+        const int sharing = 9;
+        await using DatabaseSession session = await _context.OpenSessionAsync();
+        int limit = await GetMaximumConnectionsAsync(session) + 3;
+        Guid[] owners = await CreateOwnersAsync(sharing + 1);
+        var pause = new PausedUploadCommits();
+        using WebApplicationFactory<Program> first = CreateHost(limit, interceptors: pause);
+        using WebApplicationFactory<Program> second = CreateHost(limit);
+        using HttpClient firstClient = _context.CreateClient(first);
+        using HttpClient secondClient = _context.CreateClient(second);
+        Task<HttpResponseMessage>[] shared;
+        Task<HttpResponseMessage> last;
+        try
+        {
+            shared = [.. owners.Take(sharing).Select(owner =>
+                _context.UploadAsync(firstClient, owner, SizedPdf(4096)))];
+            await WaitUntilAsync(() => pause.Waiting == sharing, "the uploads are about to commit");
+            Assert.Equal(sharing, await _context.CountAdvisoryLocksAsync(StorageLockKeys.ScanBacklogKey, granted: true));
+
+            await SeedManyAsync(session, owners[0], FileRecordStatus.PendingScan, limit - sharing);
+            last = _context.UploadAsync(secondClient, owners[^1], SizedPdf(4096));
+            await WaitForWaitersAsync(StorageLockKeys.ScanBacklogKey, 1, unless: last);
+            // It gave its shared lock back before it waited for the exclusive one.
+            Assert.Equal(sharing, await _context.CountAdvisoryLocksAsync(StorageLockKeys.ScanBacklogKey, granted: true));
+        }
+        finally
+        {
+            pause.Release();
+        }
+
+        Assert.All(await Task.WhenAll(shared), response => Assert.Equal(HttpStatusCode.Accepted, response.StatusCode));
+        await AssertBacklogProblemAsync(await last);
+        Assert.Equal(limit, await CountBacklogAsync());
+        AssertEverythingReleased(first);
+        AssertEverythingReleased(second);
+    }
+
+    // The backlog is filled and emptied several times, so uploads of two hosts change from the shared
+    // to the exclusive lock and back while others are running.
+    [Fact]
+    public async Task UploadsThatCrossFromTheSharedToTheExclusiveLock_ReachTheLimitExactly()
+    {
+        const int fills = 4;
+        await using DatabaseSession session = await _context.OpenSessionAsync();
+        int limit = await GetMaximumConnectionsAsync(session) + 20;
+        WebApplicationFactory<Program>[] hosts = [CreateHost(limit), CreateHost(limit)];
+        HttpClient[] clients = [.. hosts.Select(host => _context.CreateClient(host))];
+        Guid[] owners = await CreateOwnersAsync(8);
+        var statuses = new ConcurrentBag<HttpStatusCode>();
+        using var done = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        int largestBacklog = 0;
+        int filled = 0;
+
+        try
+        {
+            Task[] uploads = [.. Enumerable.Range(0, 24).Select(async lane =>
+            {
+                while (!done.IsCancellationRequested)
+                {
+                    HttpResponseMessage response = await _context.UploadAsync(
+                        clients[lane % 2], owners[lane % owners.Length], SizedPdf(1024));
+                    statuses.Add(response.StatusCode);
+                }
+            })];
+            while (filled < fills && largestBacklog <= limit && !done.IsCancellationRequested)
+            {
+                int backlog = await CountBacklogAsync();
+                largestBacklog = Math.Max(largestBacklog, backlog);
+                if (backlog == limit)
+                {
+                    filled++;
+                    await session.ExecuteAsync(
+                        """
+                        UPDATE "FileRecords" SET "Status" = 'Infected' WHERE "Id" IN (
+                            SELECT "Id" FROM "FileRecords" WHERE "Status" = 'PendingScan' LIMIT @count)
+                        """,
+                        ("count", limit - 5));
+                }
+            }
+
+            await done.CancelAsync();
+            await Task.WhenAll(uploads).WaitAsync(TimeSpan.FromSeconds(60));
+
+            Assert.Equal(limit, largestBacklog);
+            Assert.Equal(fills, filled);
+            Assert.InRange(await CountBacklogAsync(), 0, limit);
+            Assert.Equal(
+                [HttpStatusCode.Accepted, HttpStatusCode.ServiceUnavailable],
+                statuses.Distinct().Order());
+            Assert.All(hosts, AssertEverythingReleased);
+        }
+        finally
+        {
+            await done.CancelAsync();
+            await DisposeAsync(clients, hosts);
+        }
+    }
+
     // All limits together, while files are finished and deleted. A deadlock would end one of the
-    // uploads with a 500.
+    // uploads with a 500. Files leave the backlog only while it is exactly full, so the limit is
+    // reached again and again, and a backlog above it would stay.
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
     public async Task AllLimitsTogether_HoldUnderLoad_WithoutADeadlock(int hostCount)
     {
         const int limit = 6;
-        const int size = (int)MiB;
-        const long cap = 45 * MiB;
-        const long ownerQuota = 10 * MiB;
-        var probe = new LimitedDisk(factory.StorageRootPath, capacity: 150 * MiB);
+        const int finishedFiles = 25;
+        const long ownerQuota = 1024 * MiB;
+        const long smallQuota = 10 * MiB;
+        const long minimumFree = 100 * MiB;
+        const long cap = 180 * MiB;
+        var probe = new LimitedDisk(factory.StorageRootPath, capacity: 400 * MiB);
+        Guid[] owners = await CreateOwnersAsync(6);
         WebApplicationFactory<Program>[] hosts = [.. Enumerable.Range(0, hostCount).Select(_ => CreateHost(
             limit,
             new()
             {
-                ["StorageCapacity:MinimumFreeBytes"] = (100 * MiB).ToString(),
+                ["StorageCapacity:MinimumFreeBytes"] = minimumFree.ToString(),
                 ["StorageCapacity:MaximumTotalBytes"] = cap.ToString(),
-                ["StorageQuota:DefaultOwnerQuotaBytes"] = ownerQuota.ToString()
+                ["StorageQuota:DefaultOwnerQuotaBytes"] = ownerQuota.ToString(),
+                [$"StorageQuota:OwnerOverrides:{owners[0]}"] = smallQuota.ToString()
             },
             services => services.AddSingleton<IStorageSpaceProbe>(probe)))];
         HttpClient[] clients = [.. hosts.Select(host => _context.CreateClient(host))];
-        Guid[] owners = await CreateOwnersAsync(6);
-        byte[] pdf = SizedPdf(size);
+        // The owner with the small quota has 2 MiB left.
+        FileRecord stored = NewRecord(owners[0], FileRecordStatus.Clean, FileStorageState.Clean);
+        stored.SizeBytes = smallQuota - 2 * MiB;
+        await _context.InsertAsync(stored);
+        byte[] pdf = SizedPdf((int)MiB);
         var statuses = new ConcurrentBag<HttpStatusCode>();
-        using var uploadsDone = new CancellationTokenSource();
+        using var done = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         int largestBacklog = 0;
+        int finished = 0;
 
         try
         {
-            Task work = Task.Run(async () =>
+            Task[] uploads = [.. Enumerable.Range(0, 18).Select(async lane =>
             {
-                while (!uploadsDone.IsCancellationRequested)
-                {
-                    largestBacklog = Math.Max(largestBacklog, await CountBacklogAsync());
-                    // Files are finished only after the backlog was full once.
-                    if (statuses.Contains(HttpStatusCode.ServiceUnavailable))
-                    {
-                        await ScanNextCleanAsync(hosts[0]);
-                    }
-                }
-            });
-            await Task.WhenAll(owners.SelectMany((owner, ownerIndex) => Enumerable.Range(0, 3).Select(async lane =>
-            {
-                HttpClient client = clients[(ownerIndex + lane) % clients.Length];
-                for (int round = 0; round < 20; round++)
+                HttpClient client = clients[lane % clients.Length];
+                Guid owner = owners[lane % owners.Length];
+                while (!done.IsCancellationRequested)
                 {
                     HttpResponseMessage response = await _context.UploadAsync(client, owner, pdf);
                     statuses.Add(response.StatusCode);
-                    string text = await response.Content.ReadAsStringAsync();
-                    if (response.StatusCode == HttpStatusCode.Accepted && round % 2 == 0)
+                    if (response.StatusCode == HttpStatusCode.Accepted
+                        && lane % 2 == 0
+                        && await CountBacklogAsync() == limit)
                     {
-                        using JsonDocument accepted = JsonDocument.Parse(text);
-                        HttpResponseMessage deleted = await _context.SendAsync(
+                        using JsonDocument accepted = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                        Assert.Equal(HttpStatusCode.NoContent, await SendStatusAsync(
                             client,
                             HttpMethod.Delete,
                             $"/api/v1/files/{accepted.RootElement.GetProperty("fileId").GetGuid()}",
-                            owner);
-                        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+                            owner));
                     }
                 }
-            }))).WaitAsync(TimeSpan.FromMinutes(3));
-            await uploadsDone.CancelAsync();
-            await work;
+            })];
+            while (finished < finishedFiles && largestBacklog <= limit && !done.IsCancellationRequested)
+            {
+                int backlog = await CountBacklogAsync();
+                largestBacklog = Math.Max(largestBacklog, backlog);
+                if (backlog == limit && await ScanNextCleanAsync(hosts[0]))
+                {
+                    finished++;
+                }
+            }
 
-            Assert.InRange(largestBacklog, 1, limit);
+            await done.CancelAsync();
+            await Task.WhenAll(uploads).WaitAsync(TimeSpan.FromSeconds(60));
+
+            Assert.Equal(limit, largestBacklog);
+            Assert.Equal(finishedFiles, finished);
+            Assert.InRange(await CountBacklogAsync(), 0, limit);
             Assert.All(statuses, status => Assert.Contains(status, new[]
             {
                 HttpStatusCode.Accepted,
@@ -199,24 +312,21 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
                 HttpStatusCode.InsufficientStorage,
                 HttpStatusCode.ServiceUnavailable
             }));
-            Assert.Contains(HttpStatusCode.Accepted, statuses);
-            Assert.Contains(HttpStatusCode.ServiceUnavailable, statuses);
             long totalBytes = 0;
             foreach (Guid owner in owners)
             {
-                long charged = await _context.GetChargedBytesAsync(owner);
-                Assert.InRange(charged, 0, ownerQuota);
-                totalBytes += charged;
+                totalBytes += await _context.GetChargedBytesAsync(owner);
             }
 
             Assert.InRange(totalBytes, 0, cap);
-            Assert.True(probe.Read(factory.TempRootPath).AvailableBytes >= 100 * MiB);
+            Assert.InRange(await _context.GetChargedBytesAsync(owners[0]), 0, smallQuota);
+            Assert.True(probe.Read(factory.TempRootPath).AvailableBytes >= minimumFree);
             Assert.Empty(ListNames(factory.TempRootPath));
             Assert.All(hosts, AssertEverythingReleased);
         }
         finally
         {
-            await uploadsDone.CancelAsync();
+            await done.CancelAsync();
             await DisposeAsync(clients, hosts);
         }
     }
@@ -299,24 +409,75 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
 
     // ------------------------------------------------------------------ failures and release
 
+    // The first check runs before the body is read, the second one at the commit. Each uses a function
+    // that the other statements before it do not use, and that fails here on the server.
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task CountThatCannotBeRead_RejectsTheUpload_WithoutSideEffects(int failingCheck)
+    [InlineData("set_config(text, text, boolean)")]
+    [InlineData("current_setting(text)")]
+    public async Task CountThatCannotBeRead_RejectsTheUpload_WithoutSideEffects(string failingFunction)
     {
-        // The first check runs before the body is read, the second one at the commit.
-        using WebApplicationFactory<Program> host = CreateHost(
-            limit: 5,
-            interceptors: new FailingBacklogQuery(failingCheck));
-        using HttpClient client = _context.CreateClient(host);
-        Guid ownerId = await _context.CreateOwnerAsync();
+        await using DatabaseSession session = await _context.OpenSessionAsync();
+        await session.ExecuteAsync($"""
+            CREATE SCHEMA failing;
+            CREATE FUNCTION failing.{failingFunction} RETURNS text LANGUAGE plpgsql AS
+                $$ BEGIN RAISE EXCEPTION 'Simulated failure.'; END $$;
+            """);
+        try
+        {
+            var connection = new NpgsqlConnectionStringBuilder(await _context.GetConnectionStringAsync())
+            {
+                Pooling = true,
+                SearchPath = "failing,pg_catalog,public"
+            };
+            using WebApplicationFactory<Program> host = CreateHost(
+                limit: 5,
+                new() { ["ConnectionStrings:PostgreSql"] = connection.ToString() });
+            using HttpClient client = _context.CreateClient(host);
+            Guid ownerId = await _context.CreateOwnerAsync();
 
-        HttpResponseMessage response = await _context.UploadAsync(client, ownerId, SizedPdf(4096));
+            HttpResponseMessage response = await _context.UploadAsync(client, ownerId, SizedPdf(4096));
 
-        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
-        Assert.Equal("UPLOAD_FAILED", await ReadProblemCodeAsync(response));
-        await AssertNothingStoredAsync(host);
-        await UploadAcceptedAsync(client, ownerId);
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            Assert.Equal("UPLOAD_FAILED", await ReadProblemCodeAsync(response));
+            await AssertNothingStoredAsync(host);
+            await session.ExecuteAsync("DROP SCHEMA failing CASCADE");
+            await UploadAcceptedAsync(client, ownerId);
+        }
+        finally
+        {
+            await session.ExecuteAsync("DROP SCHEMA IF EXISTS failing CASCADE");
+        }
+    }
+
+    // A process that stops between the check and the commit keeps its connection open.
+    [Fact]
+    public async Task UploadThatStopsBeforeItsCommit_BlocksOthersOnlyForAShortTime_AndLeavesNothing()
+    {
+        var pause = new PausedUploadCommits();
+        using WebApplicationFactory<Program> stopped = CreateHost(limit: 1, interceptors: pause);
+        using WebApplicationFactory<Program> running = CreateHost(limit: 1);
+        using HttpClient stoppedClient = _context.CreateClient(stopped);
+        using HttpClient runningClient = _context.CreateClient(running);
+        Guid[] owners = await CreateOwnersAsync(2);
+        try
+        {
+            Task<HttpResponseMessage> upload = _context.UploadAsync(stoppedClient, owners[0], SizedPdf(4096));
+            await WaitUntilAsync(() => pause.Waiting == 1, "the upload is about to commit");
+
+            // It waits for the lock, and gets the place after PostgreSQL ended the other transaction.
+            Guid accepted = await UploadAcceptedAsync(runningClient, owners[1]).WaitAsync(TimeSpan.FromSeconds(25));
+
+            pause.Release();
+            Assert.Equal(HttpStatusCode.InternalServerError, (await upload).StatusCode);
+            Assert.Equal(1, await CountBacklogAsync());
+            Assert.Equal(Path.GetFileName(_context.QuarantinePath(accepted)), Assert.Single(ListNames(factory.QuarantineRootPath)));
+            Assert.Empty(ListNames(factory.TempRootPath));
+            AssertEverythingReleased(stopped);
+        }
+        finally
+        {
+            pause.Release();
+        }
     }
 
     [Theory]
@@ -462,9 +623,10 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
     [InlineData(false)]
     public async Task Check_UsesTheExistingIndexes_AndStopsAtTheLimit(bool withStatistics)
     {
-        const int limit = 200;
         Guid ownerId = await _context.CreateOwnerAsync();
         await using DatabaseSession session = await _context.OpenSessionAsync();
+        int maximumConnections = await GetMaximumConnectionsAsync(session);
+        int limit = maximumConnections + 200;
         // Statistics of an empty table are as wrong as they can be.
         await session.ExecuteAsync("""VACUUM ANALYZE "FileRecords";""");
         // Many finished files, failed ones without a planned attempt, and 180 waiting ones.
@@ -472,26 +634,40 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
         await SeedManyAsync(session, ownerId, FileRecordStatus.ScanFailed, 2_000);
         await SeedManyAsync(session, ownerId, FileRecordStatus.ScanFailed, 150, planned: true);
         await SeedManyAsync(session, ownerId, FileRecordStatus.Scanning, 30);
-        await UpdateStatisticsAsync();
-        var query = new BacklogPlanRecorder();
-        using WebApplicationFactory<Program> host = CreateHost(limit, interceptors: query);
-        using HttpClient client = _context.CreateClient(host);
 
         // Below the limit every waiting file is read, but none of the others.
-        await UploadAcceptedAsync(client, ownerId);
-        Assert.Equal(2, query.Plans.Count);
-        Assert.Equal([180, 181], query.Plans.Select(CountEntriesRead));
+        await AssertEntriesReadAsync(early: 180, shared: 180, exclusive: 180);
 
-        // Above it, reading stops at the limit.
+        // Above it, each count stops one entry after the number that it allows.
         await SeedManyAsync(session, ownerId, FileRecordStatus.PendingScan, 720);
-        await UpdateStatisticsAsync();
-        await AssertBacklogProblemAsync(await _context.UploadAsync(client, ownerId, SizedPdf(4096)));
-        Assert.Equal(3, query.Plans.Count);
-        Assert.Equal(limit, CountEntriesRead(query.Plans.Last()));
+        await AssertEntriesReadAsync(early: limit, shared: 201, exclusive: limit + 1);
 
-        Task UpdateStatisticsAsync() => withStatistics
-            ? session.ExecuteAsync("""ANALYZE "FileRecords";""")
-            : Task.CompletedTask;
+        // Every batch runs as in an upload, only with EXPLAIN in front of its last statement. So the
+        // count is planned after the settings of the same batch were changed.
+        async Task AssertEntriesReadAsync(int early, int shared, int exclusive)
+        {
+            if (withStatistics)
+            {
+                await session.ExecuteAsync("""ANALYZE "FileRecords";""");
+            }
+
+            Assert.Equal(early, await ExplainAsync(ScanBacklogService.CreateEarlyCheck(limit - 1)));
+            await session.BeginAsync();
+            Assert.Equal(shared, await ExplainAsync(ScanBacklogService.CreateSharedCheck(limit)));
+            Assert.Equal(1, await _context.CountAdvisoryLocksAsync(StorageLockKeys.ScanBacklogKey, granted: true));
+            Assert.Equal(exclusive, await ExplainAsync(ScanBacklogService.CreateExclusiveCheck(limit)));
+            await session.RollbackAsync();
+        }
+
+        async Task<int> ExplainAsync(NpgsqlBatch batch)
+        {
+            await using (batch)
+            {
+                NpgsqlBatchCommand count = batch.BatchCommands[^1];
+                count.CommandText = "EXPLAIN (ANALYZE, FORMAT JSON) " + count.CommandText;
+                return CountEntriesRead(await session.LastValueAsync(batch));
+            }
+        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -708,45 +884,29 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
         }
     }
 
-    private static bool IsBacklogQuery(DbCommand command) =>
-        command.CommandText.Contains("UNION ALL", StringComparison.Ordinal)
-        && command.CommandText.Contains("NextScanAttemptAtUtc", StringComparison.Ordinal);
+    private static async Task<int> GetMaximumConnectionsAsync(DatabaseSession session) =>
+        await session.ScalarAsync<int>("SELECT current_setting('max_connections')::int");
 
-    private sealed class FailingBacklogQuery(int failingCheck) : DbCommandInterceptor
+    // Holds every upload directly before its COMMIT, with all its locks.
+    private sealed class PausedUploadCommits : DbTransactionInterceptor
     {
-        private int _checks;
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _waiting;
 
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default) =>
-            IsBacklogQuery(command) && Interlocked.Increment(ref _checks) == failingCheck
-                ? throw new NpgsqlException("Simulated query failure.")
-                : ValueTask.FromResult(result);
-    }
+        public int Waiting => Volatile.Read(ref _waiting);
 
-    // Explains each check directly before it runs, in the same transaction and with the same values.
-    private sealed class BacklogPlanRecorder : DbCommandInterceptor
-    {
-        public ConcurrentQueue<string> Plans { get; } = new();
+        public void Release() => _released.TrySetResult();
 
-        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
             CancellationToken cancellationToken = default)
         {
-            if (IsBacklogQuery(command))
+            if (CommitFaultInterceptor.FindUploadFileId(eventData.Context) is not null)
             {
-                await using DbCommand explain = command.Connection!.CreateCommand();
-                explain.Transaction = command.Transaction;
-                explain.CommandText = "EXPLAIN (ANALYZE, FORMAT JSON) " + command.CommandText;
-                explain.Parameters.AddRange(command.Parameters
-                    .Cast<NpgsqlParameter>()
-                    .Select(parameter => parameter.Clone())
-                    .ToArray());
-                Plans.Enqueue((string)(await explain.ExecuteScalarAsync(cancellationToken))!);
+                Interlocked.Increment(ref _waiting);
+                await _released.Task.WaitAsync(TimeSpan.FromSeconds(60), CancellationToken.None);
             }
 
             return result;

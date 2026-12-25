@@ -19,8 +19,8 @@ public static class StorageLockKeys
     public static long TotalCapacityKey { get; } =
         ReadKey(SHA256.HashData("FileSentry.TotalCapacity.v1"u8));
 
-    // Serializes scan-backlog decisions across all owners. Only ingestion takes it, as its last lock
-    // and directly before the commit.
+    // Coordinates scan-backlog decisions across all owners. Only ingestion takes it, as its last lock
+    // and directly before the commit: shared far below the limit, exclusive close to it.
     public static long ScanBacklogKey { get; } =
         ReadKey(SHA256.HashData("FileSentry.ScanBacklog.v1"u8));
 

@@ -157,8 +157,8 @@ public sealed class FileIngestionService(
                 record.Id,
                 newStatus: FileRecordStatus.PendingScan);
             await dbContext.SaveChangesAsync(cancellationToken);
-            // Last, so that other owners wait only for this check and the commit, never for the disk
-            // flush above.
+            // Last, so that other owners never wait here for the flush of the directory above. Close to
+            // the limit they do wait for the commit, which flushes the log of the database.
             await backlogService.EnforceWithinTransactionAsync(correlationId, cancellationToken);
 
             // From here on COMMIT may reach the server, so until an outcome is proven the
