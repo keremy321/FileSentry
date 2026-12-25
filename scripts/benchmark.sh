@@ -436,7 +436,7 @@ measure_reload() {
   start_memory_samples "$side"
   "${compose[@]}" exec -T clamav clamdscan --reload > /dev/null
   until docker logs --since "$since" "$container" 2>&1 | grep --quiet 'Database correctly reloaded'; do
-    ((SECONDS < deadline)) || fail "ClamAV did not reload its signatures."
+    ((SECONDS < deadline)) || { check_containers "$side"; fail "ClamAV did not reload its signatures."; }
     sleep 0.5
   done
   record "$side" reload.seconds "$(jq --null-input "($(milliseconds) - $start) / 1000")"

@@ -71,8 +71,8 @@ ROWS = [
     Row("small.scan", "Scan, small files, p95", "ms", summary=p95, pooled=True),
     Row("large.scan", "Scan, large files, median", "ms", "+10%"),
     Row("large.scan", "Scan, large files, p95", "ms", summary=p95, pooled=True),
-    Row("small.throughput", "Throughput, small files", "files/s", "-15%"),
-    Row("large.throughput", "Throughput, large files", "files/s", "-10%"),
+    Row("small.throughput", "Throughput, small files", "files/s", "-15%", "-20%"),
+    Row("large.throughput", "Throughput, large files", "files/s", "-10%", "-15%"),
     Row("backlog.throughput", "Throughput, backlog", "files/s"),
 ]
 
