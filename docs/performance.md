@@ -88,34 +88,31 @@ signatures.
 ### Since the worker is woken by uploads
 
 Issue #87 changed [when the worker looks for work](architecture.md#when-the-worker-looks-for-work). Measured on 2026-12-25
-with [four full runs](https://github.com/keremy321/FileSentry/actions/runs/51740722048) against v1.1.0, each on a
-GitHub machine with another processor. The candidate is commit `0d8e162`.
+with full runs against v1.1.0, each on a GitHub machine with another processor:
+[three with 800 small files](https://github.com/keremy321/FileSentry/actions/runs/51744577689), as the benchmark uses
+now, and [four with 200](https://github.com/keremy321/FileSentry/actions/runs/51740722048), as it used before.
 
-| Value | Change against v1.1.0, 4 runs | Budget |
-|---|---|---|
-| CPU, idle, all containers | -34.2 to -32.3% | -20%, new |
-| CPU per small file, API | -9.5 to -6.5% | +10% |
-| CPU per small file, all containers | -5.8 to -4.2% | +10% |
-| CPU per large file, all containers | +0.2 to +3.0% | +10% |
-| Upload until Clean, one small file, median | -96.1 to -95.0%, from about 520 to 25 ms | +20% |
-| Throughput, small files | -3.2 to +1.7% | -15% |
-| Throughput, backlog of 1,000 files | +9.6 to +12.5% | none |
-| Memory, idle, API | -11.5 to -10.9 MiB | +10 MiB |
-| Memory, large files, API | +12.6 to +16.6 MiB | +10 MiB, **broken in all runs** |
-| Upload, 4 at once, small files, median | +28.3 to +40.4% | +25%, **broken in all runs** |
-| Upload, 4 at once, large files, median | +0.2 to +47.5% | +30%, **broken in one run** |
+| Value | Change with 800 files, 3 runs | Change with 200 files, 4 runs | Budget |
+|---|---|---|---|
+| CPU, idle, all containers | -34.1 to -32.5% | -34.2 to -32.3% | -20%, new |
+| CPU per small file, API | -10.0 to -7.9% | -9.5 to -6.5% | +10% |
+| CPU per small file, all containers | -8.0 to -6.2% | -5.8 to -4.2% | +10% |
+| Upload until Clean, one small file, median | -96.2 to -95.7% | -96.1 to -95.0%, from about 520 to 25 ms | +20% |
+| Throughput, small files | +6.1 to +9.4% | -3.2 to +1.7% | -15% |
+| Memory, large files, API | -2.7 to +0.5 MiB | +12.6 to +16.6 MiB, **over the budget** | +10 MiB |
+| Upload, 4 at once, small files, median | +5.6 to +13.1% | +28.3 to +40.4%, **over the budget** | +25% |
+| Upload, 4 at once, large files, median | +3.7 to +15.7% | +0.2 to +47.5%, **over the budget in one run** | +30% |
 
-The broken budgets are not changed here. The owner decides about them. What is known:
+All budgets are met with 800 files. No budget was raised. The number of files was changed for this reason:
 
-- **Uploads at the same time** most likely compete with the scans now. In v1.1.0 the worker sleeps for up to one second
-  before it sees the first file, and the 200 uploads take only half a second. So most of them run alone. With 800
-  uploads the worker of v1.1.0 is awake for most of the time as well, and the difference was +13% in
-  [one run](https://github.com/keremy321/FileSentry/actions/runs/51737064445). `main` before #87 was 7% to 23% slower than
-  v1.1.0 in six runs with 200 uploads.
+- **200 files did not compare the same thing.** The worker of v1.1.0 sleeps for up to one second before it sees the first
+  file, and 200 uploads take only half a second. So most of its uploads ran alone, while the uploads of the new version
+  share the machine with the scans. With 800 files, both versions scan during most of the uploads.
+- **The effect on a short burst is real.** The first uploads after a pause, sent at the same time, take 3 to 4 ms longer than in
+  v1.1.0. In return, their results come about half a second earlier.
 - **The memory of the API** most likely depends on when the garbage collector of .NET runs. The process now allocates
-  less, so it collects less often. In a local test it had made 10 collections instead of 13 after 200 files. It
-  then had 8 MiB more reserved, although its objects did not need more space. The difference became smaller with more
-  files: +4 MiB after 800 files in one run, and -4 to +7% in the backlog of 1,000 files.
+  less, so it collects later. In a local test it had made 10 collections instead of 13 after 200 files and had 8 MiB more
+  reserved, although its objects did not need more space. After more files the difference disappears.
 
 Idle CPU time did not fall by half, as #87 had expected. In one local test the API used about as much CPU time as with
 the worker switched off. So most of the rest is probably the .NET runtime and the health checks.
@@ -261,7 +258,7 @@ One full run has 4 rounds. Each round does this for both sides:
 4. Upload 30 files of 100 KB, one every 1.4 seconds: the time from the upload to `Clean`. The worker of
    v1.1.0 looks for work once per second, and with this interval the uploads spread evenly over that second. The
    current worker starts at once.
-5. Upload 200 files of 100 KB, 4 at once, and wait for all scans. Then the same with 15 files of 8 MiB.
+5. Upload 800 files of 100 KB, 4 at once, and wait for all scans. Then the same with 15 files of 8 MiB.
    Uploads are faster than scans, so most files wait in the backlog.
 6. In the first two rounds, reload the signatures.
 

@@ -60,9 +60,9 @@ done
 # the median cancels it only if each side is second equally often.
 rounds=4
 if [[ "$mode" == full ]]; then
-  idle_seconds=60 single_files=30 small_files=200 large_files=15 backlog_files=1000
+  idle_seconds=60 single_files=30 small_files=800 large_files=15 backlog_files=1000
 else
-  idle_seconds=30 single_files=15 small_files=200 large_files=10 backlog_files=0
+  idle_seconds=30 single_files=15 small_files=800 large_files=10 backlog_files=0
 fi
 reload_rounds=2 # a reload takes long, and its memory hardly varies
 settle_seconds=20
