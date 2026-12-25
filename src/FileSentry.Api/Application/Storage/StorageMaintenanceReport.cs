@@ -8,14 +8,17 @@ public enum StorageMaintenanceOutcome
     // Also the value until the run ends, so that a forgotten case never looks like a good run.
     Failed = 0,
 
-    // Everything was checked. The circuit breaker can still have prevented removals.
+    // Everything was checked. The circuit breaker or a limit can still have prevented removals.
     Complete = 1,
 
     // A part was not checked.
     Incomplete = 2,
 
     // Another run holds the lock.
-    Skipped = 3
+    Skipped = 3,
+
+    // The API stopped during the run. The metrics count it as incomplete.
+    Stopped = 4
 }
 
 // Per-run counts of detected and resolved findings. Counters are 64-bit because the number of

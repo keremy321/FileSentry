@@ -35,8 +35,7 @@ public sealed class StorageMaintenanceRunner(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // A run stopped by the shutdown did not fail, but it did not check everything.
-            report.Outcome = StorageMaintenanceOutcome.Incomplete;
+            report.Outcome = StorageMaintenanceOutcome.Stopped;
             throw;
         }
         finally

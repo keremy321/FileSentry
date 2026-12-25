@@ -57,11 +57,12 @@ internal sealed class StorageMaintenanceRun
 
     public bool CleanRootVerified { get; set; }
 
-    // False if something was not checked, so that a finding of zero proves nothing.
+    // True if every area and every retained record went through the checking passes. A cleanup that
+    // reached its limit does not change that, because it only leaves expired items for a later run.
     public bool IsComplete =>
         TempRootVerified && QuarantineRootVerified && CleanRootVerified && !_leftUnchecked;
 
-    // For a pass that ends before it looked at everything.
+    // For a check that could not be made.
     public void MarkIncomplete() => _leftUnchecked = true;
 
     // Once an area fails verification or enumeration, every later pass of this run that

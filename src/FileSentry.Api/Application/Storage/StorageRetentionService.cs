@@ -136,7 +136,6 @@ public sealed class StorageRetentionService(
 
         if (selection.ExpiredCount > attempted)
         {
-            run.MarkIncomplete();
             logger.LogInformation(
                 "Storage maintenance pass {StorageArea} found {CandidateCount} expired temp files; {AttemptedCount} were checked in this run, and the others wait for a later run. CorrelationId={CorrelationId}",
                 StorageArea.Temp,
@@ -216,8 +215,6 @@ public sealed class StorageRetentionService(
                 if (await ApplyFailedScanRetentionAsync(run, candidate.Id, cutoff, cancellationToken)
                     && ++counted >= run.MaximumActionsPerPass)
                 {
-                    // Newer records may follow.
-                    run.MarkIncomplete();
                     return;
                 }
             }
@@ -300,12 +297,6 @@ public sealed class StorageRetentionService(
         if (expired.Count == 0)
         {
             return;
-        }
-
-        if (expired.Count == run.MaximumActionsPerPass)
-        {
-            // Newer records may follow.
-            run.MarkIncomplete();
         }
 
         Guid[] ids = [.. expired.Select(record => record.Id)];

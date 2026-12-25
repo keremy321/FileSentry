@@ -7,6 +7,7 @@ using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Telemetry;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using static FileSentry.IntegrationTests.StorageMaintenanceTestContext;
 
@@ -69,9 +70,9 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
     }
 
     [Theory]
-    [InlineData(false, "failed", 0)]
-    [InlineData(true, "incomplete", 1)]
-    public async Task InterruptedRun_CountsOnlyWhatItRemoved(bool shutdown, string outcome, int findings)
+    [InlineData(false, "failed")]
+    [InlineData(true, "incomplete")]
+    public async Task InterruptedRun_CountsOnlyWhatItRemoved(bool shutdown, string outcome)
     {
         // The temp pass removes this file before the records pass ends.
         string temp = WriteFile(_context.NewTempPath(), 4, Old);
@@ -100,19 +101,21 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
         Assert.False(File.Exists(temp));
         Assert.Equal([$"enforce {outcome}"], metrics.Runs);
         Assert.Equal(new Dictionary<string, long> { ["expired_temp_file"] = 1 }, metrics.Resolved);
-        Assert.Equal(findings, metrics.ReadFindings().Count);
+        Assert.Empty(metrics.ReadFindings());
         Assert.Null(metrics.ReadLastComplete());
     }
 
     [Fact]
     public async Task UnverifiableArea_MakesTheRunIncomplete()
     {
-        using WebApplicationFactory<Program> host = _context.WithInterceptors();
+        var clock = new AdjustableTimeProvider();
+        using WebApplicationFactory<Program> host = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(clock)));
         using var metrics = new Recorder(host);
         await _context.EnforceAsync(services: host.Services);
         long? lastComplete = metrics.ReadLastComplete();
         Assert.NotNull(lastComplete);
-        await Task.Delay(TimeSpan.FromSeconds(1.1));
+        clock.Offset = TimeSpan.FromHours(1);
 
         string moved = factory.CleanRootPath + "-moved";
         Directory.Move(factory.CleanRootPath, moved);
@@ -130,11 +133,16 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
         Assert.Equal(lastComplete, metrics.ReadLastComplete());
     }
 
+    // Expired items that wait for a later run were found, so everything was checked.
     [Theory]
-    [InlineData("expired_temp_file", 2)]
-    [InlineData("expired_failed_scan", 1)]
-    [InlineData("expired_deleted_record", 1)]
-    public async Task ReachedLimit_MakesTheRunIncomplete(string finding, int detected)
+    [InlineData(StorageMaintenanceMode.Enforce, "expired_temp_file", 2)]
+    [InlineData(StorageMaintenanceMode.Enforce, "expired_failed_scan", 1)]
+    [InlineData(StorageMaintenanceMode.Enforce, "expired_deleted_record", 1)]
+    [InlineData(StorageMaintenanceMode.ReportOnly, "expired_temp_file", 2)]
+    [InlineData(StorageMaintenanceMode.ReportOnly, "expired_failed_scan", 1)]
+    [InlineData(StorageMaintenanceMode.ReportOnly, "expired_deleted_record", 1)]
+    public async Task ReachedCleanupLimit_IsVisibleInACompleteRun(
+        StorageMaintenanceMode mode, string finding, int detected)
     {
         await CreateFindingsAsync();
         await CreateFindingsAsync();
@@ -150,17 +158,18 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
         using var metrics = new Recorder(host);
 
         // Only one cleanup has something to do.
-        await _context.EnforceAsync(options =>
+        await _context.RunAsync(mode, options =>
         {
             options.MaximumActionsPerPass = 1;
             options.ScanFailedRetentionDays = finding == "expired_failed_scan" ? 1 : 0;
             options.DeletedRecordRetentionDays = finding == "expired_deleted_record" ? 1 : 0;
         }, host.Services);
 
-        Assert.Equal(["enforce incomplete"], metrics.Runs);
+        bool enforce = mode == StorageMaintenanceMode.Enforce;
+        Assert.Equal([enforce ? "enforce complete" : "report_only complete"], metrics.Runs);
         Assert.Equal(detected, metrics.ReadFindings()[finding]);
-        Assert.Equal(1, metrics.Resolved[finding]);
-        Assert.Null(metrics.ReadLastComplete());
+        Assert.Equal(enforce ? 1 : 0, metrics.Resolved.GetValueOrDefault(finding));
+        Assert.NotNull(metrics.ReadLastComplete());
     }
 
     [Fact]
@@ -288,6 +297,13 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
 
     [GeneratedRegex("Storage maintenance run [0-9a-f]+ completed in .*")]
     private static partial Regex CompletedLine();
+
+    private sealed class AdjustableTimeProvider : TimeProvider
+    {
+        public TimeSpan Offset { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Offset;
+    }
 
     // Reads the metrics of one host. Listeners see the meters of all hosts in this process.
     private sealed class Recorder : IDisposable

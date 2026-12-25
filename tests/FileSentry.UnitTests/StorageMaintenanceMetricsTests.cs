@@ -24,6 +24,7 @@ public sealed class StorageMaintenanceMetricsTests : IDisposable
     ];
 
     private readonly ServiceProvider _services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    private readonly SettableTimeProvider _clock = new();
     private readonly FileSentryMeter _meter;
     private readonly StorageMaintenanceMetrics _metrics;
 
@@ -31,7 +32,7 @@ public sealed class StorageMaintenanceMetricsTests : IDisposable
     {
         _meter = new FileSentryMeter(_services.GetRequiredService<IMeterFactory>());
         _metrics = new StorageMaintenanceMetrics(
-            _meter, new FixedTimeProvider(), NullLogger<StorageMaintenanceMetrics>.Instance);
+            _meter, _clock, NullLogger<StorageMaintenanceMetrics>.Instance);
     }
 
     [Fact]
@@ -55,6 +56,7 @@ public sealed class StorageMaintenanceMetricsTests : IDisposable
     [Theory]
     [InlineData(StorageMaintenanceOutcome.Complete, "complete")]
     [InlineData(StorageMaintenanceOutcome.Incomplete, "incomplete")]
+    [InlineData(StorageMaintenanceOutcome.Stopped, "incomplete")]
     [InlineData(StorageMaintenanceOutcome.Skipped, "skipped")]
     [InlineData(StorageMaintenanceOutcome.Failed, "failed")]
     public void OnlyACompleteRunReportsZerosAndItsTime(StorageMaintenanceOutcome outcome, string name)
@@ -74,6 +76,55 @@ public sealed class StorageMaintenanceMetricsTests : IDisposable
         Assert.Equal(
             complete ? [$"last_complete {Now.ToUnixTimeSeconds()}"] : [],
             Read("filesentry.maintenance.last_complete"));
+    }
+
+    [Theory]
+    [InlineData(StorageMaintenanceOutcome.Stopped)]
+    [InlineData(StorageMaintenanceOutcome.Skipped)]
+    [InlineData(StorageMaintenanceOutcome.Failed)]
+    public void ARunThatDidNotReachItsEndKeepsTheFindingsOfTheLastOne(StorageMaintenanceOutcome outcome)
+    {
+        StorageMaintenanceReport finished = CreateReport(StorageMaintenanceOutcome.Incomplete);
+        finished.Detect(StorageFinding.OrphanedFile, 3);
+        _metrics.Record(finished);
+        StorageMaintenanceReport other = CreateReport(outcome);
+        other.Detect(StorageFinding.MissingBytes);
+
+        _metrics.Record(other);
+
+        Assert.Equal(["findings orphaned_file 3"], Read("filesentry.maintenance.findings"));
+    }
+
+    [Fact]
+    public void AnExportDuringRecordingNeverHasANewTimeWithOldFindings()
+    {
+        _metrics.Record(CreateReport(StorageMaintenanceOutcome.Complete));
+        var gauges = new List<string>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter == _meter.Meter && instrument.IsObservable)
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, _, _) =>
+        {
+            gauges.Add($"{ShortName(instrument.Name)} {value}");
+            if (gauges.Count == 1)
+            {
+                // Another run ends between the first and the second gauge.
+                _clock.Now += TimeSpan.FromHours(1);
+                StorageMaintenanceReport next = CreateReport(StorageMaintenanceOutcome.Complete);
+                next.Detect(StorageFinding.UnverifiableRoot, 7);
+                _metrics.Record(next);
+            }
+        });
+        listener.Start();
+
+        listener.RecordObservableInstruments();
+
+        Assert.Equal([$"last_complete {Now.ToUnixTimeSeconds()}", "findings 7"], gauges.Take(2));
     }
 
     // The SDK must not repeat a value that the gauge no longer has.
@@ -203,8 +254,10 @@ public sealed class StorageMaintenanceMetricsTests : IDisposable
         }
     }
 
-    private sealed class FixedTimeProvider : TimeProvider
+    private sealed class SettableTimeProvider : TimeProvider
     {
+        public DateTimeOffset Now { get; set; } = StorageMaintenanceMetricsTests.Now;
+
         public override DateTimeOffset GetUtcNow() => Now;
     }
 }

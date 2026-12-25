@@ -22,7 +22,7 @@ public sealed class StorageMaintenanceMetrics
     private readonly Counter<long> _resolved;
 
     // A report does not change after its run, so the gauge reads it without a lock.
-    private volatile StorageMaintenanceReport? _lastChecked;
+    private volatile StorageMaintenanceReport? _lastFinished;
     private long _lastCompleteUnixSeconds;
 
     public StorageMaintenanceMetrics(
@@ -41,8 +41,10 @@ public sealed class StorageMaintenanceMetrics
                 HistogramBucketBoundaries = [0.1, 0.5, 1, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 14400]
             });
         _resolved = meter.Meter.CreateCounter<long>("filesentry.maintenance.resolved", "{finding}");
-        _ = meter.Meter.CreateObservableGauge("filesentry.maintenance.findings", ObserveFindings, "{finding}");
+        // Gauges are read in this order and written in the opposite one, so an export during Record never
+        // shows a new time with old findings.
         _ = meter.Meter.CreateObservableGauge("filesentry.maintenance.last_complete", ObserveLastComplete, "s");
+        _ = meter.Meter.CreateObservableGauge("filesentry.maintenance.findings", ObserveFindings, "{finding}");
     }
 
     // Called once for each run, however it ended. It never throws, so it cannot change the result.
@@ -50,14 +52,15 @@ public sealed class StorageMaintenanceMetrics
     {
         try
         {
+            // Only a run that reached its end has a log line.
+            if (report.Outcome is StorageMaintenanceOutcome.Complete or StorageMaintenanceOutcome.Incomplete)
+            {
+                _lastFinished = report;
+            }
+
             if (report.Outcome == StorageMaintenanceOutcome.Complete)
             {
                 Volatile.Write(ref _lastCompleteUnixSeconds, _timeProvider.GetUtcNow().ToUnixTimeSeconds());
-            }
-
-            if (report.Outcome is StorageMaintenanceOutcome.Complete or StorageMaintenanceOutcome.Incomplete)
-            {
-                _lastChecked = report;
             }
 
             var outcome = new KeyValuePair<string, object?>(OutcomeAttribute, GetName(report.Outcome));
@@ -85,7 +88,7 @@ public sealed class StorageMaintenanceMetrics
     // Only a complete run proves that there is nothing, so otherwise a zero is left out.
     private IEnumerable<Measurement<long>> ObserveFindings()
     {
-        StorageMaintenanceReport? report = _lastChecked;
+        StorageMaintenanceReport? report = _lastFinished;
         return report is null
             ? []
             : Findings
@@ -113,7 +116,7 @@ public sealed class StorageMaintenanceMetrics
     private static string GetName(StorageMaintenanceOutcome outcome) => outcome switch
     {
         StorageMaintenanceOutcome.Complete => "complete",
-        StorageMaintenanceOutcome.Incomplete => "incomplete",
+        StorageMaintenanceOutcome.Incomplete or StorageMaintenanceOutcome.Stopped => "incomplete",
         StorageMaintenanceOutcome.Skipped => "skipped",
         StorageMaintenanceOutcome.Failed => "failed",
         _ => "other"
