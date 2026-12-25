@@ -497,13 +497,14 @@ So it is enough that uploads cannot pass the limit.
   the lock exclusively, and counts again. It then waits for all uploads that share the lock, sees their files,
   and commits alone, so the limit is exact. It never waits for the exclusive lock while it holds the shared
   one, because two such uploads would wait for each other. With the default of 100 connections and 1,000
-  files, this starts above 900 waiting files. A limit up to `max_connections` always uses the
-  exclusive lock.
+  files, this starts above 900 waiting files. There an upload can wait twice, first for the shared lock and
+  then for the exclusive one. A limit up to `max_connections` always uses only the exclusive lock.
 - **Why the lock comes last.** It then never covers the flush of the quarantine directory or the other checks. The
   price is that an upload that is rejected here was already stored once.
 - **A process that stops while it holds the lock.** From the check on, PostgreSQL ends the transaction if
-  the API sends nothing for 10 seconds. The upload fails with `500` and its files are removed when the process
-  continues, or by maintenance.
+  the API sends nothing for 10 seconds. If a frozen process has several uploads that already wait for the
+  exclusive lock, each of them gets it in turn and holds it for up to 10 seconds. These uploads fail with `500`,
+  and their files are removed when the process continues, or by maintenance.
 - **Cost.** One round trip before the body, one at the commit, and one more close to the limit. A count is
   one statement over the existing indexes on `Status`. It stops at the limit, so it reads at most that many
   entries of waiting files, and at the commit also the upload's own. Other plans are switched off for this

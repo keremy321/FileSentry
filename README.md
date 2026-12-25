@@ -403,7 +403,8 @@ rejected with `500`. An installation that already has more waiting files starts 
 off, and accepts uploads once it is below the limit. The API logs a warning at most every 10 minutes
 while it rejects uploads for this reason.
 
-All owners share the limit, so one busy owner can use it up for the others. See the
+If several API processes use one database, give all of them the same limit. Otherwise the highest one
+applies. All owners share the limit, so one busy owner can use it up for the others. See the
 [threat model](docs/threat-model.md). Without the limit, uploads continue until a quota or the disk is
 full, and every new file waits longer.
 

@@ -453,7 +453,7 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
     [Fact]
     public async Task UploadThatStopsBeforeItsCommit_BlocksOthersOnlyForAShortTime_AndLeavesNothing()
     {
-        var pause = new PausedUploadCommits();
+        var pause = new PausedUploadCommits(keepTimeout: true);
         using WebApplicationFactory<Program> stopped = CreateHost(limit: 1, interceptors: pause);
         using WebApplicationFactory<Program> running = CreateHost(limit: 1);
         using HttpClient stoppedClient = _context.CreateClient(stopped);
@@ -888,7 +888,7 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
         await session.ScalarAsync<int>("SELECT current_setting('max_connections')::int");
 
     // Holds every upload directly before its COMMIT, with all its locks.
-    private sealed class PausedUploadCommits : DbTransactionInterceptor
+    private sealed class PausedUploadCommits(bool keepTimeout = false) : DbTransactionInterceptor
     {
         private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _waiting;
@@ -905,6 +905,15 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
         {
             if (CommitFaultInterceptor.FindUploadFileId(eventData.Context) is not null)
             {
+                // PostgreSQL would end a paused transaction after 10 seconds, too early on a slow machine.
+                if (!keepTimeout)
+                {
+                    await using DbCommand command = transaction.Connection!.CreateCommand();
+                    command.Transaction = transaction;
+                    command.CommandText = "SET LOCAL idle_in_transaction_session_timeout = 0";
+                    await command.ExecuteNonQueryAsync(CancellationToken.None);
+                }
+
                 Interlocked.Increment(ref _waiting);
                 await _released.Task.WaitAsync(TimeSpan.FromSeconds(60), CancellationToken.None);
             }

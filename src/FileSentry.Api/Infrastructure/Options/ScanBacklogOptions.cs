@@ -7,7 +7,8 @@ public sealed class ScanBacklogOptions
     // The only place that sets the default: Compose passes an unset value on as empty.
     public const int DefaultMaximumWaitingFiles = 1000;
 
-    // The check reads up to this many index entries twice per upload, so it stays bounded.
+    // An upload counts the waiting files twice, and close to the limit three times. Each count reads at
+    // most about this many index entries, so its cost stays bounded.
     public const int LargestMaximumWaitingFiles = 100_000;
 
     // Files of all owners that may wait for a scan, a repeated scan, or a promotion. Empty means

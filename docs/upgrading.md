@@ -33,6 +33,10 @@ These limits are new and apply as soon as the new version starts:
 The README explains them under [Storage quotas](../README.md#storage-quotas),
 [Storage capacity](../README.md#storage-capacity), and [Scan backlog](../README.md#scan-backlog).
 
+If you lower `ScannerWorker:MaximumAttempts`, files that already used up the new number of attempts fail
+finally. This is permanent: a higher number later does not plan them again, and failed-scan retention can
+delete them if maintenance runs in `Enforce` mode.
+
 The Docker volumes must be on a filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS. This is
 normal for Docker on Linux. Without hard links, clean files end as `ScanFailed` or keep waiting. If the
 filesystem cannot flush files and directories (`fsync`), every upload is rejected. File locks (`flock`)
