@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
@@ -426,7 +427,44 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
         new DirectoryInfo(root)
             .EnumerateFileSystemInfos()
             .Select(info => info.Name)
+            .Where(name => name != StorageMarker.FileName)
             .ToHashSet(StringComparer.Ordinal);
+
+    // The full paths of all files except the marker of the storage identity.
+    public static string[] StoredFiles(string root) =>
+        [.. Directory.GetFiles(root).Where(path => Path.GetFileName(path) != StorageMarker.FileName)];
+
+    // The same with directories and links.
+    public static string[] StoredEntries(string root) =>
+        [.. Directory.GetFileSystemEntries(root).Where(path => Path.GetFileName(path) != StorageMarker.FileName)];
+
+    // A host whose storage gate the test controls. The gate exists once the host has started.
+    public static WebApplicationFactory<Program> WithControlledGate(
+        WebApplicationFactory<Program> factory,
+        out Func<ControlledStorageGate> gate)
+    {
+        WebApplicationFactory<Program> host = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+                services.AddSingleton<StorageIdentityGate, ControlledStorageGate>()));
+        gate = () => (ControlledStorageGate)host.Services.GetRequiredService<StorageIdentityGate>();
+        return host;
+    }
+
+    // Gives another storage root the markers of the test installation, because all hosts of a test
+    // class share one database.
+    public static void MarkStorage(AuthenticationApiFactory factory, string root)
+    {
+        foreach (string area in new[] { factory.TempRootPath, factory.QuarantineRootPath, factory.CleanRootPath })
+        {
+            string directory = Path.Combine(root, Path.GetFileName(area));
+            Directory.CreateDirectory(directory);
+            string marker = Path.Combine(directory, StorageMarker.FileName);
+            if (!File.Exists(marker))
+            {
+                File.Copy(Path.Combine(area, StorageMarker.FileName), marker);
+            }
+        }
+    }
 
     // Linux only: the number of descriptors of this process that refer to the path, which
     // distinguishes "writer and lease open" from "only the lease open".
@@ -592,6 +630,11 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
     {
         foreach (FileSystemInfo entry in new DirectoryInfo(root).EnumerateFileSystemInfos())
         {
+            if (entry.Name == StorageMarker.FileName)
+            {
+                continue;
+            }
+
             if (entry is DirectoryInfo directory && entry.LinkTarget is null)
             {
                 RestoreDirectoryMode(directory.FullName);
@@ -837,5 +880,37 @@ internal sealed class GatedContent : HttpContent
     {
         length = 0;
         return false;
+    }
+}
+
+// The real gate, plus a callback directly after each check: what it changes is noticed only by the next one.
+// Bypassed, it stands for the moment between a check and the next access, so a test still reaches the code
+// behind the gate with storage that is wrong.
+internal sealed class ControlledStorageGate(
+    StoragePathProvider storagePaths,
+    RepeatedWarningFilter warningFilter,
+    ILogger<StorageIdentityGate> logger)
+    : StorageIdentityGate(storagePaths, warningFilter, logger)
+{
+    public Action? BeforeCheck { get; set; }
+
+    public Action? AfterCheck { get; set; }
+
+    public bool IsBypassed { get; set; }
+
+    public int Checks { get; set; }
+
+    public override bool IsVerified()
+    {
+        if (IsBypassed)
+        {
+            return true;
+        }
+
+        Checks++;
+        BeforeCheck?.Invoke();
+        bool isVerified = base.IsVerified();
+        AfterCheck?.Invoke();
+        return isVerified;
     }
 }

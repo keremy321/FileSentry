@@ -185,7 +185,7 @@ public sealed class UploadLimitTests(AuthenticationApiFactory factory) : IAsyncL
         try
         {
             await WaitUntilAsync(
-                () => new DirectoryInfo(factory.TempRootPath).EnumerateFiles().Any(file => file.Length > 0),
+                () => StoredFiles(factory.TempRootPath).Select(path => new FileInfo(path)).Any(file => file.Length > 0),
                 "the upload is writing its temp file");
 
             time.Fire();
@@ -232,7 +232,7 @@ public sealed class UploadLimitTests(AuthenticationApiFactory factory) : IAsyncL
             await stalled.Sent.WaitAsync(TimeSpan.FromSeconds(20));
             // Only the lease handle is left once the file part is complete and its writer closed.
             await WaitUntilAsync(
-                () => new DirectoryInfo(factory.TempRootPath).EnumerateFiles()
+                () => StoredFiles(factory.TempRootPath).Select(path => new FileInfo(path))
                     .Any(file => file.Length == size && CountOpenHandles(file.FullName) == 1),
                 "the file part was received");
 
@@ -308,7 +308,7 @@ public sealed class UploadLimitTests(AuthenticationApiFactory factory) : IAsyncL
             await _context.UploadAsync(client, await _context.CreateOwnerAsync(), pdf);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        string stored = Assert.Single(Directory.GetFiles(factory.QuarantineRootPath));
+        string stored = Assert.Single(StoredFiles(factory.QuarantineRootPath));
         Assert.Equal(SHA256.HashData(pdf), SHA256.HashData(await File.ReadAllBytesAsync(stored)));
     }
 
@@ -346,7 +346,7 @@ public sealed class UploadLimitTests(AuthenticationApiFactory factory) : IAsyncL
         try
         {
             await WaitUntilAsync(
-                () => new DirectoryInfo(factory.TempRootPath).EnumerateFiles().Any(file => file.Length > 0),
+                () => StoredFiles(factory.TempRootPath).Select(path => new FileInfo(path)).Any(file => file.Length > 0),
                 "the upload is writing its temp file");
 
             time.Fire();

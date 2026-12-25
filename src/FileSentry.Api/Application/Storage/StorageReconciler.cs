@@ -556,6 +556,12 @@ public sealed class StorageReconciler(
             return;
         }
 
+        if (run.Enforce
+            && (!await run.IsStorageVerifiedAsync(dbContext, cancellationToken) || !run.VerifyArea(area)))
+        {
+            return;
+        }
+
         run.DetectObject(
             finding,
             area,

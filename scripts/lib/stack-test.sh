@@ -367,9 +367,12 @@ check_ownership() {
   done
 }
 
+check_storage_maintenance() { expect_findings none; }
+
+# Usage: expect_findings <findings>
 # A run starts right after the API starts, because the override removes the delay. The start and
 # the end must have the same id, because the log can also show the end of the run before the restart.
-check_storage_maintenance() {
+expect_findings() {
   local since deadline=$((SECONDS + 60)) log_lines="" run
   run='run ([0-9a-f]+) started in ReportOnly mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([^[:space:]]+)'
   since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
@@ -379,7 +382,8 @@ check_storage_maintenance() {
     sleep 1
     log_lines="$("${compose[@]}" logs --no-color --no-log-prefix --since "$since" api | grep 'Storage maintenance run' || true)"
   done
-  [[ "${BASH_REMATCH[2]}" == none ]] || fail "Storage maintenance reported findings: ${BASH_REMATCH[2]}"
+  [[ "${BASH_REMATCH[2]}" == "$1" ]] \
+    || fail "Storage maintenance reported the findings '${BASH_REMATCH[2]}' instead of '$1'."
   find_api_port
   wait_until_ready
 }
@@ -443,7 +447,7 @@ back_up() {
     sh -c 'pg_dump --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --format custom' \
     > "$backup/database.dump"
   "${compose[@]}" run --rm --no-deps -T --entrypoint tar api \
-    --create --directory /var/lib/filesentry quarantine clean \
+    --create --directory /var/lib/filesentry --exclude='*.tmp' quarantine clean temp \
     > "$backup/files.tar" 2> "$work_dir/run.log" || { cat "$work_dir/run.log" >&2; fail "The files could not be saved."; }
   "${compose[@]}" exec -T postgresql pg_restore --list < "$backup/database.dump" > /dev/null
   tar --list --file "$backup/files.tar" > /dev/null

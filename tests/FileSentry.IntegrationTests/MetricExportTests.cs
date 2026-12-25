@@ -182,7 +182,10 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
         }
 
         var metrics = new OtlpMetrics(Assert.Single(receiver.Requests).Body);
-        Assert.Empty(Assert.Single(metrics.Points, point => point.Name == "db.client.operation.failed").Attributes);
+        // Npgsql counts its own failed commands with a unit, for example a query that the end of the host cancels.
+        Assert.Empty(Assert.Single(
+            metrics.Points,
+            point => point is { Name: "db.client.operation.failed", Unit: "" }).Attributes);
         Assert.DoesNotContain(
             "unlisted", Encoding.UTF8.GetString(receiver.Requests[0].Body), StringComparison.Ordinal);
     }

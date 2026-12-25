@@ -114,6 +114,11 @@ public sealed class StorageRetentionService(
         foreach (StorageEntry candidate in selection.OldestCandidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!run.VerifyArea(StorageArea.Temp))
+            {
+                return Task.CompletedTask;
+            }
+
             attempted++;
             if (ProcessTempCandidate(run, candidate) && ++counted >= run.MaximumActionsPerPass)
             {
@@ -306,6 +311,11 @@ public sealed class StorageRetentionService(
         if (!run.Enforce)
         {
             await transaction.RollbackAsync(CancellationToken.None);
+            return;
+        }
+
+        if (!await run.IsStorageVerifiedAsync(dbContext, cancellationToken))
+        {
             return;
         }
 
@@ -564,6 +574,10 @@ public sealed class StorageRetentionService(
             newStatus: FileRecordStatus.Deleted,
             failureCode: failureCode);
         await dbContext.SaveChangesAsync(cancellationToken);
+        if (!await run.IsStorageVerifiedAsync(dbContext, cancellationToken))
+        {
+            return false;
+        }
 
         RemovalOutcome removal = RemoveObservedBytes(
             run,

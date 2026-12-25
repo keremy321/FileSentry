@@ -41,6 +41,7 @@ internal sealed partial class ApiProcess : IAsyncDisposable
         }
 
         start.Environment["Storage__RootPath"] = _storageRoot;
+        StorageMaintenanceTestContext.MarkStorage(factory, _storageRoot);
         start.Environment["ScannerWorker__Enabled"] = "false";
         start.Environment["StorageMaintenance__Enabled"] = "false";
         foreach ((string key, string value) in environment)

@@ -24,6 +24,7 @@ namespace FileSentry.Api.Application.Files;
 public sealed class FileIngestionService(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     FileFormatValidator formatValidator,
     AuditEventWriter auditWriter,
     StorageQuotaService quotaService,
@@ -59,6 +60,9 @@ public sealed class FileIngestionService(
         // Held longer than everything below, so an owner's reservations never exceed the limit.
         using RateLimitLease uploadSlot = ownerUploads.TryAcquire(ownerId)
             ?? throw TooManyConcurrentUploads(ownerId, correlationId);
+
+        // Before the body is read and before anything is written.
+        EnsureStorageIsVerified();
 
         // The temp name is registered before its file exists and released only after the file
         // has been deleted, so temp retention never treats this upload as abandoned.
@@ -157,6 +161,9 @@ public sealed class FileIngestionService(
             // only while the file lock is held.
             measurement?.Enter(UploadStep.Store);
             await storedUpload.PublishAsync(cancellationToken);
+            // Receiving the body can take minutes. The upload is accepted only if the storage that now has
+            // its bytes is the storage of this installation.
+            EnsureStorageIsVerified();
             measurement?.Enter(UploadStep.Commit);
             TryReleaseTempFile(tempUpload);
             auditWriter.Add(
@@ -257,6 +264,19 @@ public sealed class FileIngestionService(
             // the reservation ends, because an unfinished copy uses space until it is closed.
             storedUpload?.Dispose();
             tempUpload.Dispose();
+        }
+    }
+
+    private void EnsureStorageIsVerified()
+    {
+        if (!storageIdentity.IsVerified())
+        {
+            throw new FileIngestionException(
+                StatusCodes.Status503ServiceUnavailable,
+                StorageIdentityGate.ErrorCode,
+                StorageIdentityGate.ErrorTitle,
+                StorageIdentityGate.ErrorDetail,
+                StorageIdentityGate.RetryAfterSeconds);
         }
     }
 

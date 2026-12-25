@@ -79,6 +79,103 @@ data/
 Paths combine those roots only with generated names. Original filenames are safe
 display/download metadata. Storage is not exposed by static-file middleware.
 
+### Storage identity
+
+A wrong or empty volume must never look like the storage of this installation. The table `StorageIdentities`
+holds one row with a random installation ID, and each area holds the file `.filesentry-storage` with the
+format version, the name of the area, and the same ID. `StorageIdentityStartup` compares them after the
+configuration is validated and before anything else uses storage. `StorageIdentityPolicy` decides for each area:
+
+| ID in the database | Marker | Stored files | Result |
+|---|---|---|---|
+| Cannot be read | any | not asked | Uncertain |
+| any | Cannot be read, a link, not a regular file, or invalid | not asked | Uncertain |
+| any | Of another installation or another area | not asked | Mismatch |
+| None | Any valid marker | not asked | Mismatch, because the ID is always stored first |
+| Stored | Matches | not asked | Start |
+| Stored, all markers were created once | Missing | not asked | Mismatch |
+| None, or creation not finished | Missing | The database lists none for this area, or one was found | Create the marker |
+| None, or creation not finished | Missing | Some are listed, and none was found | Mismatch |
+| None, or creation not finished | Missing | One could not be checked, and none was found | Uncertain |
+
+The API starts only if no area is a mismatch or uncertain. Both stop the start, with different messages that
+name the area but no path or ID. A refused start changes nothing. Only the first start looks for stored files: at
+most 500 records of each area in the order of their random IDs, until one file is found. The database lists no temp
+files, so a wrong `temp` volume without a marker cannot be noticed at the first start.
+
+**First start.** Under a PostgreSQL advisory lock, so that several API processes do this one after the other:
+
+1. check all areas;
+2. commit the ID;
+3. create the missing markers. Each is written and flushed without a name, then gets its name in one step that never
+   replaces anything, then the directory is flushed. Without hard links or unnamed files, a temporary file is renamed;
+4. read all markers again;
+5. commit `MarkersCreatedAtUtc`.
+
+| Crash after step | What is left | Next start |
+|---|---|---|
+| 1 | Nothing | Starts from the beginning |
+| 2 | The ID without markers | Same check, also for stored files, then creates the markers |
+| 3, partly | The ID and complete markers in some areas | Creates the others |
+| 3 or 4 | The ID and all markers | Commits step 5 |
+| 5 | Everything | Normal start |
+
+**While the API runs,** `StorageIdentityGate` reads all three markers again:
+
+- before an upload is received, and after its bytes went to quarantine, directly before its commit;
+- before a download opens its file, and before a delete removes bytes;
+- before each step of the worker, after a claim, before a promotion, and before it removes the original;
+- before a maintenance run, before each of its passes, and before each removal.
+
+There is no stored result that could become old, and work continues once the markers match again. The worker asks
+again after its usual delay of at most 10 seconds. Requests get `503 STORAGE_NOT_VERIFIED`.
+
+The database can be replaced too, for example by a restore while the API runs. So `StorageUseLock` reads the ID from the
+database again every 10 seconds, and only this check opens the gate again after it found another ID. Whatever removes files
+or gives a file its final result does not wait for that and does not use what other checks found. It
+reads the ID after it read the record on which it acts, in the same transaction, so the record is from the database of this
+installation:
+
+- maintenance before a run, before each pass, and in Enforce before each removal in quarantine and clean storage and before
+  it deletes records. Removals in `temp` do not depend on records, so they rely on the check before the pass;
+- an owner's delete, and the removal of infected bytes;
+- the worker before a promotion, before it removes the original, and before a file counts as missing.
+
+Each check is one query of a table with one row. After bytes of an owner's delete or of an infected file were removed, the markers are read
+once more before the record says so and the quota is released.
+
+A volume that is replaced between the check and the next access is noticed by the next check only. A file that is already open stays
+readable. If a volume is replaced while an upload is received, its bytes can be written to the wrong volume, but the
+upload is not accepted and removes them again. If it is replaced after the write, they can stay in the old volume
+without a record, like after a crash.
+
+Readiness does not include the storage identity. The log repeats the problem at most every 10 minutes.
+
+The API needs the database at the start for this. If it cannot be used, the API logs this and stops, and the restart
+policy starts it again.
+
+**Accepting storage on purpose.** `StorageAcceptCommand` runs with `--accept-storage` in the same image, like
+`--migrate`. No setting turns the check off, and no start accepts other storage by itself. The command:
+
+- needs the lock `StorageLockKeys.StorageUseKey` exclusively. Every API process holds it shared, on a connection of its
+  own, from its start to its end (`StorageUseLock`). So the command does not run next to an API, and no API starts
+  while it runs;
+- cannot notice an API whose lock connection ended, for example because PostgreSQL restarted. The API checks the connection
+  every 10 seconds, and waits at most 10 seconds for an answer. So uploads and downloads can continue for up to about 20
+  seconds, and an upload that is accepted in that time can be missing afterwards. Then all file operations stop until the API
+  has the lock again. Each check also compares `MarkersCreatedAtUtc`, which every acceptance changes. So storage that was accepted
+  next to a running API stays closed for it until a restart. Everything that removes files compares it too and does not
+  depend on this time;
+- shows the state of each area, and writes only with a code. The code is derived from the installation ID and the
+  markers it found, so it is refused for another installation or after the volumes changed. It also contains the time
+  of the last acceptance, so each code works once;
+- refuses `Enforce`, because maintenance could then delete files that the database does not know;
+- commits the audit event `StorageAccepted` first, then replaces the markers one by one, each with one rename. After a
+  crash some areas are still refused, and the command can run again. Without differences it changes nothing.
+
+The markers detect mistakes with volumes. They do not protect against someone who can write to private
+storage, and they do not detect a database and files from different backups of the same installation.
+
 ### Storage maintenance
 
 A second `BackgroundService` runs `StorageMaintenanceRunner` on an interval. A run
@@ -118,8 +215,8 @@ check. `StorageMaintenanceState`, a singleton, keeps the position in memory:
   time in total. The first characters of a name decide its part, so every entry belongs to exactly one;
 - the temp pass always runs completely, in the first run of a check, and the purge is one transaction.
 
-An error, a stopped run, or an area that cannot be verified discards the state. A run that is skipped
-because another process holds the lock keeps it. The state allows no removal, so runs of other processes
+An error, a stopped run, storage that is not verified, or an area that cannot be verified discards the state. A
+run that is skipped because another process holds the lock keeps it. The state allows no removal, so runs of other processes
 in between are harmless: each removal follows the checks under locks described below, with
 the time stamps of the current run.
 
@@ -132,9 +229,8 @@ candidates of both listings are removed, if the second count is within the limit
 candidates at the moment between the two listings, and the second one counted every
 candidate of that moment that was still there. This is the same guarantee as with one uninterrupted listing.
 
-Roots are verified at the start of each run. Orphan removals re-verify their area immediately before
-each removal, and failed-scan retention re-verifies both areas before and after it; temp
-removals rely on the start-of-run verification. An area whose enumeration fails is
+Roots are verified at the start of each run. Temp and orphan removals re-verify their area immediately before
+each removal, and failed-scan retention re-verifies both areas before and after it. An area whose enumeration fails is
 excluded from the rest of the run. A missing parent directory, or a parent that is a
 link, never counts as confirmed absence. This applies to owner deletion and to
 infected cleanup as well.

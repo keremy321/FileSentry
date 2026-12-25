@@ -433,12 +433,12 @@ public sealed class ActiveUploadMaintenanceTests(AuthenticationApiFactory factor
         await WaitUntilAsync(
             () =>
             {
-                string[] files = Directory.GetFiles(factory.TempRootPath);
+                string[] files = StoredFiles(factory.TempRootPath);
                 found = files.Length == 1 && ready(files[0]) ? files[0] : null;
                 return found is not null;
             },
             "the upload's temp file reached the expected state",
-            () => string.Join(",", Directory.GetFiles(factory.TempRootPath).Select(path =>
+            () => string.Join(",", StoredFiles(factory.TempRootPath).Select(path =>
                 $"length {new FileInfo(path).Length}, handles {CountOpenHandles(path)}")));
         return found!;
     }

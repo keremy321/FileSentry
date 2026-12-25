@@ -420,6 +420,22 @@ applies. All owners share the limit, so one busy owner can use it up for the oth
 [threat model](docs/threat-model.md). Without the limit, uploads continue until a quota or the disk is
 full, and every new file waits longer.
 
+### Storage identity
+
+A wrong or empty volume must not look like the storage of this installation. The database holds a random ID, and
+`temp`, `quarantine`, and `clean` each hold a small file `.filesentry-storage` with the same ID. The first start
+creates them. After that:
+
+- the API does not start if a marker is missing, belongs to another installation or area, or cannot be read;
+- while it runs, it checks the markers before each use of storage. If one is wrong, uploads, downloads, and
+  deletions return `503` with `STORAGE_NOT_VERIFIED`, an upload with `Retry-After`. Scans and maintenance stop, and
+  nothing is deleted or changed. Work continues when the right volume is back.
+
+No setting turns this off. The one-time command `--accept-storage` accepts other storage on purpose, for example after
+a volume was lost. The [backup and restore guide](docs/backup-restore.md#a-volume-is-lost) explains when to use it, and
+how to move a volume. The markers do not notice a database and files from different backups of the same installation;
+storage maintenance reports those differences.
+
 ### Storage maintenance
 
 An in-process background service reconciles PostgreSQL records with the stored bytes
@@ -499,8 +515,7 @@ retention period you enabled:
   The removal is audited as `FailedScanRetentionDeleted`. Bytes that are missing
   from their own area stay charged and are reported, even when a duplicate exists
   elsewhere, so an unmounted or empty replacement volume cannot release quota.
-  Without a volume-identity check, only a replacement volume holding the identical
-  content at the same generated name would go unnoticed. The owner can still delete
+  A replacement volume is also noticed by its [marker](#storage-identity). The owner can still delete
   such a record. Retention passes over records that are missing, mismatched,
   unverifiable, or locked, so they never block newer ones. `MaximumActionsPerPass`
   limits removal attempts, not inspections; a removal that fails part way still
@@ -695,7 +710,8 @@ Core backend are documented in [examples/README.md](examples/README.md).
 - Upload correlation is persisted so background scan events remain connected after
   restarts.
 - PostgreSQL audit events cover accepted uploads, scan start/outcomes, malware
-  detection, failed scans, downloads, and deletes.
+  detection, failed scans, downloads, deletes, removals by storage maintenance, and storage
+  that an operator accepted.
 - Audit fields are strictly controlled and contain no bytes, passwords, JWTs,
   arbitrary client objects, or raw malware.
 - Authentication defaults to 10 attempts per 60-second fixed window per client
@@ -746,7 +762,7 @@ workflow uses `pull_request_target` or repository secrets.
 | `codeql.yml` | CodeQL C# `security-extended` analysis built with the pinned SDK, on pushes, pull requests, and weekly. |
 | `release-candidate.yml` | A dry run of the container release for pull requests that change the release files: tests of the release scripts, one image build, scan, SBOM, and a publication to a local registry. The owner can also start it by hand to publish a release candidate. |
 | `release.yml` | Runs only for `v*` tags. Promotes the verified candidate of the tagged commit and creates a draft release. See [Releasing](docs/releasing.md). |
-| `upgrade.yml` | Installs v1.0.0 and, in a second job, v1.1.0, follows `docs/upgrading.md`, checks the data, and rolls back. A third job restores a backup of the current version, following `docs/backup-restore.md`. Runs weekly, on demand, and when related files change. |
+| `upgrade.yml` | Installs v1.0.0 and, in a second job, v1.1.0, follows `docs/upgrading.md`, checks the data, and rolls back. A third job restores a backup of the current version, following `docs/backup-restore.md`, and a fourth one starts it with wrong, moved, and lost volumes. Runs weekly, on demand, and when related files change. |
 | `nuget-preview.yml` | Tests the client package and publishes a preview after the owner approves. See [docs/releasing-client.md](docs/releasing-client.md). |
 
 Dependabot (`.github/dependabot.yml`) proposes weekly updates for NuGet, the .NET SDK,

@@ -23,7 +23,8 @@ public static class UploadOutcome
         "INVALID_MULTIPART", "FILE_REQUIRED", "MULTIPLE_FILES", "EMPTY_FILE", "FILE_TOO_LARGE",
         "UNSUPPORTED_EXTENSION", "INVALID_DOCX", "INVALID_FILE_SIGNATURE", "FILE_TYPE_MISMATCH",
         "UPLOAD_TIMEOUT", "UPLOAD_CONCURRENCY_LIMITED", "UPLOAD_RATE_LIMITED", "STORAGE_QUOTA_EXCEEDED",
-        "STORAGE_CAPACITY_EXCEEDED", "SCAN_BACKLOG_FULL", "UPLOAD_FAILED"
+        "STORAGE_CAPACITY_EXCEEDED", "SCAN_BACKLOG_FULL",
+        "STORAGE_NOT_VERIFIED", "UPLOAD_FAILED"
     }.ToFrozenDictionary(code => code, code => code.ToLowerInvariant(), StringComparer.Ordinal);
 
     public static string FromErrorCode(string code) => ErrorCodes.GetValueOrDefault(code, Other);

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Scanning;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
@@ -315,6 +316,7 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
         var workflow = new FileScanWorkflowService(
             dbContext,
             storagePaths,
+            scope.ServiceProvider.GetRequiredService<StorageIdentityGate>(),
             scope.ServiceProvider.GetRequiredService<StorageCapacityGuard>(),
             scope.ServiceProvider.GetRequiredService<AuditEventWriter>(),
             Options.Create(workerOptions ?? CreateWorkerOptions()),
@@ -329,6 +331,7 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
                 new RepeatedWarningFilter(effectiveTimeProvider),
                 NullLogger<ClamAvAvailability>.Instance),
             storagePaths,
+            scope.ServiceProvider.GetRequiredService<StorageIdentityGate>(),
             Options.Create(CreateClamAvOptions()),
             NullLogger<FileScanProcessor>.Instance);
         return new ProcessorHarness(scope, workflow, processor);

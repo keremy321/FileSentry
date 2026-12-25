@@ -106,6 +106,7 @@ public static class StorageInspector
     // Enumeration failures propagate so the whole area is skipped; a failure reading one entry
     // marks only that entry unverifiable. Callers must not mutate the directory while
     // enumerating. An entry that the filter excludes costs no access to the entry itself.
+    // The marker of the storage identity is not a stored file, so it is never listed.
     public static IEnumerable<StorageEntry> EnumerateEntries(
         string root,
         Func<ReadOnlySpan<char>, bool>? includeName = null)
@@ -116,7 +117,8 @@ public static class StorageInspector
             EntryEnumerationOptions)
         {
             ShouldIncludePredicate = (ref FileSystemEntry entry) =>
-                includeName is null || includeName(entry.FileName)
+                !StorageMarker.IsMarkerName(entry.FileName)
+                && (includeName is null || includeName(entry.FileName))
         };
         foreach (FileSystemInfo info in entries)
         {
@@ -124,14 +126,17 @@ public static class StorageInspector
         }
     }
 
-    // Reads only the directory, not its entries.
+    // Reads only the directory, not its entries. Counts exactly the entries that EnumerateEntries lists.
     public static long CountEntries(string root, CancellationToken cancellationToken)
     {
         long count = 0;
         foreach (byte _ in new FileSystemEnumerable<byte>(
             root,
             (ref FileSystemEntry _) => 0,
-            EntryEnumerationOptions))
+            EntryEnumerationOptions)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) => !StorageMarker.IsMarkerName(entry.FileName)
+        })
         {
             cancellationToken.ThrowIfCancellationRequested();
             count++;
@@ -314,12 +319,17 @@ public static class StorageInspector
 
     // Facts about the entry itself, not about a link target. Linux only. Returns null when they
     // cannot be read, which includes a missing entry.
-    internal static StorageEntryFacts? DescribeEntry(string path)
+    internal static StorageEntryFacts? DescribeEntry(string path) => DescribePath(path, AtSymlinkNoFollow);
+
+    // The same facts about the target if the path is a link.
+    internal static StorageEntryFacts? DescribeTarget(string path) => DescribePath(path, flags: 0);
+
+    private static StorageEntryFacts? DescribePath(string path, int flags)
     {
         byte[] buffer = new byte[StatxBufferSize];
         try
         {
-            return Statx(AtFdCwd, path, AtSymlinkNoFollow, StatxFacts, buffer) == 0
+            return Statx(AtFdCwd, path, flags, StatxFacts, buffer) == 0
                 ? ReadFacts(buffer)
                 : null;
         }

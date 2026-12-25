@@ -24,10 +24,25 @@ public sealed class StorageTempRetentionTests : IDisposable
     private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
     private readonly StoragePathProvider _paths;
     private readonly StorageMaintenanceState _state = new();
+    private readonly StorageIdentityGate _gate;
 
-    public StorageTempRetentionTests() => _paths = new StoragePathProvider(
-        Options.Create(new StorageOptions { RootPath = _root }),
-        new TestHostEnvironment(Path.Combine(_root, "content")));
+    public StorageTempRetentionTests()
+    {
+        _paths = new StoragePathProvider(
+            Options.Create(new StorageOptions { RootPath = _root }),
+            new TestHostEnvironment(Path.Combine(_root, "content")));
+        _gate = new StorageIdentityGate(
+            _paths,
+            new RepeatedWarningFilter(TimeProvider.System),
+            NullLogger<StorageIdentityGate>.Instance);
+        var installationId = Guid.NewGuid();
+        foreach (StorageArea area in StorageIdentityPolicy.Areas)
+        {
+            StorageMarker.Create(_paths.GetAreaPath(area), area, installationId, StorageDisk.Default);
+        }
+
+        _gate.Open(new StorageInstallation(installationId, _now));
+    }
 
     [Fact]
     public async Task FilesThatFailBeyondTheAttemptLimit_DoNotStarveOthers()
@@ -148,6 +163,7 @@ public sealed class StorageTempRetentionTests : IDisposable
             new StorageMaintenanceCheck(),
             new StorageMaintenanceOptions { MaximumActionsPerPass = limit },
             _paths,
+            _gate,
             TimeProvider.System,
             NullLogger.Instance);
 

@@ -195,6 +195,7 @@ public sealed class ScanMetrics
         PromotionDeferral.FlushFailed => "flush_failed",
         PromotionDeferral.Unreadable => "unreadable",
         PromotionDeferral.Locked => "locked",
+        PromotionDeferral.StorageNotVerified => "storage_not_verified",
         _ => "other"
     };
 }
