@@ -130,18 +130,21 @@ runs each against v1.1.0 on GitHub machines, [before](https://github.com/keremy3
 | Upload, 4 at once, large files, median | +19.7 to +31.2%, **over the budget in one run** | +0.3 to +31.2%, median +28.3%, **over the budget in one run** | +30% |
 
 - **Restart.** The check took its connection from Entity Framework, which first built its complete model. Everything else waited
-  for this. Now the connection comes directly from the same pool, and the model is built after the start, as in v1.1.0. The rest
-  of the difference is mostly the check itself: a connection, the lock, and one query.
+  for this. Now the connection comes directly from the same pool, and the model is built after the start, as in v1.1.0. About
+  half of the rest existed before the check. The other half is the check itself: a connection, the lock, and one query.
 - **Large uploads.** Uploads themselves did not become slower. [With the worker switched off](https://github.com/keremy321/FileSentry/actions/runs/51802431728),
   the current version and v1.1.0 differ by 1 to 2% on a fast disk. The difference came with #87: scans now start at once and
-  use the processor during the uploads. In v1.1.0 the worker still slept during most of the 15 uploads, which take
-  about 0.2 seconds. On machines with a slow disk the difference is small.
+  run during the uploads, most likely on the same processor cores. In v1.1.0 the worker still slept during most of the
+  15 uploads, which take about 0.2 seconds. On the two measured machines with a slow disk the difference was small.
+  The budget stays at +30%, and the median of the runs meets it, but a single run can reach +31%. Starting the scans
+  later would hide this, but every result would come later too.
 
 ## Budgets
 
 A budget is the largest allowed change against v1.1.0, measured on the same machine in the same run.
-It applies to the default deployment. A change that breaks a budget needs a fix or a new number that
-the owner approves, with the reason written down here. A budget never justifies weaker security: the
+It applies to the default deployment. A value near its budget is measured in at
+least three full runs, and the median of all of them counts, also of those over the budget. A change that breaks a
+budget needs a fix or a new number that the owner approves, with the reason written down here. A budget never justifies weaker security: the
 signatures, the scan limits, all flushes, and all hash checks stay.
 
 **Checked on every pull request**, by `scripts/check-default-deployment.sh` in the job
