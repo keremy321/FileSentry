@@ -50,6 +50,24 @@ jobs:
           name: benchmark
           path: ${{ runner.temp }}/benchmark
 
+  # Only checks that the script still works. The measurement itself needs a million records and runs by hand,
+  # see docs/deployment.md.
+  large-installation:
+    name: Script for large installations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the script with very few files
+        run: scripts/benchmark-large.sh --smoke
+
   # The optional file deploy/docker-compose.low-resource.yml: signature updates under load, failures of
   # ClamAV, a clean installation, and a restore.
   low-resource:
