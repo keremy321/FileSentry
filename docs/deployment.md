@@ -350,7 +350,7 @@ ClamAV needs about twice as much for a short time when it loads new signatures, 
 needs about 2.1 GB, without the file cache; its
 [documentation](https://docs.clamav.net/manual/Installing/Docker.html) recommends 3 to 4 GiB. If the
 memory is too small, ClamAV can be stopped by the system. Files then wait or fail, but are never
-released without a scan.
+released without a scan. For 3 GB, see [servers with less memory](#servers-with-less-memory).
 
 **Disk.** Add up:
 
@@ -376,6 +376,28 @@ was 9 files of 100 KB per second, but only about one file of 8 MiB per second. F
 **Slow clients.** With 300 seconds, a 10 MiB file needs about 0.3 Mbit/s. For slower clients raise
 `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (up to 3600). The timeouts in the example proxy can stay
 as they are.
+
+### Servers with less memory
+
+The optional file `deploy/docker-compose.low-resource.yml` lowers the highest memory use of all containers
+from about 2,100 MiB to about 1,800 MiB. The operating system, Docker, and the file cache need memory too, so plan at least
+3 GB for the server. **2 GB are not enough.** Append `:deploy/docker-compose.low-resource.yml` to
+`COMPOSE_FILE`, as described in [Start the stack](#start-the-stack), and run `docker compose up --detach`.
+
+ClamAV then removes the old signatures from memory before it loads the new ones. Signatures, limits, and checks stay
+the same, and new signatures are still tested before ClamAV uses them. In return:
+
+- **No file is scanned while ClamAV loads signatures**, normally once a day. In our
+  [measurements](performance.md#low-resource-profile) an update took up to half a minute, and longer on a slow server.
+  Files wait, and `/health/ready` can return `503` during that time. Uploads and downloads continue.
+- **If ClamAV cannot load the new signatures, it has none**, while the default deployment keeps the old ones. This should be
+  rare, because they were tested before. A health check in the file notices this and restarts the ClamAV container,
+  normally within 10 seconds. Files that are scanned in between can get the status `ScanFailed`. Look at
+  [the instructions for an outage](#during-a-clamav-outage) if ClamAV does not come back. ClamAV does not start with
+  broken signatures, so files wait until you have repaired them.
+
+The file sets no memory limits. A limit that is too low would stop ClamAV during an update. To go back,
+remove the file from `COMPOSE_FILE` and run the command again.
 
 ## Checklist
 
