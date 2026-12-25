@@ -338,7 +338,8 @@ FILESENTRY_OTLP_ENDPOINT=http://collector:4318
 
 - **`http` sends the metrics and the headers in clear text.** Use it only in a private network, for example
   a Docker network that the collector shares with the API. Use `https` everywhere else. The certificate must be
-  trusted by the container.
+  trusted by the container. For a private CA, add its certificate, readable for all users, to the `volumes` of `api` in
+  the override file: `/path/to/ca.pem:/etc/ssl/certs/collector-ca.pem:ro`.
 - The headers are a secret. Never put a user name or password into the endpoint; the API does not start then. An
   invalid setting also stops the start. The message names the setting, not its value.
 - The API sends the metrics directly to this address. It ignores proxy settings and does not follow redirects.
