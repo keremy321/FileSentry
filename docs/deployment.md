@@ -345,7 +345,7 @@ ClamAV needs about twice as much for a short time when it loads new signatures, 
 needs about 2.1 GB, without the file cache; its
 [documentation](https://docs.clamav.net/manual/Installing/Docker.html) recommends 3 to 4 GiB. If the
 memory is too small, ClamAV can be stopped by the system. Files then wait or fail, but are never
-released without a scan.
+released without a scan. For 3 GB, see [servers with less memory](#servers-with-less-memory).
 
 **Disk.** Add up:
 
@@ -371,6 +371,28 @@ was 9 files of 100 KB per second, but only about one file of 8 MiB per second. F
 **Slow clients.** With 300 seconds, a 10 MiB file needs about 0.3 Mbit/s. For slower clients raise
 `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (up to 3600). The timeouts in the example proxy can stay
 as they are.
+
+### Servers with less memory
+
+The optional file `deploy/docker-compose.low-resource.yml` lowers the highest memory use of all containers
+from about 2,100 MiB to about 1,800 MiB. The operating system, Docker, and the file cache need memory too, so plan at least
+3 GB for the server. **2 GB are not enough.** Append `:deploy/docker-compose.low-resource.yml` to
+`COMPOSE_FILE`, as described in [Start the stack](#start-the-stack), and run `docker compose up --detach`.
+
+It changes one setting: ClamAV removes the old signatures from memory before it loads the new ones. Signatures,
+limits, and checks stay the same, and new signatures are still tested before ClamAV uses them. In return:
+
+- **No file is scanned while ClamAV loads signatures**, normally once a day. In our
+  [measurements](performance.md#low-resource-profile) this took up to about a minute. Files wait, and
+  `/health/ready` returns `503` for that time. Uploads and downloads continue.
+- **If ClamAV cannot load the new signatures, it has none**, while the default deployment keeps the old ones. This should be
+  rare, because they were tested before. ClamAV then answers every scan with an error and still looks healthy.
+  Files get the status `ScanFailed` and are never released. The API logs `The age of the virus signatures is unknown`
+  within an hour. Look at `docker compose logs clamav`, correct the problem, restart ClamAV, and upload the
+  failed files again.
+
+The file sets no memory limits. A limit that is too low would stop ClamAV during an update. To go back,
+remove the file from `COMPOSE_FILE` and run the command again.
 
 ## Checklist
 

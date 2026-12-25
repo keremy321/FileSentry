@@ -8,6 +8,7 @@ change may add, and how that is measured. v1.1.0 is the reference.
 - [How it is measured](#how-it-is-measured)
 - [How to run it](#how-to-run-it)
 - [Backlog of 1,000 files](#backlog-of-1000-files)
+- [Low-resource profile](#low-resource-profile)
 - [Limits of the method](#limits-of-the-method)
 
 ## Results
@@ -344,6 +345,65 @@ smaller limit would reject normal use. In the worst case the last file waits abo
 make that longer without a benefit, because the worker does not become faster. The limit does not protect the
 disk: 1,000 large files need up to 10 GiB, so the free-space minimum and the optional total cap stay necessary. On a
 server with half the speed, the times double.
+
+## Low-resource profile
+
+Issue #89 asked whether the complete stack can stay below 2 GiB without weaker protection. It can, with one setting in the
+optional file `deploy/docker-compose.low-resource.yml`. The [deployment guide](deployment.md#servers-with-less-memory)
+describes what becomes slower.
+
+**The peak is not only the reload.** Before new signatures are used, `freshclam` loads them into its own memory to test
+them, while ClamAV still has the old ones. So the measurement must include real updates. `scripts/test-low-resource.sh`
+does this with uploads during the whole time, among them documents that become 100 MB when ClamAV unpacks them:
+
+| Highest memory of all containers (MiB) | Default, 3 rounds | Profile, 4 rounds | Profile, slower machine, 1 round |
+|---|---|---|---|
+| Reload | 2,058 to 2,093 | 1,130 to 1,166 | 1,136 |
+| Daily update | 2,080 to 2,101 | 1,763 to 1,783 | 1,776 |
+| Complete update | 2,086 to 2,100 | 1,766 to 1,786 | 1,804 |
+| Time from the start of the update until the signatures are in use | 11 to 21 s | 38 to 50 s | 56 to 83 s |
+
+The first two columns are from GitHub machines, in [this](https://github.com/keremy321/FileSentry/actions/runs/51754209487)
+and [this run](https://github.com/keremy321/FileSentry/actions/runs/51754635721). The runs with the profile are marked as failed,
+because a later step of the script had a mistake; it has been corrected since. The last column is from the machine
+[above](#results). Memory is measured as [in the benchmark](#how-it-is-measured), so the file cache is not included.
+All files were scanned at the first attempt.
+
+What the numbers mean:
+
+- "Reload" loads the same signatures again. "Daily update" downloads, tests, and loads the daily file. "Complete
+  update" does it with all files.
+- With the profile, the highest point is the test by `freshclam`, not the reload. This test stays, because it
+  protects against broken signatures.
+- **Files wait.** From the upload to the result it took at most 65 seconds on the GitHub machines and 3 minutes on the
+  slower machine, which also did other work. With the default it was at most 21 seconds on GitHub.
+- The goal has a margin of about 240 MiB. ClamAV needs more memory when the number of signatures grows, so the weekly test
+  fails when the stack reaches 2 GiB.
+- Real daily updates often download only the changes. The test uses the complete daily file, because the ClamAV
+  servers allow only few downloads. ClamAV tests and loads the same signatures in both cases.
+
+Each setting alone, one full run of the benchmark
+[on GitHub machines](https://github.com/keremy321/FileSentry/actions/runs/51749281700), the same version on both sides:
+
+| Setting | Effect | Decision |
+|---|---|---|
+| ClamAV `ConcurrentDatabaseReload no` | Peak of all containers during a reload from 2,045 to 1,107 MiB. A reload without load takes 29 instead of 11 seconds. Nothing else changes | Used |
+| ClamAV `MaxThreads 3` instead of 10 | None. The API scans one file at a time | Left out |
+| .NET workstation garbage collector (`DOTNET_gcServer=0`) | The API needs **more** memory under load: 183 instead of 116 MiB. The same with `DOTNET_GCConserveMemory=5` | Left out |
+| PostgreSQL with 32 MB `shared_buffers`, 60 connections, 2 MB `work_mem` | 5 to 7 MiB less, below 1% of the stack | Left out. Fewer connections could also reject requests |
+| Memory limits | Not needed for the goal. ClamAV grows with every signature update, so a limit becomes too low one day | Left out |
+
+**When something goes wrong,** no file is released. The same script checks this:
+
+- ClamAV is stopped for lack of memory: files wait, and are scanned after ClamAV was restarted. An infected file
+  is still found.
+- ClamAV cannot load the new signatures: it answers every scan with an error, so files get the status `ScanFailed`. After the
+  repair, new files are scanned again.
+
+A smaller base image for the API would save download size, but no memory. It has no shell, and the backup and
+restore commands need one. So this is only an idea for later.
+
+`benchmark.yml` runs the script every week, together with the clean installation and the restore with this profile.
 
 ## Limits of the method
 

@@ -188,16 +188,11 @@ wait_for_api() {
   REPLY="$(jq --null-input "($end - $start) / 1000")"
 }
 
-# The numbers come from the files of the kernel for each container. They are read on the host, so
-# that reading them costs the containers nothing.
 find_cgroups() {
-  local side="$1" container id pid
+  local side="$1" container
   for container in "${containers[@]}"; do
-    id="$("${compose[@]}" ps --quiet "$container")"
-    pid="$(docker inspect --format '{{.State.Pid}}' "$id")"
-    cgroup[$side.$container]="/sys/fs/cgroup$(sed --quiet 's/^0:://p' "/proc/$pid/cgroup")"
-    [[ -r "${cgroup[$side.$container]}/memory.stat" ]] \
-      || fail "The resource use of the containers cannot be read. This needs cgroup v2 and a local Docker."
+    find_cgroup "$container"
+    cgroup[$side.$container]="$REPLY"
   done
 }
 
@@ -211,20 +206,6 @@ check_containers() {
     grep --quiet '^oom_kill 0$' "${cgroup[$side.$container]}/memory.events" \
       || fail "The container '$container' of the $side ran out of memory."
   done
-}
-
-# Sets REPLY to the memory of a container in KiB that the system cannot take back: without the
-# file cache, but with the shared memory of PostgreSQL, the memory of the kernel, and swap.
-read_memory() {
-  local key value sum=0
-  if [[ -r "$1/memory.swap.current" ]]; then read -r sum < "$1/memory.swap.current"; fi
-  while read -r key value; do
-    case "$key" in
-      anon | shmem | kernel) sum=$((sum + value)) ;;
-      slab_reclaimable) sum=$((sum - value)) ;;
-    esac
-  done < "$1/memory.stat"
-  REPLY=$((sum / 1024))
 }
 
 # Usage: start_memory_samples <side>...

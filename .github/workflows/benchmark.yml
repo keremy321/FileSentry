@@ -49,3 +49,27 @@ jobs:
         with:
           name: benchmark
           path: ${{ runner.temp }}/benchmark
+
+  # The optional file deploy/docker-compose.low-resource.yml: signature updates under load, failures of
+  # ClamAV, a clean installation, and a restore.
+  low-resource:
+    name: Low-resource profile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [test-low-resource.sh, test-clean-install.sh, test-backup-restore.sh]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the test with the profile
+        env:
+          FILESENTRY_TEST_PROFILE: low-resource
+        run: scripts/${{ matrix.script }}
