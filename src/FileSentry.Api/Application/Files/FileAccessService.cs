@@ -141,7 +141,7 @@ public sealed class FileAccessService(
             throw ContentUnavailable(record.Id);
         }
 
-        EnsureStorageIsVerified();
+        EnsureStorageIsVerified(storageIdentity.IsVerified());
         try
         {
             string cleanPath = storagePaths.GetCleanPath(record.StorageName);
@@ -232,8 +232,9 @@ public sealed class FileAccessService(
             throw NotFound();
         }
 
-        // In other storage the bytes look deleted although they still exist.
-        EnsureStorageIsVerified();
+        // In other storage the bytes look deleted although they still exist. So the check is repeated before the
+        // record says that they are gone.
+        EnsureStorageIsVerified(await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken));
         try
         {
             DeleteStoredBytes(record.StorageName);
@@ -253,6 +254,7 @@ public sealed class FileAccessService(
                 "The file could not be deleted safely.");
         }
 
+        EnsureStorageIsVerified(storageIdentity.IsVerified());
         if (record.ActiveScanAttemptId is Guid attemptId)
         {
             ScanAttempt? attempt = await dbContext.ScanAttempts.SingleOrDefaultAsync(
@@ -303,9 +305,9 @@ public sealed class FileAccessService(
             correlationId);
     }
 
-    private void EnsureStorageIsVerified()
+    private static void EnsureStorageIsVerified(bool isVerified)
     {
-        if (!storageIdentity.IsVerified())
+        if (!isVerified)
         {
             throw new FileAccessException(
                 StatusCodes.Status503ServiceUnavailable,

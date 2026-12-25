@@ -5,6 +5,7 @@ using System.Text.Json;
 using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
+using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Infrastructure.Storage;
@@ -193,6 +194,8 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
             Assert.InRange(_commands.Count, 1, 40);
             Assert.Equal(FileRecordStatus.PendingScan, await GetStatusAsync(file.Id));
             Assert.Equal(0, await _context.CountScanAttemptsAsync(file.Id));
+            // It waits as planned, so nothing says that it hangs.
+            Assert.False(_host.Services.GetRequiredService<WorkerHealth>().Scanner.IsStalled);
         }
         finally
         {

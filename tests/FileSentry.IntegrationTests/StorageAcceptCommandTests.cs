@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
@@ -263,6 +264,76 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
 
         Assert.Equal(StorageMaintenanceOutcome.Skipped, report.Outcome);
         Assert.All(files, file => Assert.True(File.Exists(file)));
+    }
+
+    // Something else has the lock, like the command. Until the API has it again, it does not use storage.
+    [Fact]
+    public async Task LostLock_ClosesTheGate_UntilItIsTakenAgain()
+    {
+        await using WebApplicationFactory<Program> host = CreateHost(time: new FastTimers());
+        var gate = host.Services.GetRequiredService<StorageIdentityGate>();
+        int first = await WaitForLockHolderAsync(other: null);
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var takeLock = new NpgsqlCommand(
+            $"SELECT pg_advisory_lock({StorageLockKeys.StorageUseKey})", connection);
+        Task waiting = takeLock.ExecuteNonQueryAsync();
+        await ExecuteAsync($"SELECT pg_terminate_backend({first})");
+        await waiting;
+
+        await WaitForGateAsync(isVerified: false);
+        await connection.CloseAsync();
+        await WaitForGateAsync(isVerified: true);
+
+        async Task WaitForGateAsync(bool isVerified)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+            while (gate.IsVerified() != isVerified && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(isVerified, gate.IsVerified());
+        }
+    }
+
+    // Without a restart of PostgreSQL, the regular check of the lock notices it.
+    [Fact]
+    public async Task DatabaseReplacedInPlace_ClosesTheGate()
+    {
+        await using WebApplicationFactory<Program> host = CreateHost(time: new FastTimers());
+        var gate = host.Services.GetRequiredService<StorageIdentityGate>();
+        Assert.True(gate.IsVerified());
+
+        await ExecuteAsync(ReplaceDatabaseSql);
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+        while (gate.IsVerified() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+
+        Assert.False(gate.IsVerified());
+    }
+
+    // The files of another database are not in this storage. That must not become a final result.
+    [Fact]
+    public async Task ReplacedDatabase_StopsTheWorker_BeforeAFileCountsAsMissing()
+    {
+        await using WebApplicationFactory<Program> host = CreateHost();
+        _ = host.Services;
+        await ExecuteAsync(ReplaceDatabaseSql);
+        await InsertRecordsAsync(FileStorageState.Quarantine, count: 1);
+
+        await using (AsyncServiceScope scope = host.Services.CreateAsyncScope())
+        {
+            Assert.False(await scope.ServiceProvider.GetRequiredService<FileScanProcessor>().ProcessNextAsync(default));
+        }
+
+        await using FileSentryDbContext dbContext = OpenDatabase();
+        FileRecord record = await dbContext.FileRecords.SingleAsync();
+        Assert.Equal(FileRecordStatus.PendingScan, record.Status);
+        Assert.Equal(0, record.ScanAttemptCount);
     }
 
     // The same after each check of a run that has already begun.

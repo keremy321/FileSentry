@@ -9,5 +9,6 @@ public enum PromotionDeferral
     NotWritable = 2,
     FlushFailed = 3,
     Unreadable = 4,
-    Locked = 5
+    Locked = 5,
+    StorageNotVerified = 6
 }

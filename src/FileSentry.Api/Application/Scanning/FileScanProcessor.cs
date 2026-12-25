@@ -70,7 +70,9 @@ public sealed class FileScanProcessor(
                 clamAvOptions.Value.StreamChunkSizeBytes,
                 out FileStream? opened);
             await using FileStream? content = opened;
-            if (!storageIdentity.IsVerified())
+            if (!(content is null
+                ? await workflow.IsStorageVerifiedAsync(cancellationToken)
+                : storageIdentity.IsVerified()))
             {
                 // The storage changed after the claim. The file waits, and the attempt is given back.
                 await workflow.ReleaseClaimAsync(job, ScanFailureCode.StorageError);

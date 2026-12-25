@@ -35,19 +35,29 @@ public class StorageIdentityGate(
     // Without the lock, the command --accept-storage can run next to this API.
     public void CloseUntilLocked() => _isLockLost = true;
 
-    // The database can have been restored, or other storage accepted, while the lock was lost.
+    // Called with the lock, after each check of its connection.
     public void Reopen(StorageInstallation? installation)
     {
         _isInstallationOther = _installation != installation;
         _isLockLost = false;
     }
 
-    // Compares the ID in the database too. The connection must be the one that read the records on which the
-    // caller acts, and must have read them before: then they are from the database of this installation.
+    // Compares the ID in the database too. Call it after the records on which the caller acts were read, in
+    // the same transaction: then they are from the database of this installation.
     public async Task<bool> IsVerifiedAsync(FileSentryDbContext dbContext, CancellationToken cancellationToken)
     {
-        _isInstallationOther = _installation != await StorageInstallation.ReadAsync(
-            (NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken);
+        // Does nothing within a transaction.
+        await dbContext.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            _isInstallationOther = _installation != await StorageInstallation.ReadAsync(
+                (NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken);
+        }
+        finally
+        {
+            await dbContext.Database.CloseConnectionAsync();
+        }
+
         return IsVerified();
     }
 

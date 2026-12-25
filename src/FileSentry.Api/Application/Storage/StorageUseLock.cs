@@ -9,8 +9,8 @@ namespace FileSentry.Api.Application.Storage;
 // --accept-storage takes the same lock exclusively, so it cannot run at the same time.
 //
 // PostgreSQL ends the lock with the connection, so the connection is checked regularly and the lock is
-// taken again. Until then the gate is closed. The database can be another one then, for example after a
-// restore, or the command can have accepted other storage, so both are compared.
+// taken again. Until then the gate is closed. Each check also compares what the database says about its
+// storage: it can have been restored, or the command can have accepted other storage meanwhile.
 //
 // It takes the connection from Entity Framework, for its configured pool, but sends its own commands. See
 // StorageInstallation.
@@ -23,9 +23,6 @@ public sealed class StorageUseLock(
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
-
-    // A connection that does not answer is lost too.
-    private const int CheckTimeoutSeconds = 5;
 
     private IServiceScope? _scope;
 
@@ -101,18 +98,9 @@ public sealed class StorageUseLock(
             try
             {
                 await Task.Delay(_scope is null ? RetryInterval : CheckInterval, timeProvider, stoppingToken);
-                if (_scope is null)
-                {
-                    gate.Reopen(await AcquireAsync(stoppingToken));
-                }
-                else
-                {
-                    await using var check = new NpgsqlCommand("SELECT 1", GetConnection(_scope))
-                    {
-                        CommandTimeout = CheckTimeoutSeconds
-                    };
-                    await check.ExecuteNonQueryAsync(stoppingToken);
-                }
+                gate.Reopen(_scope is null
+                    ? await AcquireAsync(stoppingToken)
+                    : await StorageInstallation.ReadAsync(GetConnection(_scope), stoppingToken));
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

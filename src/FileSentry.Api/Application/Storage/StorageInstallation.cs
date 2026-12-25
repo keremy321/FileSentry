@@ -6,6 +6,9 @@ namespace FileSentry.Api.Application.Storage;
 // Every acceptance changes the time, so a running API and an old code notice it.
 public sealed record StorageInstallation(Guid Id, DateTimeOffset MarkersCreatedAtUtc)
 {
+    // Short, because file operations go on until StorageUseLock notices that the database does not answer.
+    private const int CommandTimeoutSeconds = 10;
+
     // Null if there is no ID, or if its markers were not all created yet. Without Entity Framework, because
     // the start of the API waits for this, and the first query would build the model.
     public static async Task<StorageInstallation?> ReadAsync(
@@ -17,7 +20,10 @@ public sealed record StorageInstallation(Guid Id, DateTimeOffset MarkersCreatedA
             SELECT "InstallationId", "MarkersCreatedAtUtc" FROM "StorageIdentities"
             WHERE "MarkersCreatedAtUtc" IS NOT NULL
             """,
-            connection);
+            connection)
+        {
+            CommandTimeout = CommandTimeoutSeconds
+        };
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
             ? new StorageInstallation(reader.GetGuid(0), reader.GetFieldValue<DateTimeOffset>(1))

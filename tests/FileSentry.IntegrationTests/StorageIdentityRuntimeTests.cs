@@ -265,6 +265,73 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
             (await _context.EnforceAsync(services: host.Services)).Outcome);
     }
 
+    // Replaced before the last check, nothing is deleted. Replaced directly after it, the bytes in the wrong
+    // volume are gone, but the record must not say that the stored ones are.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OwnerDelete_KeepsTheRecordAndItsCharge_IfTheVolumeIsReplacedMeanwhile(bool afterTheCheck)
+    {
+        using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
+        using HttpClient client = _context.CreateClient(host);
+        FileRecord record = await InsertCleanAsync();
+        SwapAt(gate(), 1, "clean", afterTheCheck);
+
+        await AssertStoppedAsync(await _context.SendAsync(
+            client, HttpMethod.Delete, $"/api/v1/files/{record.Id}", record.OwnerId));
+
+        RestoreSwappedVolume(isUnchanged: !afterTheCheck);
+        Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(record.Id))!.Status);
+        Assert.Equal(record.SizeBytes, await _context.GetChargedBytesAsync(record.OwnerId));
+        Assert.True(File.Exists(_context.CleanPath(record.Id)));
+    }
+
+    // The first check is the one of the recovery, the second one is directly before the removal.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task InfectedBytes_StayRecorded_IfTheVolumeIsReplacedMeanwhile(int check)
+    {
+        using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
+        FileRecord infected = await InsertScannedAsync(ScanAttemptResult.Infected);
+        SwapAt(gate(), check, "quarantine", afterTheCheck: true);
+
+        await PrepareAsync(host);
+
+        RestoreSwappedVolume(isUnchanged: check == 1);
+        FileRecord kept = (await _context.LoadRecordAsync(infected.Id))!;
+        Assert.Equal(FileRecordStatus.Infected, kept.Status);
+        Assert.Equal(FileStorageState.Quarantine, kept.StorageState);
+        Assert.True(File.Exists(_context.QuarantinePath(infected.Id)));
+
+        gate().AfterCheck = null;
+        await PrepareAsync(host);
+        Assert.Equal(FileStorageState.Deleted, (await _context.LoadRecordAsync(infected.Id))!.StorageState);
+        Assert.False(File.Exists(_context.QuarantinePath(infected.Id)));
+    }
+
+    private void SwapAt(ControlledStorageGate gate, int check, string area, bool afterTheCheck)
+    {
+        gate.Checks = 0;
+        Action swap = () => _swapped ??= gate.Checks == check ? new SwappedVolume(factory, area) : null;
+        gate.BeforeCheck = afterTheCheck ? null : swap;
+        gate.AfterCheck = afterTheCheck ? swap : null;
+    }
+
+    private void RestoreSwappedVolume(bool isUnchanged)
+    {
+        if (isUnchanged)
+        {
+            AssertSwappedVolumeIsUnchangedAndRestore();
+        }
+        else
+        {
+            Assert.NotNull(_swapped);
+            _swapped.Restore();
+            _swapped = null;
+        }
+    }
+
     // Every request asks, so a lasting problem must not fill the log, and it must not become silent either.
     [Fact]
     public async Task LastingProblem_IsLoggedAgainOnlyAfterAnInterval_AndItsEndOnce()
@@ -352,9 +419,9 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
         return new Repair(marker, content);
     }
 
-    private async Task<int> PrepareAsync()
+    private async Task<int> PrepareAsync(WebApplicationFactory<Program>? host = null)
     {
-        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        await using AsyncServiceScope scope = (host ?? factory).Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<FileScanProcessor>().PrepareDurableWorkAsync(default);
     }
 

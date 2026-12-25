@@ -209,6 +209,24 @@ public sealed class StorageIdentityStartupTests(AuthenticationApiFactory factory
             message.Contains("because the database could not be used to check the storage", StringComparison.Ordinal));
     }
 
+    // A listed file that cannot be checked says nothing about the volume, so it must not look like none.
+    [Fact]
+    public async Task Upgrade_WithListedFilesThatCannotBeChecked_IsUncertain()
+    {
+        string stored = Assert.Single(await InsertRecordsAsync(FileStorageState.Clean, count: 1));
+        string path = Path.Combine(RootPath, "clean", stored);
+        Directory.CreateDirectory(path);
+
+        StorageIdentityException exception = AssertRefused();
+
+        Assert.False(exception.IsConfirmed);
+        Assert.False(await AnyIdentityAsync());
+        Assert.False(File.Exists(Marker("clean")));
+        Directory.Delete(path);
+        File.WriteAllText(path, "stored");
+        Start();
+    }
+
     // An upgrade: there is no ID and no marker, but the database lists files.
     [Theory]
     [InlineData(FileStorageState.Quarantine, "quarantine", "Quarantine")]

@@ -419,7 +419,7 @@ public sealed class FileScanWorkflowService(
 
                 break;
             case ScanAttemptResult.Infected:
-                FinalizeInfected(record, attempt, now);
+                await FinalizeInfectedAsync(record, attempt, now, cancellationToken);
                 break;
             case ScanAttemptResult.Failed:
                 ApplyFailure(record, attempt, now);
@@ -466,9 +466,9 @@ public sealed class FileScanWorkflowService(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        if (!storageIdentity.IsVerified())
+        if (!await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken))
         {
-            DeferPromotion(record, attempt, now);
+            DeferPromotion(record, attempt, now, PromotionDeferral.StorageNotVerified);
             return FinalizationOutcome.PromotionUnreadable;
         }
 
@@ -604,8 +604,13 @@ public sealed class FileScanWorkflowService(
                     verified.SafeFileHandle);
                 promotionObserver?.Invoke(StoredFilePromotionStep.OriginalUnneeded);
                 // The new copy must be in the storage of this installation.
-                if (!storageIdentity.IsVerified()
-                    || !TryRemoveOriginal(record, original, quarantinePath))
+                if (!await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken))
+                {
+                    DeferPromotion(record, attempt, now, PromotionDeferral.StorageNotVerified);
+                    return FinalizationOutcome.PromotionUnreadable;
+                }
+
+                if (!TryRemoveOriginal(record, original, quarantinePath))
                 {
                     DeferPromotion(record, attempt, now, PromotionDeferral.NotWritable);
                     return FinalizationOutcome.PromotionUnreadable;
@@ -658,9 +663,14 @@ public sealed class FileScanWorkflowService(
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             int? storageError = StoredFilePromotion.GetStorageError(exception);
-            if (storageError is not null || !AreAreasAvailable() || !storageIdentity.IsVerified())
+            bool isVerified = await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
+            if (storageError is not null || !isVerified || !AreAreasAvailable())
             {
-                DeferPromotion(record, attempt, now, GetDeferral(storageError));
+                DeferPromotion(
+                    record,
+                    attempt,
+                    now,
+                    isVerified ? GetDeferral(storageError) : PromotionDeferral.StorageNotVerified);
                 logger.Log(
                     capacityGuard.WarningFilter.GetLevel(
                         $"promotion-storage-{storageError}",
@@ -999,7 +1009,7 @@ public sealed class FileScanWorkflowService(
         FileRecord record,
         ScanAttempt attempt,
         DateTimeOffset now,
-        PromotionDeferral reason = PromotionDeferral.Other)
+        PromotionDeferral reason)
     {
         _deferral = reason;
         // Doubles the time since the scan completed, within the configured retry delays.
@@ -1022,12 +1032,13 @@ public sealed class FileScanWorkflowService(
         _ => PromotionDeferral.Unreadable
     };
 
-    private void FinalizeInfected(
+    private async Task FinalizeInfectedAsync(
         FileRecord record,
         ScanAttempt attempt,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
-        bool deletionSucceeded = TryDeleteStoredBytes(record);
+        bool deletionSucceeded = await TryDeleteStoredBytesAsync(record, cancellationToken);
         record.Status = FileRecordStatus.Infected;
         record.StorageState = deletionSucceeded
             ? FileStorageState.Deleted
@@ -1080,7 +1091,7 @@ public sealed class FileScanWorkflowService(
                 continue;
             }
 
-            if (TryDeleteStoredBytes(record))
+            if (await TryDeleteStoredBytesAsync(record, cancellationToken))
             {
                 record.StorageState = FileStorageState.Deleted;
                 record.LastScanFailureCode = null;
@@ -1151,10 +1162,11 @@ public sealed class FileScanWorkflowService(
         return TimeSpan.FromSeconds(seconds);
     }
 
-    private bool TryDeleteStoredBytes(FileRecord record)
+    private async Task<bool> TryDeleteStoredBytesAsync(FileRecord record, CancellationToken cancellationToken)
     {
-        // In other storage the bytes look deleted although they still exist.
-        if (!storageIdentity.IsVerified())
+        // In other storage the bytes look deleted although they still exist. So the check is repeated before
+        // the record says that they are gone.
+        if (!await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken))
         {
             return false;
         }
@@ -1165,7 +1177,7 @@ public sealed class FileScanWorkflowService(
                 storagePaths.GetQuarantinePath(record.StorageName),
                 storagePaths.GetPromotionPath(record.StorageName),
                 storagePaths.GetCleanPath(record.StorageName));
-            return true;
+            return storageIdentity.IsVerified();
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -1178,6 +1190,10 @@ public sealed class FileScanWorkflowService(
             return false;
         }
     }
+
+    // Before a file counts as missing: the record can be from a database that was replaced.
+    public Task<bool> IsStorageVerifiedAsync(CancellationToken cancellationToken) =>
+        storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
 
     // An area that is missing or cannot be searched makes every file in it look unreadable, without an
     // error code. In a usable one, a name that was never given to a file is confirmed to be absent.

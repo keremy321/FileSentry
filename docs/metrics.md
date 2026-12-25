@@ -101,7 +101,7 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
 | `filesentry.scan.files` | Counter, `{file}` | `filesentry.file.status` | 3 | How many files got a final result? |
 | `filesentry.scan.step.duration` | Histogram, `s` | `filesentry.scan.step` | 4 | Which step is slow? |
 | `filesentry.scan.time_to_result` | Histogram, `s` | - | 1 | How long do users wait for a result? |
-| `filesentry.promotion.deferrals` | Counter, `{deferral}` | `filesentry.promotion.reason` | 6 | Why do clean files wait? |
+| `filesentry.promotion.deferrals` | Counter, `{deferral}` | `filesentry.promotion.reason` | 7 | Why do clean files wait? |
 | `filesentry.scanner.available` | Gauge, `{state}` | - | 1 | Does ClamAV answer the worker (`1`), or do files wait for it (`0`)? |
 | `filesentry.worker.stalled` | Gauge, `{state}` | `filesentry.worker` | 2 | Is a worker stuck (`1`)? |
 | `filesentry.worker.progress.age` | Gauge, `s` | `filesentry.worker` | 2 | When did a worker last make progress? |
@@ -133,6 +133,9 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
   - `flush_failed`: a flush to disk failed, now or at an earlier try;
   - `unreadable`: a stored file or a storage area cannot be read, or the disk reports an I/O error;
   - `locked`: another worker or process uses the file, or it cannot be locked;
+  - `storage_not_verified`: a volume or the database changed while the file was promoted, see
+    [Storage identity](architecture.md#storage-identity). Before that, the worker starts no promotion, so
+    a lasting problem does not count again and again;
   - `other`: any other reason.
 - `filesentry.scanner.available` is the result of the last check by the worker. An answer directly after a scan counts as a
   check. The worker also checks while it is idle, at least once a minute. The value is missing before the first check, if
