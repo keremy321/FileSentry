@@ -61,7 +61,7 @@ public sealed class UnchargedStorageMeasurement(
     // be counted although it is not a leftover; the next measurement corrects that.
     //
     // While a volume is gone, its files look deleted, and the result would be too low. The volume can be back at
-    // the end, so storage is checked after every area too, and after every batch of quarantine and clean storage.
+    // the end, so storage is also checked when a file is missing, after every area, and after every batch of quarantine and clean storage.
     private async Task<long> ListAsync(
         FileSentryDbContext dbContext,
         CancellationToken cancellationToken)
@@ -128,8 +128,8 @@ public sealed class UnchargedStorageMeasurement(
         return unchargedBytes;
     }
 
-    // Reads only the three markers. The database is compared at the end: a wrong one has no records for these
-    // files, so the result would be too high and not too low.
+    // Reads only the three markers. The database is compared at the end: one of another installation has no
+    // records for these files, so the result would be too high and not too low.
     private void ThrowIfNotVerified()
     {
         if (!storageIdentity.IsVerified())
@@ -144,7 +144,7 @@ public sealed class UnchargedStorageMeasurement(
         StorageInspector.EnumerateEntries(root).Where(entry =>
             entry.Kind is StorageEntryKind.RegularFile or StorageEntryKind.Unverifiable);
 
-    private static long ReadLength(string root, string name)
+    private long ReadLength(string root, string name)
     {
         try
         {
@@ -152,6 +152,8 @@ public sealed class UnchargedStorageMeasurement(
         }
         catch (FileNotFoundException)
         {
+            // Storage can be lost now and be back at the next check.
+            ThrowIfNotVerified();
             return 0;
         }
     }
