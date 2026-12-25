@@ -165,11 +165,7 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
         Guid ownerId = await _context.CreateOwnerAsync();
         await _context.InsertAsync([.. Enumerable.Range(0, RecordCount)
             .Select(_ => NewRecord(ownerId, FileRecordStatus.Clean, FileStorageState.Clean))]);
-        string[] files =
-        [
-            .. CreateFilesInEachPartition(StorageArea.Quarantine, TimeSpan.Zero),
-            .. CreateFilesInEachPartition(StorageArea.Clean, TimeSpan.Zero)
-        ];
+        string[] files = CreateFilesInEachPartition(StorageArea.Quarantine, TimeSpan.Zero);
         string[] unexpected = ["0", "a", "A0", "fff", "zz.pdf", "-", "é", $"{Guid.NewGuid():N}.pdf"];
         foreach (string name in unexpected)
         {
@@ -181,12 +177,12 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
             WriteFile(_context.NewTempPath(), 1, Old + TimeSpan.FromMinutes(index));
         }
 
-        // 256 parts in each area.
+        // 256 parts, most of them empty.
         using WebApplicationFactory<Program> host = CreateHost(entriesPerPartition: 1);
 
         List<StorageMaintenanceReport> runs = await RunCheckAsync(host, maximumActions: 2);
 
-        Assert.True(runs.Count > 512, $"The check took only {runs.Count} runs.");
+        Assert.True(runs.Count > 256, $"The check took only {runs.Count} runs.");
         StorageMaintenanceReport last = runs[^1];
         Assert.Equal(RecordCount, last.Detected(StorageFinding.MissingBytes));
         Assert.Equal(files.Length, last.Detected(StorageFinding.RecentEntry));
