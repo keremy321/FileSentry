@@ -27,6 +27,7 @@ public sealed class FileIngestionService(
     AuditEventWriter auditWriter,
     StorageQuotaService quotaService,
     StorageCapacityService capacityService,
+    ScanBacklogService backlogService,
     ActiveUploadRegistry activeUploads,
     OwnerUploadLimiter ownerUploads,
     IngestionCommitResolver commitResolver,
@@ -71,6 +72,8 @@ public sealed class FileIngestionService(
         // deleted or deliberately kept this upload's bytes.
         using StorageCapacityGuard.Reservation reservation =
             await capacityService.ReserveUploadAsync(correlationId, cancellationToken);
+        using ScanBacklogGuard.Reservation backlogPlace =
+            await backlogService.ReserveUploadAsync(correlationId, cancellationToken);
 
         try
         {
@@ -134,7 +137,7 @@ public sealed class FileIngestionService(
                 cancellationToken);
             // Held until commit, rollback, or disconnect; it is the authoritative "upload in
             // flight" signal for storage maintenance. Lock order is always owner, then total
-            // capacity (only when the cap is enabled), then file.
+            // capacity (only when the cap is enabled), then file, then scan backlog (below).
             await dbContext.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock({StorageLockKeys.GetFileKey(fileId)})",
                 cancellationToken);
@@ -154,6 +157,9 @@ public sealed class FileIngestionService(
                 record.Id,
                 newStatus: FileRecordStatus.PendingScan);
             await dbContext.SaveChangesAsync(cancellationToken);
+            // Last, so that other owners wait only for this check and the commit, never for the disk
+            // flush above.
+            await backlogService.EnforceWithinTransactionAsync(correlationId, cancellationToken);
 
             // From here on COMMIT may reach the server, so until an outcome is proven the
             // quarantined bytes must be treated as possibly committed and never removed.

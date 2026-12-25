@@ -28,9 +28,10 @@ These limits are new and apply as soon as the new version starts:
 | `FILESENTRY_DEFAULT_OWNER_QUOTA_BYTES` (`StorageQuota:DefaultOwnerQuotaBytes`) | 1 GiB | Existing files count. Owners above the limit keep their files, but new uploads return `409`. |
 | `FILESENTRY_MAXIMUM_CONCURRENT_UPLOADS_PER_OWNER` (`UploadLimits:MaximumConcurrentPerOwner`) | 5 | Further simultaneous uploads of one owner return `429`. |
 | `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (`UploadLimits:MaximumReceiveSeconds`) | 300 | An upload that takes longer to arrive returns `408`. |
+| `FILESENTRY_MAXIMUM_WAITING_FILES` (`ScanBacklog:MaximumWaitingFiles`) | 1,000 files | Existing files that wait for a scan count. While more are waiting, uploads return `503`, and the API works them off. |
 
-The README explains them under [Storage quotas](../README.md#storage-quotas) and
-[Storage capacity](../README.md#storage-capacity).
+The README explains them under [Storage quotas](../README.md#storage-quotas),
+[Storage capacity](../README.md#storage-capacity), and [Scan backlog](../README.md#scan-backlog).
 
 The Docker volumes must be on a filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS. This is
 normal for Docker on Linux. Without hard links, every clean file ends as `ScanFailed`. If the

@@ -1,5 +1,6 @@
 using System.Threading.RateLimiting;
 using FileSentry.Api.Application.Files;
+using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
@@ -37,6 +38,23 @@ public sealed class UploadLimitTests
         using RateLimitLease? third = limiter.TryAcquire(owner);
         Assert.NotNull(third);
         Assert.Null(limiter.TryAcquire(owner));
+    }
+
+    [Fact]
+    public void BacklogPlaces_AreNumbered_AndFreedExactlyOnce()
+    {
+        var guard = new ScanBacklogGuard();
+        ScanBacklogGuard.Reservation first = guard.Reserve();
+        using ScanBacklogGuard.Reservation second = guard.Reserve();
+        Assert.Equal(1, first.Position);
+        Assert.Equal(2, second.Position);
+
+        first.Dispose();
+        first.Dispose();
+
+        Assert.Equal(1, guard.Reserved);
+        using ScanBacklogGuard.Reservation third = guard.Reserve();
+        Assert.Equal(2, third.Position);
     }
 
     [Fact]
