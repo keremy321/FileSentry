@@ -15,7 +15,8 @@ change may add, and how that is measured. v1.1.0 is the reference.
 Measured on 2026-12-25 with a full run of `scripts/benchmark.sh`:
 
 - Machine: a shared virtual server with an AMD EPYC processor, 6 cores, 12 GiB of memory, no swap, Linux
-  6.8.0-155, Docker 29.10.2 (rootless).
+  6.8.0-155, Docker 29.10.2 (rootless). The load average was about 5 when the runs started, so the machine was
+  not idle.
 - Baseline: v1.1.0, `ghcr.io/keremy321/filesentry-api@sha256:92f6b7c112674ff324bf86f123b8f84b51efffdb56d41555516788c6c62d9ea6`,
   with the Compose files of its tag.
 - Candidate: commit `ecdb80d`, which is `main` at `541e49d` (with #94) plus the benchmark, built locally.
@@ -80,7 +81,7 @@ ClamAV needs about 90% of the memory, and almost twice as much while it loads ne
 PostgreSQL use about 11% of one core while nothing happens, because the worker runs several queries every second.
 
 The download sizes in the tables are computed in the same way on every machine and are about 4% below the real
-download. The real downloads are 112 MB for the API, 42 MB for ClamAV, and 183 MB for PostgreSQL, plus the
+download. The real downloads are 112 MB for the API, 41 MB for ClamAV, and 177 MB for PostgreSQL, plus the
 signatures.
 
 ## Budgets
@@ -121,8 +122,13 @@ limit only catches large additions, such as a new system package. If it is reach
 | Memory, large files, API | +10 MiB | +10 MiB | +0.3 MiB | -1.7 to +1.1 MiB |
 | Memory, large files, all containers | +3% | +3% | +0.0% | -0.1 to +0.1% |
 | Peak memory, signature reload, all containers | +3% | +3% | +0.1% | -0.0 to +0.5% |
+| Memory, idle, PostgreSQL | +5 MiB | +5 MiB | -0.0 MiB | -0.2 to +0.4 MiB |
+| Memory, small files, PostgreSQL | +5 MiB | +5 MiB | +0.2 MiB | -0.2 to +1.2 MiB |
+| Memory, large files, PostgreSQL | +5 MiB | +5 MiB | +0.0 MiB | -0.1 to +1.2 MiB |
 | CPU, idle, all containers | +10% | +15% | -2.4% | -1.2 to +3.1% |
 | CPU per small file, all containers | +10% | +15% | +1.3% | -0.7 to +2.6% |
+| CPU per small file, API | +10% | +15% | +2.0% | +0.1 to +1.8% |
+| CPU per large file, API | +20% | +25% | +10.1% | -2.9 to +3.7% |
 | CPU per large file, all containers | +10% | +15% | +2.4% | -1.5 to +3.6% |
 | Restart of the API until ready | +20% | +25% | +8.4% | -1.3 to +1.2% |
 | Upload until Clean, one small file, median | +20% | only reported | -12.2% | -6.5 to +9.0% |
@@ -136,22 +142,34 @@ limit only catches large additions, such as a new system package. If it is reach
 
 The last two columns show the changes that were measured between two copies of v1.1.0. They are the noise of the
 method: one full run on the machine above, and 3 full and 3 short runs on GitHub machines with 4 cores. All 7 runs
-stayed within all budgets of their kind. With `--fault`, a full run on a GitHub machine breaks budgets for sizes, memory, CPU time, the
-restart, the upload, the scan, and the throughput.
+stayed within all budgets of their kind.
+
+`--fault` makes the API larger and slower, to show that budgets can break. It ran only on GitHub machines. The
+full run broke the budgets for both sizes, the memory of the API and of all containers, all CPU times, the
+restart, and for small files the upload with 4 at once, the scan, and the throughput. The budgets for the memory
+of PostgreSQL, for the time until `Clean`, and for the upload, scan, and throughput of large files did not break,
+so no run has shown yet that they can fail.
+
+The reports of the GitHub machines are attached to
+[this workflow run](https://github.com/keremy321/FileSentry/actions/runs/51691852912) until March 2027. The
+separate budgets for the memory of PostgreSQL and the CPU time of the API were added after the runs and
+calculated from their results.
 
 The reasons:
 
 - **Memory** hardly varies, so its budgets are strict. ClamAV needs about 90% of it and does not
-  change with our code. That is why the API has its own budget: 10 MiB in the API would not be visible
-  in the sum.
+  change with our code. That is why the API and PostgreSQL have their own budgets: 10 MiB would not be
+  visible in the sum.
 - **The peak during a signature reload** decides how much memory a server needs. ClamAV keeps the old
   signatures until the new ones are loaded.
 - **CPU time per file** is the best measure of the work for a file. It depends much less on other load on
   the machine than a duration does. The proposal was "not higher", but equal versions already differ by a
-  few percent, and 10% leaves room for that.
+  few percent, and 10% leaves room for that. ClamAV needs most of the time for a large file, so the API
+  has its own budget here too. It is wider for large files, because equal versions differed by up to 10%.
 - **Durations** vary most, because they depend on the disk and on everything else on the machine. The
   proposal was 10% for latency and 5% for throughput. This machine cannot confirm such small
-  differences. The wider budgets find a clear regression, and CPU time per file finds the smaller ones.
+  differences, so the wider budgets only find a clear regression. More CPU work can show up in the CPU
+  time per file, but added waiting time does not. See [what a passing run does not show](#limits-of-the-method).
 - **Idle CPU time** may not grow. The 10% only covers the noise. Issue #87 is expected to halve it and
   then sets a lower budget.
 - The **short run** checks sizes, memory, CPU time, the restart, and the throughput. It has fewer files, so
@@ -160,11 +178,14 @@ The reasons:
 These values are reported without a budget:
 
 - the start of all containers: it moves in steps of 5 seconds, the interval of the ClamAV health check;
-- the slowest uploads and scans (p95): a few slow writes to the disk change them by up to 27% between equal
+- the upload of one small file (median): it takes a few milliseconds on a fast disk, and equal versions differed
+  by -22% to +15%;
+- the slowest uploads and scans (p95): a few slow writes to the disk change them by up to 35% between equal
   versions, and by 48% in the comparison with `main`;
+- the duration of a signature reload: only ClamAV does this work, and our code does not change it;
 - the backlog: it takes minutes, so it is measured only once per version. Equal versions differed by 31%
   in one run;
-- single containers other than the API: their budget is the sum.
+- the other values of single containers: their budget is the sum.
 
 ## How it is measured
 
@@ -252,7 +273,10 @@ other, so the limit decides how long the last file waits. In the two full runs o
 | 1,000 files of 10 MiB, the largest size | 0.63 to 0.77 files/s, calculated from the row above | 22 to 26 minutes | 9.8 GiB |
 
 - The GitHub machines were about three times as fast for large files.
-- 1,000 waiting small files are scanned as fast as 200, and the API does not need more memory for them.
+- With 1,000 waiting files, the throughput was 15% to 25% lower than with 200 on the GitHub machines. On the machine
+  above the results were mixed. The cause is not known. The row for small files was measured with 1,000 files, so
+  it includes this. The rows for large files are extrapolated from 15 files, so the real times may be longer.
+- The API does not need more memory for 1,000 waiting files than for 200.
 - The space is needed in quarantine, and the same bytes later in clean storage. While a file moves, it exists twice, but
   only one file moves at a time.
 - With the default quota of 1 GiB per owner, 1,000 large files need at least 8 owners.
@@ -264,6 +288,18 @@ disk: 1,000 large files need up to 10 GiB, so the free-space minimum and the opt
 server with half the speed, the times double.
 
 ## Limits of the method
+
+**A run within all budgets does not prove that nothing became slower.** It only excludes changes larger than the
+budgets. For example, these changes pass:
+
+- up to 20% more time from the upload to `Clean`. That is about 150 ms on the machine above, and it does not
+  show in the CPU time if the worker only waits;
+- up to 20% more CPU time in the API for each large file, or 10% for each small file;
+- more CPU time in PostgreSQL, as long as the sum of all containers stays within its budget;
+- a few MiB in a single container, or slower p95 values, which have no budget.
+
+So read the whole report, also the rows without a budget, and compare several runs before drawing a conclusion from
+a small difference.
 
 - The numbers are only valid for comparisons on one machine. Never compare two reports from different machines.
 - Loading an update is measured with `clamdscan --reload`. A real update also tests the new signatures in a separate
