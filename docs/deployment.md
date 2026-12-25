@@ -235,19 +235,20 @@ curl --fail http://127.0.0.1:8080/health/ready
 | `/health/ready` | PostgreSQL and ClamAV answer too. Otherwise the status is `503` |
 
 `Healthy` does not mean that everything is fine. The optional [monitoring with Prometheus](monitoring.md) watches the points
-below and shows an alert with instructions, except for the certificate and the backup. It notices storage that is not
-verified only if uploads are rejected or files wait. It needs two more containers and Docker 28 or newer. The name of each alert is in brackets. Without it, monitor these yourself with the logs:
+below and shows an alert with instructions, except for the certificate and the backup. It needs two more containers and
+Docker 28 or newer. The name of each alert is in brackets. Without it, monitor these yourself with the logs:
 
-- **Storage that is not verified** (`FileSentryUploadsFail`, `FileSentryFilesWaitTooLong`). If a volume is
-  wrong, empty, or its marker cannot be read, the API logs a critical message that starts with `Storage is not verified`, at most every 10 minutes for each cause. Uploads, downloads, and
+- **Storage that is not verified** (`FileSentryUploadsFail`, or `FileSentryMaintenanceSkipped` after up to two hours
+  if nobody uploads). If a volume is wrong, empty, or its marker cannot be read, the API logs a critical
+  message that starts with `Storage is not verified`, at most every 10 minutes for each cause. Uploads, downloads, and
   deletions then get `503` with `STORAGE_NOT_VERIFIED`, and scans and maintenance stop. The same message appears if the
   database was replaced while the API runs. Then the API needs a restart. **Readiness stays `200`**,
   so watch for the message or the code. Work continues without a restart once the right volume is back, and the API
   logs `Storage was verified again`. At the start, the API stops instead, and Docker repeats the start. See
   [A volume is lost](backup-restore.md#a-volume-is-lost).
 - **An API that does not start** (`FileSentryNoMetrics`). It needs PostgreSQL to check its storage. If the
-  database does not answer or was not migrated, the API logs `The API does not start, because the database could not be used to check the storage`, stops,
-  and Docker starts it again until it succeeds. With `docker compose up` this normally does not happen, because Compose
+  database does not answer or was not migrated, the API logs
+  `The API does not start, because the database could not be used to check the storage`, stops, and Docker starts it again until it succeeds. With `docker compose up` this normally does not happen, because Compose
   waits for the database and the migration. It can happen after a restart of the host. Look at
   `docker compose ps` and `docker compose logs postgresql migrate` if it does not end.
 - **Free disk space** (`FileSentryLowDiskSpace`). When it is low, uploads get `507` and scanned files stay in `Scanning`, but

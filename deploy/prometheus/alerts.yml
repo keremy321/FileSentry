@@ -5,6 +5,8 @@
 # - A counter first appears with its first event, and "increase" does not see that one. So the rules use
 #   the whole value of a counter that did not exist at the start of the time range. After a pause of
 #   Prometheus, such an alert can therefore come once too often.
+# - "increase" estimates the whole time range, so 2 events become about 2.03. Where the number of events
+#   matters, "round" corrects that.
 # - "max by (job)" and "min by (job)" also give one alert if several API processes report the same.
 groups:
   - name: filesentry
@@ -95,11 +97,11 @@ groups:
       - alert: FileSentryManyFailedScans
         # Files with a final result, not single attempts.
         expr: |
-          sum by (job) (
+          round(sum by (job) (
               (filesentry_scan_files_total{filesentry_file_status="scan_failed"}
                 unless filesentry_scan_files_total offset 1h)
               or increase(filesentry_scan_files_total{filesentry_file_status="scan_failed"}[1h])
-          ) > 4
+          )) > 4
         labels:
           severity: warning
         annotations:
@@ -145,7 +147,7 @@ groups:
 
       - alert: FileSentryFilesWaitForStorage
         # A waiting file counts at every try, at least once a minute. Only with "storage_not_verified" the
-        # worker stops trying, so a lasting problem causes FileSentryUploadsFail or FileSentryFilesWaitTooLong.
+        # worker stops trying, so a lasting problem causes FileSentryUploadsFail or FileSentryMaintenanceSkipped.
         expr: |
           sum by (job, filesentry_promotion_reason) (
               (filesentry_promotion_deferrals_total unless filesentry_promotion_deferrals_total offset 5m)
@@ -162,17 +164,33 @@ groups:
       - alert: FileSentryUploadsFail
         # Only outcomes that are not the fault of the client.
         expr: |
-          sum by (job, filesentry_upload_outcome) (
+          round(sum by (job, filesentry_upload_outcome) (
               (filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded|storage_not_verified"}
                 unless filesentry_uploads_total offset 1h)
               or increase(filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded|storage_not_verified"}[1h])
-          ) > 2
+          )) > 2
         labels:
           severity: critical
         annotations:
           summary: FileSentry could not accept uploads. The outcome is "{{ $labels.filesentry_upload_outcome }}".
           description: Look for the reason with "docker compose logs --since 1h api".
           runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryuploadsfail
+
+      - alert: FileSentryMaintenanceSkipped
+        # Finds storage that is not verified also without uploads. Maintenance runs once an hour. One skipped
+        # run alone can be normal after a restart, while PostgreSQL still holds the lock of the old process.
+        expr: |
+          round(sum by (job) (
+              (filesentry_maintenance_runs_total{filesentry_maintenance_outcome="skipped"}
+                unless filesentry_maintenance_runs_total offset 3h)
+              or increase(filesentry_maintenance_runs_total{filesentry_maintenance_outcome="skipped"}[3h])
+          )) > 1
+        labels:
+          severity: critical
+        annotations:
+          summary: Storage maintenance was skipped {{ $value }} times within 3 hours.
+          description: Probably storage is not verified, and nothing is accepted, scanned, or downloaded. Look for "Storage is not verified" in "docker compose logs --since 3h api".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrymaintenanceskipped
 
       - alert: FileSentryStorageFindings
         # Not the findings that are normal while files are written, and not the ones of the next alert or

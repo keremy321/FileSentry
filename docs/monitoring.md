@@ -48,7 +48,8 @@ The command that finds the [address for `FILESENTRY_TRUSTED_PROXIES`](deployment
 prints `invalid IP` or an empty line for the new network, which has no gateway. Ignore that. The address of the proxy does not change.
 
 To go back, run `docker compose rm --stop --force prometheus prometheus-proxy`, remove the file from `COMPOSE_FILE`, and run
-`docker compose up --detach`. The volume `prometheus-data` keeps the collected values until you delete it.
+`docker compose up --detach`. The volume `prometheus-data` keeps the collected values until you delete it. Two empty networks also stay. To remove
+them, run `docker network rm <project>_monitoring <project>_prometheus-ui`; `<project>` is `filesentry` if you did not change it.
 
 ## Look at alerts and values
 
@@ -173,8 +174,8 @@ causes no alert.
 
 **Warning.** The oldest file has waited for its result for more than 30 minutes.
 
-1. Look for another alert first: a stuck worker, ClamAV, or storage. Without uploads, no other alert shows storage that is not verified, so
-   also run `docker compose logs --since 1h api | grep -E 'Storage is not verified|uses the storage was lost'`. If it prints something, follow
+1. Look for another alert first: a stuck worker, ClamAV, or storage. Without uploads, the alert for storage that is not verified comes only
+   after up to two hours, so also run `docker compose logs --since 1h api | grep -E 'Storage is not verified|uses the storage was lost'`. If it prints something, follow
    [Storage is not verified](#storage-is-not-verified).
 2. Without one, compare `filesentry_backlog_files` over the last hours. If it falls, a burst of uploads is being worked off. If it
    grows, more files arrive than ClamAV can scan.
@@ -276,6 +277,22 @@ downloads, deletions, scans, and maintenance stop, and nothing is deleted. `/hea
 | `The lock that shows that this API uses the storage was lost` | The API lost its connection to PostgreSQL. Look at `docker compose logs --tail 50 postgresql`. It continues by itself |
 
 The log repeats a message at most every 10 minutes. `Storage was verified again` means that everything continues.
+
+### FileSentryMaintenanceSkipped
+
+**Critical.** At least 2 runs of storage maintenance were skipped within 3 hours. Almost always storage is not verified: then uploads, downloads,
+deletions, and scans are stopped too. This alert finds that also without uploads, up to two hours after it began.
+
+1. `docker compose logs --since 3h api | grep "maintenance run skipped"` names the reason.
+2. `because storage is not verified`: see [Storage is not verified](#storage-is-not-verified) for the four causes, and
+   [Storage markers](backup-restore.md#storage-markers) for the background.
+3. `because another run holds the maintenance lock`: a second API process uses the same database, which is not supported. Look for it with
+   `docker ps`, also on other hosts, and stop it. One API never blocks itself, also not with a long run. Directly after a restart, a
+   single run can be skipped, which causes no alert.
+
+The alert can stay for up to 3 hours after the repair. It fits the default interval of one hour. If you set
+`StorageMaintenance__IntervalMinutes` to more than 80, make `3h` in the rule at least twice as long as the interval. If maintenance is off, this
+alert never fires.
 
 ### FileSentryStorageFindings
 

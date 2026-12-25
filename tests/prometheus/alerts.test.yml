@@ -213,17 +213,22 @@ tests:
       - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
         eval_time: 80m
 
-  - name: Single scans fail, after many in the past
+  - name: Four scans fail, after many in the past, and then a fifth one
     input_series:
       - series: 'filesentry_scan_files_total{job="filesentry-api", filesentry_file_status="scan_failed"}'
-        values: 200x70 203x20
+        values: 200x70 204x20 205x20
       - series: 'filesentry_scan_files_total{job="filesentry-api", filesentry_file_status="clean"}'
-        values: 0+10x90
+        values: 0+10x120
     promql_expr_test:
       - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
         eval_time: 72m
       - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
         eval_time: 90m
+      - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
+        eval_time: 95m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
 
   - name: The signatures become older than 7 days
     input_series:
@@ -356,6 +361,21 @@ tests:
       - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
         eval_time: 70m
 
+  - name: Two uploads fail, after some in the past, and then a third one
+    input_series:
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="upload_failed"}'
+        values: 10x70 12x20 13x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 72m
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 90m
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 95m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryUploadsFail", alertstate="firing", job="filesentry-api", filesentry_upload_outcome="upload_failed", severity="critical"}'
+            value: 1
+
   - name: Clients make mistakes, and one upload failed
     input_series:
       - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="file_too_large"}'
@@ -367,6 +387,39 @@ tests:
         eval_time: 12m
       - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
         eval_time: 30m
+
+  - name: Maintenance is skipped for the first time, and again an hour later
+    input_series:
+      - series: 'filesentry_maintenance_runs_total{job="filesentry-api", filesentry_maintenance_mode="report_only", filesentry_maintenance_outcome="skipped"}'
+        values: _x60 1x59 2x240
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing"}
+        eval_time: 110m
+      - expr: ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing"}
+        eval_time: 130m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1
+      # No run was skipped in the last 3 hours.
+      - expr: ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing"}
+        eval_time: 310m
+
+  - name: One run is skipped, after some in the past, and then a second one
+    input_series:
+      - series: 'filesentry_maintenance_runs_total{job="filesentry-api", filesentry_maintenance_mode="report_only", filesentry_maintenance_outcome="skipped"}'
+        values: 7x200 8x60 9x60
+      - series: 'filesentry_maintenance_runs_total{job="filesentry-api", filesentry_maintenance_mode="report_only", filesentry_maintenance_outcome="complete"}'
+        values: 1+1x320
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing"}
+        eval_time: 203m
+      - expr: ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing"}
+        eval_time: 255m
+      - expr: ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing"}
+        eval_time: 265m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryMaintenanceSkipped", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1
 
   - name: Maintenance finds that files are missing
     input_series:
