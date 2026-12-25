@@ -29,6 +29,10 @@
     </PackageReference>
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="10.0.16" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <!--
+      Needs System.Diagnostics.DiagnosticSource 11, which replaces the version of the .NET 10 runtime
+      in this application, also when metrics are off.
+    -->
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
   </ItemGroup>
 

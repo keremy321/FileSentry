@@ -282,6 +282,8 @@ FILESENTRY_OTLP_ENDPOINT=http://collector:4318
   waits at most 2 seconds for the last one. Failed exports are not repeated, but counters keep their totals, so the
   next export contains them. The API logs `Metrics could not be sent to the collector` with a short reason, such as
   `ConnectionError` or `HTTP 401`, at most every 10 minutes.
+- With `grpc` and `https`, the export can keep failing after the collector once did not offer HTTP/2. Restart the API
+  if the warning stays although the collector works, or use `http/protobuf`.
 - The standard `OTEL_*` variables have no effect. They cannot turn on the export or change what is sent.
 
 ### Logs

@@ -42,6 +42,7 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
         ["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"] = "delta",
         // An unknown value stops the SDK if it reads the variable.
         ["OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY"] = "unknown",
+        ["otel_dotnet_experimental_otlp_retry"] = "unknown",
         ["OTEL_LOG_LEVEL"] = "debug",
         ["OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS"] = "stdout"
     };
@@ -107,7 +108,8 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
         Assert.DoesNotContain(metrics.Points, point => point.HasExemplar);
 
         // The table "Metrics of the platform" in docs/metrics.md, as a running API reports it. The two
-        // counters for failed commands and connection timeouts have no value here.
+        // counters for failed commands and connection timeouts have no value here. The own metrics have
+        // their own tests.
         Assert.Equal(
             [
                 "aspnetcore.rate_limiting.requests, Counter, {request}, aspnetcore.rate_limiting.policy+aspnetcore.rate_limiting.result",
@@ -124,6 +126,7 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
                 "kestrel.active_connections, UpDownCounter, {connection}, "
             ],
             metrics.Points
+                .Where(point => !point.Name.StartsWith("filesentry.", StringComparison.Ordinal))
                 .Select(point => $"{point.Name}, {point.Instrument}, {point.Unit}, "
                     + string.Join('+', point.Attributes.Keys.Order(StringComparer.Ordinal)))
                 .Distinct()
@@ -172,6 +175,10 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
             libraryMeter.CreateCounter<long>("db.client.unlisted").Add(1);
             libraryMeter.CreateCounter<long>("db.client.operation.failed").Add(
                 1, new KeyValuePair<string, object?>("unlisted.attribute", "unlisted value"));
+            // Attributes of the meter would be sent with the allowed metric.
+            using var taggedMeter = new Meter(
+                "Npgsql", null, [new KeyValuePair<string, object?>("unlisted.meter.attribute", "unlisted value")]);
+            taggedMeter.CreateCounter<long>("db.client.operation.failed").Add(1);
         }
 
         var metrics = new OtlpMetrics(Assert.Single(receiver.Requests).Body);

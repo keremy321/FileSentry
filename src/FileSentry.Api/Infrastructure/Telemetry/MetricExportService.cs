@@ -20,6 +20,7 @@ internal sealed class MetricExportService(
     private const int ShutdownTimeoutMilliseconds = 2_000;
     private const int MaximumResponseBytes = 64 * 1024;
     private const string MetricsPath = "/v1/metrics";
+    private const string RetryVariable = "OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY";
 
     private readonly Lock _shutdownLock = new();
     private MeterProvider? _provider;
@@ -87,7 +88,8 @@ internal sealed class MetricExportService(
     {
         AllowedMetric? allowed = MetricAllowList.Metrics.FirstOrDefault(metric =>
             metric.Meter == instrument.Meter.Name && metric.Name == instrument.Name);
-        return allowed is null
+        // TagKeys does not filter the attributes of the meter itself, which the SDK sends too.
+        return allowed is null || instrument.Meter.Tags?.Any() == true
             ? MetricStreamConfiguration.Drop
             : new MetricStreamConfiguration
             {
@@ -118,8 +120,13 @@ internal sealed class MetricExportService(
         // Set here and not in the exporter options, so the SDK never sees the secret.
         TelemetryOptionsValidator.TryAddHeaders(options.Headers, _httpClient.DefaultRequestHeaders);
 
-        // The exporter reads this variable directly. It would keep failed exports in memory or on disk.
-        Environment.SetEnvironmentVariable("OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY", null);
+        // The exporter reads this variable directly, in any letter case. It would keep failed exports
+        // in memory or on disk.
+        foreach (string name in Environment.GetEnvironmentVariables().Keys.Cast<string>()
+            .Where(name => name.Equals(RetryVariable, StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
 
         // Every property is set, because the defaults come from OTEL_* environment variables.
         var exporterOptions = new OtlpExporterOptions
