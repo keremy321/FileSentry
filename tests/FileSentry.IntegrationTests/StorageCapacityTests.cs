@@ -815,6 +815,9 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         using WebApplicationFactory<Program> host = CreateHost(
             SimulatedDisk.Shared(long.MaxValue), 100 * MiB, interceptors: listing);
         var measurement = host.Services.GetRequiredService<UnchargedStorageMeasurement>();
+        // The host stops these in the opposite order and waits for each. So the listing ends before the lock is released.
+        List<IHostedService> hosted = [.. host.Services.GetServices<IHostedService>()];
+        Assert.InRange(hosted.IndexOf(measurement), hosted.FindIndex(service => service is StorageUseLock) + 1, hosted.Count);
         // The host disposes its services when it has stopped.
         StorageCapacityGuard guard = Guard(host);
         try
