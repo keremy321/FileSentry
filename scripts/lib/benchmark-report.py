@@ -5,7 +5,10 @@ because both sides of a round are measured directly after each other. A few valu
 than one round has. For them, the files of all rounds are compared at once. Exits with 1 when a
 budget is broken or a value is missing. docs/performance.md gives the reason for each budget.
 
-Usage: python3 -I scripts/lib/benchmark-report.py <results.tsv> full|short
+The worker of v1.1.0 looked for work every second. A newer version must need clearly less idle CPU time
+than v1.1.0 (new-worker). Two copies with the same worker must need about the same (same-worker).
+
+Usage: python3 -I scripts/lib/benchmark-report.py <results.tsv> full|short new-worker|same-worker
 """
 
 import csv
@@ -92,7 +95,7 @@ def with_range(values):
     return f"{number(median(values))} ({number(min(values))} to {number(max(values))})"
 
 
-def main(path, mode):
+def main(path, mode, worker):
     values = defaultdict(list)
     with open(path, encoding="utf-8") as results:
         for side, round_number, metric, value in csv.reader(results, delimiter="\t"):
@@ -104,6 +107,8 @@ def main(path, mode):
     print("|---|---|---|---|---|---|---|")
     for row in ROWS:
         budget = row.budget if mode == "full" else row.short_budget
+        if row.metric == "idle.cpu.total" and worker == "same-worker":
+            budget = "+10%" if mode == "full" else "+15%"
         rounds = sorted(n for side, metric, n in values if side == "baseline" and metric == row.metric)
         if not rounds:
             if budget is not None:
@@ -133,6 +138,7 @@ def main(path, mode):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[2] not in ("full", "short"):
+    if (len(sys.argv) != 4 or sys.argv[2] not in ("full", "short")
+            or sys.argv[3] not in ("new-worker", "same-worker")):
         sys.exit(__doc__)
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    sys.exit(main(*sys.argv[1:]))

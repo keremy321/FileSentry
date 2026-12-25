@@ -539,8 +539,12 @@ fi
 check_signatures
 
 status=0
+worker=same-worker
+if [[ "${version[baseline]}" == v1.1.0 && "${version[candidate]}" != v1.1.0 && "$fault" == false ]]; then
+  worker=new-worker
+fi
 write_report > "$work_dir/report.md"
-python3 -I "$repository_root/scripts/lib/benchmark-report.py" "$work_dir/results.tsv" "$mode" \
+python3 -I "$repository_root/scripts/lib/benchmark-report.py" "$work_dir/results.tsv" "$mode" "$worker" \
   >> "$work_dir/report.md" || status=$?
 cat "$work_dir/report.md"
 if [[ -n "$output" ]]; then

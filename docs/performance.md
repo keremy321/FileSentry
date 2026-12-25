@@ -175,8 +175,8 @@ limit only catches large additions, such as a new system package. If it is reach
 
 The last two columns show the changes that were measured between two copies of v1.1.0. They are the noise of the
 method: one full run on the machine above, and 3 full and 3 short runs on GitHub machines with 4 cores. All 7 runs
-stayed within all budgets of their kind at that time. The idle CPU time must now be lower than in v1.1.0, so equal
-versions break this budget.
+stayed within all budgets of their kind. The benchmark uses the lower budget for the idle CPU time only for a newer
+version against v1.1.0. If both sides have the same worker, the budget is +10%, and +15% in a short run.
 
 `--fault` makes the API larger and slower, to show that budgets can break. It ran only on GitHub machines. The
 full run broke the budgets for both sizes, the memory of the API and of all containers, all CPU times, the
@@ -302,7 +302,7 @@ scripts/benchmark.sh
 # An image, for example a release candidate.
 scripts/benchmark.sh --candidate ghcr.io/keremy321/filesentry-api@<digest>
 
-# The method itself: equal versions must stay within the budgets, except for the idle CPU time.
+# The method itself: equal versions must stay within the budgets.
 scripts/benchmark.sh --candidate v1.1.0
 
 # A slower and larger candidate. This must fail.
