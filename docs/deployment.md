@@ -248,10 +248,11 @@ curl --fail http://127.0.0.1:8080/health/ready
   including uploads in progress, already wait for a scan result`, at most every 10 minutes as a warning.
   Check the ClamAV container and the API logs. Uploads are accepted again as soon as files are finished,
   without a restart. See [During a ClamAV outage](#during-a-clamav-outage).
-- **A background worker that hangs.** The API logs `The background worker scanner has made no progress`, or `maintenance`,
-  6 to 8 minutes after the last progress of the scanner, or about an hour after the start of a maintenance run that does not
-  end. It repeats this every 10 minutes. Files wait safely, but nothing is scanned or cleaned up. Look for errors of the disk and the database, then restart the
-  API with `docker compose restart api`. [docs/metrics.md](metrics.md#when-a-worker-is-stuck) explains the times.
+- **A background worker that hangs.** The API logs `The background worker scanner has made no progress`, 6 to 8
+  minutes after the last progress, or `The background worker maintenance ...`, about an hour after the start of a run
+  that does not end. It repeats this every 10 minutes. Files wait safely, but nothing is scanned or cleaned up. Look
+  for errors of the disk and the database, then restart the API with `docker compose restart api`.
+  [docs/metrics.md](metrics.md#when-a-worker-is-stuck) explains the times.
 - **Age of the virus signatures.** Old signatures weaken every scan, but they change neither readiness nor
   scan results. The API asks ClamAV once per hour, also without metrics, and logs `The virus signatures are ...
   days old` if they are older than 7 days. It logs `The age of the virus signatures is unknown` if ClamAV
