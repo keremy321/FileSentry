@@ -160,8 +160,8 @@ idle worker never looks stuck, and a worker that hangs is visible in the next ex
   taken into account.
 - The 30 minutes are for the last step of a run, because a run checks its time limit only between two steps.
 - An age above `0` alone is normal, because work takes time. Use `filesentry.worker.stalled` for alerts.
-- A worker whose work fails, for example because the database does not answer, is not stuck. It tries again every second. The
-  metrics of the database, readiness, and the logs show such problems.
+- A worker whose work fails, for example because the database does not answer, is not stuck. The scanner tries again
+  every second, and maintenance at its next run. The metrics of the database, readiness, and the logs show such problems.
 - Also without metrics, the API checks this once a minute and logs `The background worker ... has made no progress`, at most two
   minutes after the limit and then every 10 minutes for each worker. Nothing is restarted, and `/health/live` and `/health/ready`
   do not change.
