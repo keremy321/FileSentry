@@ -349,7 +349,7 @@ them with the budget of that setup.
 
 ## Backlog of 1,000 files
 
-Issue #85 limits the number of files that wait for a scan, provisionally to 1,000. The worker scans one file after the
+Issue #85 limits the number of files that wait for a scan to 1,000. The worker scans one file after the
 other, so the limit decides how long the last file waits. In the two full runs on the machine above:
 
 | Backlog | Throughput | Time until the last file is scanned | Space for the files |
@@ -372,6 +372,10 @@ smaller limit would reject normal use. In the worst case the last file waits abo
 make that longer without a benefit, because the worker does not become faster. The limit does not protect the
 disk: 1,000 large files need up to 10 GiB, so the free-space minimum and the optional total cap stay necessary. On a
 server with half the speed, the times double.
+
+Issue #84 confirmed the number with 1 million records. Even 10,000 waiting files add only about 10 ms to an upload and 20 ms to
+a scan, so the time and the space decide, not the database. The
+[deployment guide](deployment.md#large-installations) has the numbers.
 
 ## Low-resource profile
 
@@ -456,5 +460,6 @@ a small difference.
 - Loading an update is measured with `clamdscan --reload`. A real update also tests the new signatures in a separate
   process before that, which needs memory too. Issue #89 measures a real update.
 - Random files are the simplest case for ClamAV. Large documents and archives with much content need more time.
-- There are only a few hundred files, and the database is almost empty. Issue #84 measures a large installation.
+- There are only a few hundred files, and the database is almost empty. `scripts/benchmark-large.sh` measures
+  [large installations](deployment.md#large-installations).
 - The hourly storage maintenance does not run during the measurements.
