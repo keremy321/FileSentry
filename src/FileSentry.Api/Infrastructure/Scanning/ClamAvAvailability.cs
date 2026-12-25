@@ -1,0 +1,90 @@
+using FileSentry.Api.Infrastructure.Storage;
+
+namespace FileSentry.Api.Infrastructure.Scanning;
+
+public sealed record ClamAvCheck(bool IsAvailable, DateTimeOffset CheckedAtUtc);
+
+// What the scanner worker knows about ClamAV. Only the worker of this process checks and reports;
+// anything else can read the last result at any time without a new check.
+public sealed class ClamAvAvailability(
+    IClamAvClient client,
+    TimeProvider timeProvider,
+    RepeatedWarningFilter warningFilter,
+    ILogger<ClamAvAvailability> logger)
+{
+    // A little below the minute that docs/metrics.md promises, because the worker may be late.
+    public static readonly TimeSpan IdleCheckInterval = TimeSpan.FromSeconds(50);
+
+    // ClamAV itself needs longer than this to load its signatures, so files wait little longer than
+    // necessary after it is back. A check is one small connection.
+    public static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromSeconds(15);
+
+    private volatile ClamAvCheck? _lastCheck;
+    private long _lastCheckTimestamp;
+    private TimeSpan _checkDelay;
+    private int _failedChecks;
+    private int _failedConnections;
+    private bool _outageWasLogged;
+
+    // Null before the first check, and forever if the worker is disabled.
+    public ClamAvCheck? LastCheck => _lastCheck;
+
+    // Zero if a check is due. Measured without the wall clock, which can be set back.
+    public TimeSpan NextCheckIn
+    {
+        get
+        {
+            TimeSpan remaining = _lastCheck is null
+                ? TimeSpan.Zero
+                : _checkDelay - timeProvider.GetElapsedTime(_lastCheckTimestamp);
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+    }
+
+    public async Task<bool> CheckAsync(CancellationToken cancellationToken)
+    {
+        bool isAvailable = await client.PingAsync(cancellationToken);
+        _failedChecks = isAvailable ? 0 : _failedChecks + 1;
+        Record(isAvailable);
+        return isAvailable;
+    }
+
+    // ClamAV answered the check, but the scan could not reach it. The delays keep growing until a
+    // scan gets through, also if the checks in between succeed. Otherwise the same file would be
+    // claimed and given back in a fast loop.
+    public void ReportConnectionFailed()
+    {
+        _failedConnections++;
+        Record(isAvailable: false);
+    }
+
+    public void ReportConnected() => _failedConnections = 0;
+
+    private void Record(bool isAvailable)
+    {
+        _lastCheckTimestamp = timeProvider.GetTimestamp();
+        _checkDelay = isAvailable
+            ? IdleCheckInterval
+            : GetRetryDelay(_failedChecks + _failedConnections);
+        _lastCheck = new ClamAvCheck(isAvailable, timeProvider.GetUtcNow());
+
+        if (!isAvailable)
+        {
+            LogLevel level = warningFilter.GetLevel("clamav-unavailable", LogLevel.Warning, LogLevel.Debug);
+            logger.Log(level, "ClamAV does not answer. Files wait in quarantine until it answers again.");
+            _outageWasLogged |= level == LogLevel.Warning;
+        }
+        else if (_outageWasLogged)
+        {
+            // Only after a logged warning, so it is limited in the same way.
+            logger.LogInformation("ClamAV answers again. Waiting files are scanned now.");
+            _outageWasLogged = false;
+        }
+    }
+
+    private static TimeSpan GetRetryDelay(int failures)
+    {
+        TimeSpan delay = TimeSpan.FromSeconds(1L << Math.Min(failures - 1, 10));
+        return delay < MaximumRetryDelay ? delay : MaximumRetryDelay;
+    }
+}

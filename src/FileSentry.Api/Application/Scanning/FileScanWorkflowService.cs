@@ -41,6 +41,15 @@ public sealed class FileScanWorkflowService(
         return recovered + cleaned + requeued;
     }
 
+    public Task<bool> HasClaimableFileAsync(CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        return dbContext.FileRecords.AnyAsync(
+            record => record.Status == FileRecordStatus.PendingScan
+                && (record.NextScanAttemptAtUtc == null || record.NextScanAttemptAtUtc <= now),
+            cancellationToken);
+    }
+
     public async Task<FileScanJob?> TryClaimNextAsync(CancellationToken cancellationToken)
     {
         dbContext.ChangeTracker.Clear();
@@ -108,6 +117,52 @@ public sealed class FileScanWorkflowService(
             attemptNumber,
             record.StorageName,
             record.SizeBytes,
+            record.CorrelationId);
+    }
+
+    // Undoes a claim whose content never left this process. The file waits again at its old place and
+    // the attempt is not counted. The claim can already be lost to a delete or to the recovery of
+    // stale claims; then nothing changes. Not cancelable, because a claim that stays behind when the
+    // host stops is later counted as interrupted.
+    public async Task ReleaseClaimAsync(FileScanJob job, ScanFailureCode? failureCode)
+    {
+        dbContext.ChangeTracker.Clear();
+        await using IDbContextTransaction transaction =
+            await dbContext.Database.BeginTransactionAsync(CancellationToken.None);
+        FileRecord? record = await LockFileAsync(job.FileRecordId, CancellationToken.None);
+        ScanAttempt? attempt = await dbContext.ScanAttempts.SingleOrDefaultAsync(
+            candidate => candidate.Id == job.ScanAttemptId,
+            CancellationToken.None);
+        if (record is null
+            || record.Status != FileRecordStatus.Scanning
+            || record.ActiveScanAttemptId != job.ScanAttemptId
+            || attempt is null
+            || attempt.CompletedAtUtc is not null)
+        {
+            return;
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        // The next claim uses the same attempt number.
+        dbContext.ScanAttempts.Remove(attempt);
+        record.Status = FileRecordStatus.PendingScan;
+        record.ScanAttemptCount = job.AttemptNumber - 1;
+        record.UpdatedAtUtc = now;
+        ClearActiveClaim(record);
+        auditWriter.Add(
+            AuditEventType.ScanFailed,
+            GetOrCreateCorrelationId(record),
+            fileRecordId: record.Id,
+            previousStatus: FileRecordStatus.Scanning,
+            newStatus: FileRecordStatus.PendingScan,
+            failureCode: failureCode,
+            durationMilliseconds: Math.Max(0, (long)(now - attempt.StartedAtUtc).TotalMilliseconds));
+        await dbContext.SaveChangesAsync(CancellationToken.None);
+        await transaction.CommitAsync(CancellationToken.None);
+        logger.LogInformation(
+            "File {FileRecordId} waits again because the connection to ClamAV failed before any content was sent ({FailureCode}). The attempt does not count. CorrelationId={CorrelationId}",
+            record.Id,
+            failureCode,
             record.CorrelationId);
     }
 

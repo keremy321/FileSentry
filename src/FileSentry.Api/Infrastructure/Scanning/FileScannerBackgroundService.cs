@@ -6,6 +6,7 @@ namespace FileSentry.Api.Infrastructure.Scanning;
 
 public sealed class FileScannerBackgroundService(
     IServiceScopeFactory scopeFactory,
+    ClamAvAvailability availability,
     IOptions<ScannerWorkerOptions> options,
     TimeProvider timeProvider,
     ILogger<FileScannerBackgroundService> logger) : BackgroundService
@@ -19,6 +20,7 @@ public sealed class FileScannerBackgroundService(
             return;
         }
 
+        var pollingInterval = TimeSpan.FromMilliseconds(configuredOptions.PollingIntervalMilliseconds);
         logger.LogInformation("The durable file scanner worker started.");
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -30,8 +32,10 @@ public sealed class FileScannerBackgroundService(
                 bool processed = await processor.ProcessNextAsync(stoppingToken);
                 if (!processed && prepared == 0)
                 {
+                    // A long polling interval must not delay the next check of ClamAV.
+                    TimeSpan nextCheck = availability.NextCheckIn;
                     await Task.Delay(
-                        TimeSpan.FromMilliseconds(configuredOptions.PollingIntervalMilliseconds),
+                        nextCheck < pollingInterval ? nextCheck : pollingInterval,
                         timeProvider,
                         stoppingToken);
                 }
@@ -42,11 +46,12 @@ public sealed class FileScannerBackgroundService(
             }
             catch (Exception exception)
             {
-                logger.LogError(exception, "The durable file scanner worker iteration failed.");
-                await Task.Delay(
-                    TimeSpan.FromMilliseconds(configuredOptions.PollingIntervalMilliseconds),
-                    timeProvider,
-                    stoppingToken);
+                // Exception messages may contain paths, so only the type and code are logged.
+                logger.LogError(
+                    "The durable file scanner worker iteration failed ({ExceptionType}, error {ErrorCode}).",
+                    exception.GetType().Name,
+                    exception.HResult);
+                await Task.Delay(pollingInterval, timeProvider, stoppingToken);
             }
         }
 

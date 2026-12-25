@@ -247,7 +247,7 @@ curl --fail http://127.0.0.1:8080/health/ready
   `SCAN_BACKLOG_FULL` once 1,000 files wait. The API logs `Upload was rejected because ... files,
   including uploads in progress, already wait for a scan result`, at most every 10 minutes as a warning.
   Check the ClamAV container and the API logs. Uploads are accepted again as soon as files are finished,
-  without a restart.
+  without a restart. See [During a ClamAV outage](#during-a-clamav-outage).
 - **Age of the virus signatures.** Failed updates do not change readiness. This prints the version and
   date:
 
@@ -259,6 +259,27 @@ curl --fail http://127.0.0.1:8080/health/ready
   should end with `Findings=none`.
 - **Files that end as `ScanFailed`**, the expiry date of the TLS certificate, and the age of the last
   successful backup.
+
+### During a ClamAV outage
+
+While ClamAV is stopped, restarts, or loads signatures without answering:
+
+- `/health/ready` returns `503`. The API logs `ClamAV does not answer`, at most every 10 minutes, and
+  `ClamAV answers again` afterwards.
+- Files keep the status `PendingScan` and stay in quarantine. They use up no scan attempt, however long
+  the outage is, and count for the quota and the limit of waiting files. Owners can delete them. Uploads
+  are accepted until the limit is reached.
+- Files that were already scanned are still moved to clean storage and can be downloaded.
+- Once ClamAV answers, the API continues by itself, normally within 15 seconds, and every waiting file
+  gets its real result. Do not restart the API or upload the files again.
+
+A file that was being scanned when the outage began loses one of its attempts and is tried again. Files
+that already ended as `ScanFailed` without a planned retry are not scanned again; their owner can delete
+and upload them again.
+
+If ClamAV does not come back, look at `docker compose ps` and `docker compose logs clamav`. After a crash
+of its daemon, for example with too little memory, the container can keep running as `unhealthy`. Docker
+does not restart it then, so do it yourself with `docker compose restart clamav`.
 
 ### Metrics
 
