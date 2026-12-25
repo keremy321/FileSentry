@@ -265,9 +265,6 @@ public sealed class FileIngestionService(
         }
     }
 
-    // Bounds the total time a body may take, because a client that keeps sending slowly would
-    // otherwise hold its reserved space for as long as it likes. The timeout exists only while
-    // the body is read, so it can never cancel the database transaction or a commit.
     private void EnsureStorageIsVerified()
     {
         if (!storageIdentity.IsVerified())
@@ -281,6 +278,9 @@ public sealed class FileIngestionService(
         }
     }
 
+    // Bounds the total time a body may take, because a client that keeps sending slowly would
+    // otherwise hold its reserved space for as long as it likes. The timeout exists only while
+    // the body is read, so it can never cancel the database transaction or a commit.
     private async Task<UploadedTempFile> ReceiveBodyAsync(
         Stream requestBody,
         string? requestContentType,

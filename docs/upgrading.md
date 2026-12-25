@@ -237,6 +237,9 @@ afterwards.
    ```
 
    The `migrate` service must show `Exited (0)`.
+   The first start marks the three storage volumes as the storage of this installation, see
+   [Storage markers](backup-restore.md#storage-markers). If the API stops with the message that none of the listed files
+   was found, a wrong or empty volume is mounted. Nothing was changed. Stop it, mount the right volume, and start again.
 5. [Check the result](#6-check-the-result). An interrupted scan starts again after at most 3 minutes.
 
 To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as described under
