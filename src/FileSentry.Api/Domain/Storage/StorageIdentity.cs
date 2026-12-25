@@ -12,6 +12,7 @@ public sealed class StorageIdentity
     public DateTimeOffset CreatedAtUtc { get; set; }
 
     // Set once all markers are on disk. Until then a missing marker can be the result of a crash.
-    // Afterwards it means that the storage is not the one of this installation.
+    // Afterwards it means that the storage is not the one of this installation. Each acceptance of other
+    // storage by the operator sets it again.
     public DateTimeOffset? MarkersCreatedAtUtc { get; set; }
 }

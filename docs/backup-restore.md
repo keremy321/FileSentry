@@ -378,11 +378,16 @@ into volumes that do not have them, and one audit event. It deletes, moves, and 
 
 1. Set the values of [step 3 of the restore](#1-prepare-the-host) in `deploy/.env`, so that maintenance only
    reports. The command refuses `Enforce`.
-2. Stop the API. The command refuses to run while an API uses the database.
+2. Stop the API, also if it does not run at the moment.
 
    ```bash
    docker compose stop api
    ```
+
+   The command refuses to run next to an API, but it only sees an API that is connected to the database. Docker
+   restarts an API that refused to start again and again. Between two attempts the command can run, and the next attempt
+   then starts with the storage you accepted, before you checked it. An API that just lost its database
+   connection is not seen either. It does not use the accepted storage until it is restarted.
 
 3. Show the differences. This changes nothing.
 
@@ -395,7 +400,7 @@ into volumes that do not have them, and one audit event. It deletes, moves, and 
    areas it wants to mark are the ones you expect. An area with the marker of **another installation** is almost
    certainly the wrong volume.
 
-4. Accept them with this code. Another installation or other volumes have another code.
+4. Accept them with this code. It works once. Another installation or other volumes have another code.
 
    ```bash
    docker compose run --rm migrate --accept-storage <code>

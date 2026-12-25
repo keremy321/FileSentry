@@ -98,7 +98,7 @@ public sealed class StorageMaintenanceRunner(
         StorageMaintenanceOptions configured,
         CancellationToken cancellationToken)
     {
-        if (!storageIdentity.IsVerified())
+        if (!await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken))
         {
             logger.LogError(
                 "Storage maintenance run skipped because storage is not verified as the storage of this installation.");
@@ -137,7 +137,7 @@ public sealed class StorageMaintenanceRunner(
         while (check.Pass != StorageMaintenancePass.Finished)
         {
             // Also for the passes that only change records.
-            isStorageVerified = storageIdentity.IsVerified();
+            isStorageVerified = await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
             if (!isStorageVerified)
             {
                 break;

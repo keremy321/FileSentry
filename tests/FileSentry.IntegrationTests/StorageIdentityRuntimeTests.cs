@@ -276,7 +276,7 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
             new RepeatedWarningFilter(time),
             new ListLogger(log));
         string marker = await File.ReadAllTextAsync(Path.Combine(factory.CleanRootPath, StorageMarker.FileName));
-        gate.Open(Guid.Parse(marker.Trim().Split(' ')[^1]));
+        gate.Open(new StorageInstallation(Guid.Parse(marker.Trim().Split(' ')[^1]), DateTimeOffset.UtcNow));
         await using (await BreakAsync("clean", "missing"))
         {
             for (int request = 0; request < 50; request++)

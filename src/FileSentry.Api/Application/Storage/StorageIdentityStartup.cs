@@ -2,6 +2,7 @@ using FileSentry.Api.Domain.Storage;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace FileSentry.Api.Application.Storage;
 
@@ -31,14 +32,14 @@ public sealed class StorageIdentityStartup(
         bool isVerified = false;
         try
         {
-            Guid? installationId = await useLock.AcquireAsync(cancellationToken);
+            StorageInstallation? installation = await useLock.AcquireAsync(cancellationToken);
             // A normal start ends here, before the first and slow use of Entity Framework.
-            if (installationId is not Guid id || !reader.HasAllMarkersOf(id))
+            if (installation is null || !reader.HasAllMarkersOf(installation.Id))
             {
-                id = await VerifyOrCreateAsync(cancellationToken);
+                installation = await VerifyOrCreateAsync(cancellationToken);
             }
 
-            gate.Open(id);
+            gate.Open(installation);
             isVerified = true;
         }
         catch (Exception exception) when (StorageIdentityException.IsDatabaseFailure(exception))
@@ -58,7 +59,7 @@ public sealed class StorageIdentityStartup(
         }
     }
 
-    private async Task<Guid> VerifyOrCreateAsync(CancellationToken cancellationToken)
+    private async Task<StorageInstallation> VerifyOrCreateAsync(CancellationToken cancellationToken)
     {
         StorageIdentity? identity = await reader.ReadIdentityAsync(cancellationToken);
         if (StorageIdentityReader.GetRecordState(identity) == StorageIdentityRecord.Complete)
@@ -67,14 +68,25 @@ public sealed class StorageIdentityStartup(
         }
         else
         {
-            identity = await CreateAsync(cancellationToken);
+            await CreateAsync(cancellationToken);
         }
 
-        return identity!.InstallationId;
+        // Read as every later comparison does: PostgreSQL stores times less exactly.
+        await dbContext.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            return await StorageInstallation.ReadAsync(
+                    (NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken)
+                ?? throw StorageIdentityException.Uncertain("The database changed during the start");
+        }
+        finally
+        {
+            await dbContext.Database.CloseConnectionAsync();
+        }
     }
 
     // Several API processes can start at the same time. The lock lets one after the other do this.
-    private async Task<StorageIdentity> CreateAsync(CancellationToken cancellationToken)
+    private async Task CreateAsync(CancellationToken cancellationToken)
     {
         await dbContext.Database.OpenConnectionAsync(cancellationToken);
         try
@@ -83,7 +95,7 @@ public sealed class StorageIdentityStartup(
             await dbContext.Database.ExecuteSqlAsync($"SELECT pg_advisory_lock({key})", cancellationToken);
             try
             {
-                return await CreateLockedAsync(cancellationToken);
+                await CreateLockedAsync(cancellationToken);
             }
             finally
             {
@@ -99,14 +111,14 @@ public sealed class StorageIdentityStartup(
         }
     }
 
-    private async Task<StorageIdentity> CreateLockedAsync(CancellationToken cancellationToken)
+    private async Task CreateLockedAsync(CancellationToken cancellationToken)
     {
         // Another process can have finished while this one waited.
         StorageIdentity? identity = await reader.ReadIdentityAsync(cancellationToken);
         IReadOnlyList<StorageArea> missing = await FindAreasWithoutMarkerAsync(identity, cancellationToken);
         if (identity is { MarkersCreatedAtUtc: not null })
         {
-            return identity;
+            return;
         }
 
         if (identity is null)
@@ -154,7 +166,6 @@ public sealed class StorageIdentityStartup(
         identity.MarkersCreatedAtUtc = timeProvider.GetUtcNow();
         await dbContext.SaveChangesAsync(cancellationToken);
         logger.LogInformation("The storage areas were marked as the storage of this installation.");
-        return identity;
     }
 
     // Throws if any area stops the start. A confirmed mismatch is reported before an uncertain area,

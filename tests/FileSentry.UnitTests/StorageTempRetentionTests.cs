@@ -41,7 +41,7 @@ public sealed class StorageTempRetentionTests : IDisposable
             StorageMarker.Create(_paths.GetAreaPath(area), area, installationId, StorageDisk.Default);
         }
 
-        _gate.Open(installationId);
+        _gate.Open(new StorageInstallation(installationId, _now));
     }
 
     [Fact]

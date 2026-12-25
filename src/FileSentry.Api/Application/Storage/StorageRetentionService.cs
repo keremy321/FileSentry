@@ -314,6 +314,11 @@ public sealed class StorageRetentionService(
             return;
         }
 
+        if (!await run.IsStorageVerifiedAsync(dbContext, cancellationToken))
+        {
+            return;
+        }
+
         // Scan attempts are removed by the database-level cascade.
         await dbContext.FileRecords
             .Where(record => ids.Contains(record.Id))
@@ -569,6 +574,10 @@ public sealed class StorageRetentionService(
             newStatus: FileRecordStatus.Deleted,
             failureCode: failureCode);
         await dbContext.SaveChangesAsync(cancellationToken);
+        if (!await run.IsStorageVerifiedAsync(dbContext, cancellationToken))
+        {
+            return false;
+        }
 
         RemovalOutcome removal = RemoveObservedBytes(
             run,

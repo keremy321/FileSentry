@@ -18,7 +18,7 @@ namespace FileSentry.Api.Application.Storage;
 // the markers. It never touches a stored file or a file record.
 //
 // The code is derived from the installation and from the differences, so a code for another installation
-// or for an earlier situation is refused.
+// or for an earlier situation is refused. It also depends on the last acceptance, so each code works once.
 public sealed class StorageAcceptCommand(
     FileSentryDbContext dbContext,
     StorageIdentityReader reader,
@@ -115,7 +115,8 @@ public sealed class StorageAcceptCommand(
 
     // The audit entry comes first, so no marker is written without one. A crash leaves some markers
     // unwritten, and the command can run again. For an ID that already had its markers this stays noted,
-    // so that no start creates a missing one by itself.
+    // so that no start creates a missing one by itself. Its new time is stored before any marker, so an API
+    // that lost its lock and still runs never takes the accepted storage for its own.
     private async Task<int> AcceptAsync(
         StorageIdentity? identity,
         IReadOnlyList<StorageArea> accepted,
@@ -130,6 +131,10 @@ public sealed class StorageAcceptCommand(
                 CreatedAtUtc = timeProvider.GetUtcNow()
             };
             dbContext.StorageIdentities.Add(identity);
+        }
+        else if (identity.MarkersCreatedAtUtc is not null)
+        {
+            identity.MarkersCreatedAtUtc = timeProvider.GetUtcNow();
         }
 
         auditWriter.Add(AuditEventType.StorageAccepted, CorrelationIdPolicy.Create());
@@ -199,7 +204,8 @@ public sealed class StorageAcceptCommand(
         // Without an ID, an account identifies the installation. Its ID is random too.
         Guid installation = identity?.InstallationId
             ?? await dbContext.Users.OrderBy(user => user.Id).Select(user => user.Id).FirstOrDefaultAsync(cancellationToken);
-        var situation = new StringBuilder($"{identity is null}|{installation:N}");
+        var situation = new StringBuilder(
+            $"{identity is null}|{installation:N}|{identity?.MarkersCreatedAtUtc?.UtcTicks}");
         foreach (StorageAreaIdentity area in areas)
         {
             byte[] marker = StorageMarker.ReadContent(storagePaths.GetAreaPath(area.Area)).Content ?? [];

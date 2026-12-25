@@ -9,10 +9,11 @@ namespace FileSentry.Api.Application.Storage;
 // --accept-storage takes the same lock exclusively, so it cannot run at the same time.
 //
 // PostgreSQL ends the lock with the connection, so the connection is checked regularly and the lock is
-// taken again. The database can be another one then, for example after a restore, so the ID is compared too.
+// taken again. Until then the gate is closed. The database can be another one then, for example after a
+// restore, or the command can have accepted other storage, so both are compared.
 //
-// It takes the connection from Entity Framework, for its configured pool, but sends its own commands. The
-// start waits for this, and the first query of Entity Framework would build the model, which takes longer.
+// It takes the connection from Entity Framework, for its configured pool, but sends its own commands. See
+// StorageInstallation.
 public sealed class StorageUseLock(
     IServiceScopeFactory scopeFactory,
     StorageIdentityGate gate,
@@ -21,12 +22,16 @@ public sealed class StorageUseLock(
     ILogger<StorageUseLock> logger) : BackgroundService
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
+
+    // A connection that does not answer is lost too.
+    private const int CheckTimeoutSeconds = 5;
 
     private IServiceScope? _scope;
 
-    // Throws a StorageIdentityException if the command is running. Returns the ID of the installation, or
-    // null if there is none or if its markers were not all created yet.
-    public async Task<Guid?> AcquireAsync(CancellationToken cancellationToken)
+    // Throws a StorageIdentityException if the command is running. See StorageInstallation for
+    // the result.
+    public async Task<StorageInstallation?> AcquireAsync(CancellationToken cancellationToken)
     {
         IServiceScope scope = scopeFactory.CreateScope();
         try
@@ -43,12 +48,9 @@ public sealed class StorageUseLock(
                     $"The command {StorageAcceptCommand.CommandArgument} is running");
             }
 
-            await using var readId = new NpgsqlCommand(
-                """SELECT "InstallationId" FROM "StorageIdentities" WHERE "MarkersCreatedAtUtc" IS NOT NULL""",
-                connection);
-            Guid? installationId = await readId.ExecuteScalarAsync(cancellationToken) as Guid?;
+            StorageInstallation? installation = await StorageInstallation.ReadAsync(connection, cancellationToken);
             _scope = scope;
-            return installationId;
+            return installation;
         }
         catch
         {
@@ -98,14 +100,17 @@ public sealed class StorageUseLock(
         {
             try
             {
-                await Task.Delay(CheckInterval, timeProvider, stoppingToken);
+                await Task.Delay(_scope is null ? RetryInterval : CheckInterval, timeProvider, stoppingToken);
                 if (_scope is null)
                 {
-                    gate.Compare(await AcquireAsync(stoppingToken));
+                    gate.Reopen(await AcquireAsync(stoppingToken));
                 }
                 else
                 {
-                    await using var check = new NpgsqlCommand("SELECT 1", GetConnection(_scope));
+                    await using var check = new NpgsqlCommand("SELECT 1", GetConnection(_scope))
+                    {
+                        CommandTimeout = CheckTimeoutSeconds
+                    };
                     await check.ExecuteNonQueryAsync(stoppingToken);
                 }
             }
@@ -115,9 +120,10 @@ public sealed class StorageUseLock(
             }
             catch (Exception exception)
             {
+                gate.CloseUntilLocked();
                 logger.Log(
                     warningFilter.GetLevel("storage-use-lock", LogLevel.Warning, LogLevel.Debug),
-                    "The lock that shows that this API uses the storage was lost ({ExceptionType}). It is taken again when the database answers.",
+                    "The lock that shows that this API uses the storage was lost ({ExceptionType}). File operations and maintenance are stopped until it is taken again.",
                     exception.GetType().Name);
                 Interlocked.Exchange(ref _scope, null)?.Dispose();
             }

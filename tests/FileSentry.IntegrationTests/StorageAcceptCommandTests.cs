@@ -243,6 +243,150 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
         Assert.Equal(!isOtherDatabase, gate.IsVerified());
     }
 
+    // The database is replaced while the API runs: in place, or together with a restart of PostgreSQL. The
+    // API still has the old ID in memory, and in the new database all files look like orphans.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplacedDatabase_StopsMaintenance_BeforeTheLockIsCheckedAgain(bool losesConnections)
+    {
+        await using WebApplicationFactory<Program> host = CreateHost();
+        _ = host.Services;
+        string[] files = await WriteOldFilesAsync();
+        await ExecuteAsync(ReplaceDatabaseSql);
+        if (losesConnections)
+        {
+            await EndConnectionsAsync();
+        }
+
+        StorageMaintenanceReport report = await RunMaintenanceAsync(host);
+
+        Assert.Equal(StorageMaintenanceOutcome.Skipped, report.Outcome);
+        Assert.All(files, file => Assert.True(File.Exists(file)));
+    }
+
+    // The same after each check of a run that has already begun.
+    [Fact]
+    public async Task DatabaseReplacedDuringMaintenance_StopsTheRunBeforeTheNextRemoval()
+    {
+        await using WebApplicationFactory<Program> host =
+            StorageMaintenanceTestContext.WithControlledGate(CreateHost(), out Func<ControlledStorageGate> gate);
+        _ = host.Services;
+        string original = $"{(await ReadIdentityAsync()).InstallationId}";
+        string[] files = await WriteOldFilesAsync();
+        await ExecuteAsync("""DELETE FROM "FileRecords" """);
+        gate().Checks = 0;
+        Assert.Equal(StorageMaintenanceOutcome.Complete, (await RunMaintenanceAsync(host)).Outcome);
+        Assert.All(files, file => Assert.False(File.Exists(file)));
+        int checks = gate().Checks;
+
+        for (int check = 1; check < checks; check++)
+        {
+            await WriteOldFilesAsync();
+            await ExecuteAsync("""DELETE FROM "FileRecords" """);
+            int? left = null;
+            gate().Checks = 0;
+            gate().AfterCheck = () =>
+            {
+                if (gate().Checks == check)
+                {
+                    using FileSentryDbContext dbContext = OpenDatabase();
+                    dbContext.Database.ExecuteSqlRaw(ReplaceDatabaseSql);
+                    left = CountFiles();
+                }
+            };
+
+            StorageMaintenanceReport report = await RunMaintenanceAsync(host);
+
+            gate().AfterCheck = null;
+            Assert.NotNull(left);
+            // The removal that this check allowed can still happen.
+            Assert.InRange(CountFiles(), left.Value - 1, left.Value);
+            await ExecuteAsync($"""UPDATE "StorageIdentities" SET "InstallationId" = '{original}'""");
+            Directory.GetFiles(Path.Combine(RootPath, "clean"), "*.quarantine").ToList().ForEach(File.Delete);
+        }
+
+        int CountFiles() => Directory.GetFiles(Path.Combine(RootPath, "clean"), "*.quarantine").Length;
+    }
+
+    // An API whose connection ended does not hold the lock, so the command can run. The API must not take
+    // the accepted storage for its own, also not after it has the lock again.
+    [Fact]
+    public async Task StorageAcceptedWhileTheLockWasLost_StaysClosedUntilTheNextStart()
+    {
+        await using (WebApplicationFactory<Program> host = CreateHost())
+        {
+            var gate = host.Services.GetRequiredService<StorageIdentityGate>();
+            int first = await WaitForLockHolderAsync(other: null);
+            LoseVolume("clean", "missing");
+            string foreign = Path.Combine(RootPath, "clean", $"{Guid.NewGuid():N}.quarantine");
+            WriteOldFile(foreign);
+            await EndConnectionsAsync();
+            Assert.Equal(0, (await RunAsync(ReadCode((await RunAsync(code: null)).Output))).ExitCode);
+
+            Assert.Equal(StorageMaintenanceOutcome.Skipped, (await RunMaintenanceAsync(host)).Outcome);
+            await WaitForLockHolderAsync(other: first);
+            await Task.Delay(500);
+            Assert.False(gate.IsVerified());
+            Assert.Equal(StorageMaintenanceOutcome.Skipped, (await RunMaintenanceAsync(host)).Outcome);
+            Assert.True(File.Exists(foreign));
+        }
+
+        Start();
+    }
+
+    // Losing the same area again looks the same, but needs a new decision.
+    [Fact]
+    public async Task EachCode_WorksOnce()
+    {
+        Start();
+        LoseVolume("clean", "missing");
+        string code = ReadCode((await RunAsync(code: null)).Output);
+        Assert.Equal(0, (await RunAsync(code)).ExitCode);
+        LoseVolume("clean", "missing");
+
+        (int exitCode, string output) = await RunAsync(code);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("not the one", output, StringComparison.Ordinal);
+        AssertRefused();
+    }
+
+    private static string ReplaceDatabaseSql =>
+        $"""DELETE FROM "FileRecords"; UPDATE "StorageIdentities" SET "InstallationId" = '{Guid.NewGuid()}'""";
+
+    private async Task<string[]> WriteOldFilesAsync()
+    {
+        string[] files =
+        [
+            .. (await InsertRecordsAsync(FileStorageState.Clean, count: 3))
+                .Select(name => Path.Combine(RootPath, "clean", name))
+        ];
+        Array.ForEach(files, WriteOldFile);
+        return files;
+    }
+
+    private static void WriteOldFile(string path)
+    {
+        File.WriteAllText(path, "stored");
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
+    }
+
+    private Task EndConnectionsAsync() => ExecuteAsync(
+        """
+        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+        """);
+
+    private static async Task<StorageMaintenanceReport> RunMaintenanceAsync(WebApplicationFactory<Program> host)
+    {
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        var runner = ActivatorUtilities.CreateInstance<StorageMaintenanceRunner>(
+            scope.ServiceProvider,
+            Options.Create(new StorageMaintenanceOptions { Mode = StorageMaintenanceMode.Enforce }));
+        return await runner.RunAsync(default);
+    }
+
     private async Task<int> WaitForLockHolderAsync(int? other)
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(20);
@@ -357,7 +501,9 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
             base.CreateTimer(
                 callback,
                 state,
-                dueTime == TimeSpan.FromSeconds(10) ? TimeSpan.FromMilliseconds(100) : dueTime,
+                dueTime == TimeSpan.FromSeconds(10) || dueTime == TimeSpan.FromSeconds(1)
+                    ? TimeSpan.FromMilliseconds(100)
+                    : dueTime,
                 period);
     }
 

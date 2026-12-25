@@ -1,4 +1,7 @@
 using FileSentry.Api.Infrastructure.Storage;
+using FileSentry.Api.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace FileSentry.Api.Application.Storage;
 
@@ -8,6 +11,9 @@ namespace FileSentry.Api.Application.Storage;
 // Each call reads the three small markers, so there is no old result, and work continues by itself once
 // the right storage is back. A volume that is replaced between the answer and the use of a file is only
 // noticed by the next call. Tests register a subclass to change storage directly after an answer.
+//
+// The database can be replaced too, for example by a restore while the API runs. So whoever removes files
+// because of what the database says asks with its own connection, after it has read that.
 public class StorageIdentityGate(
     StoragePathProvider storagePaths,
     RepeatedWarningFilter warningFilter,
@@ -19,24 +25,48 @@ public class StorageIdentityGate(
     public const int RetryAfterSeconds = 60;
 
     // Null until the start has verified all areas.
-    private volatile OpenedIdentity? _identity;
-    private volatile bool _isDatabaseOther;
+    private volatile StorageInstallation? _installation;
+    private volatile bool _isInstallationOther;
+    private volatile bool _isLockLost;
     private volatile bool _hasFailed;
 
-    public void Open(Guid installationId) => _identity = new OpenedIdentity(installationId);
+    public void Open(StorageInstallation installation) => _installation = installation;
 
-    // Called when the database was not reachable for a while. It can have been restored meanwhile.
-    public void Compare(Guid? installationId) => _isDatabaseOther = _identity?.InstallationId != installationId;
+    // Without the lock, the command --accept-storage can run next to this API.
+    public void CloseUntilLocked() => _isLockLost = true;
+
+    // The database can have been restored, or other storage accepted, while the lock was lost.
+    public void Reopen(StorageInstallation? installation)
+    {
+        _isInstallationOther = _installation != installation;
+        _isLockLost = false;
+    }
+
+    // Compares the ID in the database too. The connection must be the one that read the records on which the
+    // caller acts, and must have read them before: then they are from the database of this installation.
+    public async Task<bool> IsVerifiedAsync(FileSentryDbContext dbContext, CancellationToken cancellationToken)
+    {
+        _isInstallationOther = _installation != await StorageInstallation.ReadAsync(
+            (NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken);
+        return IsVerified();
+    }
 
     // All areas count, because a wrong one means that the setup is wrong.
     public virtual bool IsVerified()
     {
-        if (_identity is not OpenedIdentity identity || _isDatabaseOther)
+        if (_isLockLost)
+        {
+            // StorageUseLock logs this.
+            _hasFailed = true;
+            return false;
+        }
+
+        if (_installation is not StorageInstallation installation || _isInstallationOther)
         {
             _hasFailed = true;
             logger.Log(
                 warningFilter.GetLevel("storage-identity-database", LogLevel.Critical, LogLevel.Debug),
-                "The database does not belong to the storage that this API was started with. File operations and maintenance are stopped. Restart the API.");
+                "Storage is not verified: the database was replaced, or other storage was accepted, after this API started. File operations and maintenance are stopped. Restart the API.");
             return false;
         }
 
@@ -44,7 +74,7 @@ public class StorageIdentityGate(
         {
             StorageIdentityResult result = StorageIdentityPolicy.Decide(
                 StorageIdentityRecord.Complete,
-                StorageMarker.Read(storagePaths.GetAreaPath(area), area, identity.InstallationId),
+                StorageMarker.Read(storagePaths.GetAreaPath(area), area, installation.Id),
                 StoredFileEvidence.NothingListed);
             if (result != StorageIdentityResult.Matches)
             {
@@ -81,6 +111,4 @@ public class StorageIdentityGate(
                 area);
         }
     }
-
-    private sealed record OpenedIdentity(Guid InstallationId);
 }

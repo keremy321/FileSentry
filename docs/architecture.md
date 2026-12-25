@@ -128,9 +128,15 @@ files, so a wrong `temp` volume without a marker cannot be noticed at the first 
 - before a maintenance run, before each of its passes, and before each removal.
 
 There is no stored result that could become old, and work continues once the markers match again. The worker asks
-again after its usual delay of at most 10 seconds. Requests get `503 STORAGE_NOT_VERIFIED`. The ID itself is read
-from the database only at the start, and again after the connection of the lock below was lost. A volume that is
-replaced between the check and the next access is noticed by the next check only. A file that is already open stays
+again after its usual delay of at most 10 seconds. Requests get `503 STORAGE_NOT_VERIFIED`.
+
+The database can be replaced too, for example by a restore while the API runs. So maintenance also reads the ID from the
+database: before a run, before each pass, and in Enforce before each removal in quarantine and clean storage and before
+it deletes records. It uses the connection of the run, directly after it read the records on which the removal is based, so
+these records are from the database of this installation. That is one query of a table with one row for each removal.
+Removals in `temp` do not depend on records, so they rely on the check before the pass.
+
+A volume that is replaced between the check and the next access is noticed by the next check only. A file that is already open stays
 readable. If a volume is replaced while an upload is received, its bytes can be written to the wrong volume, but the
 upload is not accepted and removes them again. If it is replaced after the write, they can stay in the old volume
 without a record, like after a crash.
@@ -145,10 +151,14 @@ policy starts it again.
 
 - needs the lock `StorageLockKeys.StorageUseKey` exclusively. Every API process holds it shared, on a connection of its
   own, from its start to its end (`StorageUseLock`). So the command does not run next to an API, and no API starts
-  while it runs. An API that loses the connection takes the lock again and compares the ID again, because the database
-  can have been restored meanwhile;
+  while it runs;
+- cannot notice an API whose lock connection ended, for example because PostgreSQL restarted. The API checks the connection
+  every 10 seconds. If it is lost, all file operations stop until the API has the lock again. It then compares the ID and
+  `MarkersCreatedAtUtc`, which every acceptance changes. If one is different, everything stays stopped until a restart.
+  Maintenance compares both before each removal, so it does not depend on these 10 seconds;
 - shows the state of each area, and writes only with a code. The code is derived from the installation ID and the
-  markers it found, so it is refused for another installation or after the volumes changed;
+  markers it found, so it is refused for another installation or after the volumes changed. It also contains the time
+  of the last acceptance, so each code works once;
 - refuses `Enforce`, because maintenance could then delete files that the database does not know;
 - commits the audit event `StorageAccepted` first, then replaces the markers one by one, each with one rename. After a
   crash some areas are still refused, and the command can run again. Without differences it changes nothing.

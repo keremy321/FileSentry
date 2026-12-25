@@ -238,7 +238,8 @@ curl --fail http://127.0.0.1:8080/health/ready
 
 - **Storage that is not verified.** If a volume is wrong, empty, or its marker cannot be read, the API logs a critical
   message that starts with `Storage is not verified`, at most every 10 minutes for each cause. Uploads, downloads, and
-  deletions then get `503` with `STORAGE_NOT_VERIFIED`, and scans and maintenance stop. **Readiness stays `200`**,
+  deletions then get `503` with `STORAGE_NOT_VERIFIED`, and scans and maintenance stop. The same message appears if the
+  database was replaced while the API runs. Then the API needs a restart. **Readiness stays `200`**,
   so watch for the message or the code. Work continues without a restart once the right volume is back, and the API
   logs `Storage was verified again`. At the start, the API stops instead, and Docker repeats the start. See
   [A volume is lost](backup-restore.md#a-volume-is-lost).

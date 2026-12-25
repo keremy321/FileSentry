@@ -1,5 +1,6 @@
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
+using FileSentry.Api.Persistence;
 
 namespace FileSentry.Api.Application.Storage;
 
@@ -115,6 +116,11 @@ internal sealed class StorageMaintenanceRun
             return false;
         }
     }
+
+    // Directly before each change, after the records that allow it were read on the same connection: the
+    // database can have been replaced since the start of the run.
+    public Task<bool> IsStorageVerifiedAsync(FileSentryDbContext dbContext, CancellationToken cancellationToken) =>
+        _storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
 
     // Once an area fails verification or enumeration, every later pass of this run that
     // depends on it is skipped (fail closed).
