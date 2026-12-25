@@ -3,8 +3,8 @@
 This document is the contract for all metrics of the API. It says which metrics exist, what they mean, and what must never
 be exported.
 
-> **Status:** planned for v1.2.0. A metric exists once the issue in its table is done. Until v1.2.0 is released, names can
-> still change.
+> **Status:** new in v1.2.0. All metrics in this document exist. From that release on, the rules in
+> [Changes after v1.2.0](#changes-after-v120) apply.
 
 - Metrics are **off by default**. They are sent only if the operator sets an OTLP endpoint. There is no `/metrics` endpoint.
 - Metrics are for people and alerts. FileSentry never makes a decision about a file from a metric.

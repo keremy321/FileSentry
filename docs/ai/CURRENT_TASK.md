@@ -11,8 +11,17 @@ its issue, preserves the security invariants in `AGENTS.md`, passed an independe
 required checks are green. All other rules in `AGENTS.md` still apply, such as merging one at a time.
 Tags, releases, and publishing always need the owner.
 
-Merged so far (2026-12-25): #71 to #81, #85 to #87, and #89. The issues and the pull requests on GitHub
-have the current state.
+Merged on 2026-12-25, in the pull requests #92 to #115: #71 to #82 and #85 to #89. The last two were #82 (storage
+identity, #110) and #88 (monitoring example, #115). The issues and the pull requests on GitHub have the current state.
+
+What is left:
+
+- #83, failures of the complete stack: TODO #83, in progress.
+- #84, a large installation: TODO #84, in progress.
+- #90, the release. The documents are prepared with TODO marks for the results of #83 and #84 and for the
+  measurements. The owner decides about the open Dependabot pull requests before the release commit is chosen.
+  Then `docs/releasing.md` applies: all checks on that commit, the candidate, the tests with its digest, the tag, and the
+  publication. Nothing is merged between the choice of the commit and the publication.
 
 ## Where the work is defined
 
@@ -39,15 +48,19 @@ file does not repeat them.
 - The default deployment must stay within the resource budgets in `docs/performance.md`, which are compared
   with v1.1.0. A change that can use more memory, CPU time, or time per file needs a measurement.
   With metrics on, the separate budget in the same document applies, compared with metrics off.
+- The restart of the API has little room left in its budget: about 18 to 19% of 20% since #82.
 - Single benchmark runs vary by several percent, also on GitHub machines. A value close to its budget needs at
   least three complete runs. The median of all runs counts, including the ones that broke a budget.
 - `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in
   `MetricAllowList`.
-- Only #82 may add an EF Core migration.
+- `AddStorageIdentity` of #82 is the only EF Core migration of v1.2.0.
+- A release needs the jobs of `upgrade.yml` and `monitoring.yml` on its commit. They must not become required checks of pull requests,
+  because they run there only for certain files.
 - An idle scanner worker looks for work only every 10 seconds. A signal in the same process wakes it at once.
 - The benchmark uses 800 small files. With 200, the worker of v1.1.0 slept during most of the uploads, so the two
   versions did not do the same work.
 - The low-resource profile is optional and sets no memory limits. It is not for servers with 2 GB.
+- The monitoring example is optional too and needs Docker 28 or newer. Nothing else does.
 
 ## Decisions from v1.1.0 that still apply
 

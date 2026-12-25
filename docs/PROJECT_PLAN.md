@@ -4,8 +4,8 @@ FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NE
 Core, PostgreSQL, ClamAV, and Docker.
 
 **Status:** v1.1.0 was released on 2026-12-24, with a container image on GHCR and a preview of the
-C# client on nuget.org. v1.2.0 is approved and in
-progress; see [the current task](ai/CURRENT_TASK.md).
+C# client on nuget.org. v1.2.0 is being prepared for its release and is not published yet; see
+[the current task](ai/CURRENT_TASK.md) and the draft of its [release notes](release-notes/v1.2.0.md).
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -141,6 +141,20 @@ through owner-protected endpoints.
 - first publications: `ghcr.io/keremy321/filesentry-api:v1.1.0` and `FileSentry.Client`
   1.1.0-preview.1.
 
+### v1.2.0, not released yet
+
+- metrics over OTLP, off by default, with one allow-list for everything that is sent, and an optional Prometheus example
+  with alert rules;
+- a limit for the scan backlog, `503 SCAN_BACKLOG_FULL`;
+- files that wait, without using up an attempt, while ClamAV or storage cannot be used;
+- a random installation ID in the database and a marker in each storage volume, so that a wrong or empty volume is refused, and
+  the command `--accept-storage` for a lost one;
+- a worker that uploads wake, with fewer queries while idle and per file, and a log warning if a worker hangs;
+- a time limit for maintenance runs, which continue later, and fair cleanup of temp files;
+- resource budgets compared with v1.1.0 with a repeatable benchmark, and an optional profile for servers with less memory;
+- TODO #83: failure tests of the complete stack;
+- TODO #84: measurement of a large installation.
+
 ## Architecture and trust boundaries
 
 The API and background worker are one deployable process. PostgreSQL is authoritative
@@ -229,10 +243,8 @@ grows.
 
 ### After v1.1.0
 
-- v1.2.0 Observability & Reliability, in issues #71 to #90: metrics over OTLP that are off by default,
-  an optional Prometheus example with alerts, a limit for the scan backlog, waiting instead of failing
-  while ClamAV or storage is unavailable, a time limit for maintenance, a check of the storage volume,
-  and resource budgets compared with v1.1.0.
+- v1.2.0 Observability & Reliability, in issues #71 to #90. Everything [above](#v120-not-released-yet) is merged except #83 and #84. The
+  release itself is #90.
 - v1.3.0: tracing (#91), if operating v1.2.0 shows a need for it.
 - Later, if users ask: a Python SDK, webhooks, more integration examples, and YARA or
   other scan engines. Each needs an issue that the owner approves. Webhooks and extra engines
@@ -328,12 +340,16 @@ Accepted or unverified risks:
 - Links above the storage area directories are not checked, and a same-size file with the
   same modification time can replace verified bytes after hashing. Both require local
   write access to private storage.
+- The markers do not notice a wrong volume without a marker at the very first start if the database lists no files for it, which is
+  always so for `temp`, and not a database and files from different backups of one installation.
+- An API that lost its lock in PostgreSQL still answers uploads and downloads for up to about 20 seconds. If storage is accepted with
+  `--accept-storage` in that time, an upload that it accepts can be missing afterwards. The guide says to stop the API first.
 - A run has a time limit since #81, so a complete check of a large installation can need several runs. `ReportOnly`
   also hashes eligible failed scans, so the total time and I/O grow with the dataset.
 - The rule that cleanup never touches files a request did not create has direct test
   coverage only for temp-name collisions.
 
-Follow-ups (several are now issues of v1.2.0):
+Follow-ups:
 
 - Check for new ClamAV versions by hand. Dependabot refreshes the pinned digest but cannot
   propose a new `_base` version.
@@ -341,7 +357,7 @@ Follow-ups (several are now issues of v1.2.0):
   error that another process saw first. Not expected on the supported filesystems.
 - Show the paging parameters and error responses in the development OpenAPI document.
 - Add optional, operator-approved repair of misplaced or unpromoted copies.
-- Add a volume-identity check (#82) and directory-handle-relative deletion.
+- Delete relative to an open directory handle. The check of the storage volume itself is done (#82).
 - Reject a clean answer that ClamAV sent before it had received the complete file. Today the answer is read only
   after sending, so an early one is not noticed. The real clamd reports a file as clean only at the end, so this is
   an additional protection.

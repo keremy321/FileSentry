@@ -361,17 +361,18 @@ becomes worse.
 them, while ClamAV still has the old ones. So the measurement must include real updates. `scripts/test-low-resource.sh`
 does this with uploads during the whole time, among them documents that become 100 MB when ClamAV unpacks them:
 
-| Highest memory of all containers (MiB) | Default, 3 rounds | Profile, 5 rounds |
+| Highest memory of all containers (MiB) | Default, 3 rounds | Profile, 6 rounds |
 |---|---|---|
-| Reload | 2,058 to 2,093 | 1,122 to 1,148 |
+| Reload | 2,058 to 2,093 | 1,119 to 1,148 |
 | Daily update | 2,080 to 2,101 | 1,756 to 1,792 |
 | Complete update | 2,086 to 2,100 | 1,766 to 1,785 |
-| Time from the start until the signatures are in use | 11 to 21 s | 13 to 28 s |
+| Time from the start until the signatures are in use | 11 to 21 s | 13 to 32 s |
 | Longest time from an upload to its result | 21 s | 47 s |
 
 These are GitHub machines: [the default](https://github.com/keremy321/FileSentry/actions/runs/51754209487) and
-the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759125132) and
-[one round](https://github.com/keremy321/FileSentry/actions/runs/51759128376). In the first run, the job with the profile
+the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759125132),
+[one](https://github.com/keremy321/FileSentry/actions/runs/51759128376), and
+[one more round](https://github.com/keremy321/FileSentry/actions/runs/51762346536). In the first run, the job with the profile
 failed: it had no `IdleTimeout` yet, and the script had a mistake that is corrected. Memory is measured as
 [in the benchmark](#how-it-is-measured), so the file cache is not included. All files were scanned at the first attempt.
 

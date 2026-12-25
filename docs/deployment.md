@@ -410,7 +410,7 @@ ClamAV then removes the old signatures from memory before it loads the new ones.
 the same, and new signatures are still tested before ClamAV uses them. In return:
 
 - **No file is scanned while ClamAV loads signatures**, normally once a day. In our
-  [measurements](performance.md#low-resource-profile) an update took up to half a minute, and longer on a slow server.
+  [measurements](performance.md#low-resource-profile) an update took 13 to 32 seconds, and longer on a slow server.
   Files wait, and `/health/ready` can return `503` during that time. Uploads and downloads continue.
 - **If ClamAV cannot load the new signatures, it has none**, while the default deployment keeps the old ones. This should be
   rare, because they were tested before. A health check in the file notices this and restarts the ClamAV container,

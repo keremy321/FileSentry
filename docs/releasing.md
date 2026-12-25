@@ -12,7 +12,7 @@ has two parts:
    image once for one commit of `main`, scans it, and copies the scanned bytes to GHCR. It signs the
    provenance and the SBOM, and adds the tag `candidate-<commit>`.
 2. **Promotion.** [`release.yml`](../.github/workflows/release.yml) starts when you push a version tag
-   such as `v1.1.0`. It verifies the candidate of that commit, adds the version tag to the same
+   such as `v1.2.0`. It verifies the candidate of that commit, adds the version tag to the same
    digest, and creates a draft release. It builds nothing.
 
 The run fails unless the scanned digest, the digest in the signed attestations, and the digest read
@@ -39,6 +39,9 @@ Do this before the first candidate:
    `keremy321` approved the run.
 2. Recommended: under **Settings > Rules > Rulesets**, create a tag ruleset for `v*` with **Restrict
    updates** and **Restrict deletions**, so that a version tag cannot move.
+3. In the ruleset of `main`, **never make a job of `upgrade.yml` or `monitoring.yml` a required check**, for example
+   `Upgrade from v1.1.0`. On pull requests these workflows run only for certain files. GitHub would wait forever for the check on
+   all others, so they could not be merged. The release requires these jobs instead, as described below.
 
 No secrets are needed. The workflows use only the `GITHUB_TOKEN` of the run.
 
@@ -55,13 +58,22 @@ git fetch origin
 commit="$(git rev-parse origin/main)"
 ```
 
-CI, the security scans, and CodeQL run on `main` by themselves. Start the upgrade and restore tests
-yourself and wait for them, because a candidate needs them too. The CodeQL and Trivy results of the commit in code
-scanning must also be empty:
+CI, the security scans, and CodeQL run on `main` by themselves. Start the upgrade, restore, and storage tests and the
+monitoring test yourself and wait for them, because a candidate needs them too. The CodeQL and Trivy results of the
+commit in code scanning must also be empty:
 
 ```bash
 gh workflow run upgrade.yml --ref main
+gh workflow run monitoring.yml --ref main
 ```
+
+This command shows what is still missing. It changes nothing:
+
+```bash
+.github/scripts/release-image.sh check-required-jobs keremy321/FileSentry "$commit"
+```
+
+The benchmark is not in that list, because single runs vary too much. It runs with the published digest in step 3.
 
 Start with a dry run. It builds, scans, and publishes to a registry inside the runner only, and warns
 about everything that would stop a publication:
@@ -117,15 +129,32 @@ FILESENTRY_TEST_IMAGE="$image" scripts/test-clean-install.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-upgrade.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-upgrade-from-v1.1.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-backup-restore.sh
+FILESENTRY_TEST_IMAGE="$image" scripts/test-storage-identity.sh
+FILESENTRY_TEST_IMAGE="$image" scripts/test-monitoring.sh
+FILESENTRY_TEST_IMAGE="$image" scripts/test-low-resource.sh
+for script in clean-install backup-restore; do
+  FILESENTRY_TEST_IMAGE="$image" FILESENTRY_TEST_PROFILE=low-resource "scripts/test-$script.sh"
+done
 ```
+
+Then compare the image with v1.1.0, at least three times with a full run. Nothing else should run on the machine. The median of
+the runs must meet the [budgets](performance.md#budgets):
+
+```bash
+scripts/benchmark.sh --candidate "$image"
+```
+
+Record the commit, the digest, and all results in the issue of the release. Do not add them to the repository now, because every
+merge makes a new release commit.
 
 ### 4. Create the version tag
 
 The tag must be on the commit of the candidate:
 
 ```bash
-git tag --annotate v1.1.0 --message "FileSentry v1.1.0" "$commit"
-git push origin v1.1.0
+version=v1.2.0   # "v" and the version in the project of the API
+git tag --annotate "$version" --message "FileSentry $version" "$commit"
+git push origin "$version"
 ```
 
 `release.yml` verifies the candidate and then waits for your approval. Compare the digest in its
@@ -133,11 +162,11 @@ summary with the one that you tested before you approve.
 
 ### 5. Publish the release
 
-The draft release contains the digest and the verification command. Add the release notes and the
-upgrade instructions, check it, and publish it. Pulling the version tag must give the tested digest:
+The draft release contains the digest and the verification command. Add the
+[release notes](release-notes/) of this version above them, check it, and publish it. Pulling the version tag must give the tested digest:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/keremy321/filesentry-api:v1.1.0
+docker buildx imagetools inspect "ghcr.io/keremy321/filesentry-api:$version"
 ```
 
 ### When a step fails
@@ -166,10 +195,11 @@ cancels the second one.
 
 ### Use the published image
 
-Set the image in `deploy/.env`, by tag or by digest:
+Set the image in `deploy/.env`, by tag or by digest. `<version>` is the
+[release](https://github.com/keremy321/FileSentry/releases) that you have checked out, with the `v`:
 
 ```bash
-FILESENTRY_IMAGE=ghcr.io/keremy321/filesentry-api:v1.1.0
+FILESENTRY_IMAGE=ghcr.io/keremy321/filesentry-api:<version>
 ```
 
 Then add `deploy/docker-compose.published.yml` to every Compose command:

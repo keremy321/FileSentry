@@ -59,6 +59,8 @@ required_jobs=(
   'upgrade.yml|Upgrade from v1.0.0'
   'upgrade.yml|Upgrade from v1.1.0'
   'upgrade.yml|Backup and restore'
+  'upgrade.yml|Wrong, moved, and lost volumes'
+  'monitoring.yml|Metrics and alerts'
 )
 
 # <tool>|<category>. A scan job succeeds even when it reports alerts, so the results count too.
