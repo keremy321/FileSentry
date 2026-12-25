@@ -297,7 +297,8 @@ released without a scan.
 Example: with a limit of 50 GiB for all files, use a disk with at least 60 GiB.
 
 **Waiting files.** `FILESENTRY_MAXIMUM_WAITING_FILES` limits how many files wait for a scan, 1,000 by
-default. A higher limit accepts a larger burst of uploads, but its last file waits longer for a result.
+default. A higher limit accepts a larger burst of uploads, but its last file waits longer for a result. The
+[performance document](performance.md#backlog-of-1000-files) shows how long.
 `0` turns the limit off, which is not recommended: with a stopped scanner, uploads then continue until a
 quota or the disk is full.
 

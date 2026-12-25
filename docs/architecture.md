@@ -174,7 +174,8 @@ as an orphan.
     committed;
   - the commit resolver waits only for the per-file lock, holds no other lock while it
     waits, and gives up after a timeout;
-  - whoever holds the scan-backlog lock waits for no other lock. It only counts and commits.
+  - whoever holds the scan-backlog lock waits for no other lock. It only counts and commits, or gives
+    the shared lock back before it asks for the exclusive one.
 
   With the cap enabled, uploads of all owners are serialized from the total-cap check to the
   commit. That includes one flush, of the quarantine directory; the bytes are written and
@@ -479,16 +480,30 @@ So it is enough that uploads cannot pass the limit.
   protect the limit when a second process or a late commit is involved.
 - **At the commit.** After the record and the audit event are inserted and the file is in quarantine,
   the upload takes the scan-backlog lock, counts again, and commits. PostgreSQL makes a commit visible
-  before it releases the lock, and each count uses a new READ COMMITTED snapshot. The next upload
-  therefore sees every file that was accepted before it, across owners and processes. A rejection rolls
+  before it releases the lock, and each count uses a new READ COMMITTED snapshot. A rejection rolls
   back and removes the file, like every other failure before the commit.
-- **Why the lock comes last.** Uploads of all owners wait for each other while it is held, so it covers
-  only the count and the commit. Writing, flushing, and the other checks happen before. A lock taken with
-  the total cap would also cover the flush of the quarantine directory. The price is that an upload that
-  is rejected here was already stored once.
-- **Cost.** The count is one statement over the existing indexes on `Status`. It stops at the limit,
-  so it reads at most that many index entries, and at the commit also the upload's own. Other plans are
-  switched off for this transaction, because they could read more if the statistics are missing or old.
+- **Shared far below the limit.** The commit flushes the log of the database to disk. If every upload held
+  the lock alone during that flush, uploads of all owners would be written one after the other. So an upload
+  first takes the lock shared. It may commit if at least `max_connections` of the PostgreSQL server places
+  stay free after it. After the last such count, only uploads that already hold the shared lock can still
+  commit. Each of them uses a connection of the server, so they are at most `max_connections`, on all
+  hosts together, and cannot pass the limit.
+- **Exclusive close to it.** Otherwise the upload gives the shared lock back by rolling back to a savepoint, takes
+  the lock exclusively, and counts again. It then waits for all uploads that share the lock, sees their files,
+  and commits alone, so the limit is exact. It never waits for the exclusive lock while it holds the shared
+  one, because two such uploads would wait for each other. With the default of 100 connections and 1,000
+  files, this starts above 900 waiting files. A limit up to `max_connections` always uses the
+  exclusive lock.
+- **Why the lock comes last.** It then never covers the flush of the quarantine directory or the other checks. The
+  price is that an upload that is rejected here was already stored once.
+- **A process that stops while it holds the lock.** From the check on, PostgreSQL ends the transaction if
+  the API sends nothing for 10 seconds. The upload fails with `500` and its files are removed when the process
+  continues, or by maintenance.
+- **Cost.** One round trip before the body, one at the commit, and one more close to the limit. A count is
+  one statement over the existing indexes on `Status`. It stops at the limit, so it reads at most that many
+  entries of waiting files, and at the commit also the upload's own. Other plans are switched off for this
+  transaction, because they could read more if the statistics are missing or old. PostgreSQL can also visit dead
+  entries of files that were already processed, for example while a long backup keeps it from removing them.
 - **Failures.** A count that fails, or a lock that is not granted within the database command timeout,
   rejects the upload with `500`. No metric is used, so the limit does not depend on telemetry.
 
