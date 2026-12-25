@@ -2,6 +2,7 @@ using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Storage;
 using FileSentry.Api.Infrastructure.Storage;
+using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace FileSentry.IntegrationTests;
 
@@ -183,6 +184,29 @@ public sealed class StorageIdentityStartupTests(AuthenticationApiFactory factory
         Assert.DoesNotContain(DatabaseName, exception.ToString(), StringComparison.Ordinal);
         await ExecuteAsync("""ALTER TABLE "Hidden" RENAME TO "StorageIdentities" """);
         Start();
+    }
+
+    // The container of the database is stopped, or it does not accept connections yet.
+    [Theory]
+    [InlineData("database.invalid")]
+    [InlineData("127.0.0.1")]
+    public async Task UnreachableDatabase_StopsTheStartWithAMessage(string host)
+    {
+        Start();
+        string before = await SnapshotAsync();
+        int messages = CountMessages();
+        await using WebApplicationFactory<Program> api = CreateHost(
+            connectionString: $"Host={host};Port=1;Database=x;Username=x;Password=not-in-a-message;Timeout=3");
+
+        var exception = Assert.Throws<StorageIdentityException>(() => api.Services);
+
+        Assert.False(exception.IsConfirmed);
+        Assert.DoesNotContain(host, exception.ToString(), StringComparison.Ordinal);
+        Assert.Equal(messages + 1, CountMessages());
+        Assert.Equal(before, await SnapshotAsync());
+
+        int CountMessages() => LogMessages.Count(message =>
+            message.Contains("because the database could not be used to check the storage", StringComparison.Ordinal));
     }
 
     // An upgrade: there is no ID and no marker, but the database lists files.

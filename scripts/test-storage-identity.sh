@@ -29,18 +29,27 @@ snapshot() {
   sql 'SELECT * FROM "StorageIdentities"'
 }
 
+# Usage: wait_for_messages <message> <since>. Waits until Docker has restarted the API twice and every
+# start has logged the message.
+wait_for_messages() {
+  local container deadline=$((SECONDS + 120)) count=0 restarts=0
+  container="$("${compose[@]}" ps --all --quiet api)"
+  until ((count >= 3 && restarts >= 2)); do
+    ((SECONDS < deadline)) || fail "The API did not stop three times with: $1"
+    sleep 1
+    count="$("${compose[@]}" logs --no-color --no-log-prefix --since "$2" api | grep --count "$1" || true)"
+    restarts="$(docker inspect --format '{{.RestartCount}}' "$container")"
+  done
+}
+
 # Usage: check_refused <message>. Docker restarts the API, and every start must be refused.
 check_refused() {
-  local since before deadline=$((SECONDS + 120)) count=0
+  local since before
   before="$(snapshot)"
   since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
   "${compose[@]}" up --detach api > "$work_dir/run.log" 2>&1 \
     || { cat "$work_dir/run.log" >&2; fail "The containers could not be created."; }
-  until ((count >= 3)); do
-    ((SECONDS < deadline)) || fail "The API was not refused three times with: $1"
-    sleep 1
-    count="$("${compose[@]}" logs --no-color --no-log-prefix --since "$since" api | grep --count "$1" || true)"
-  done
+  wait_for_messages "$1" "$since"
   "${compose[@]}" stop api > /dev/null 2>&1
   [[ "$(snapshot)" == "$before" ]] || fail "A refused start changed the storage or the database."
 }
@@ -88,6 +97,22 @@ check_storage_maintenance
 
 log "Running the command while the API runs."
 accept_storage 1 "Stop the API first"
+check_download alice report.pdf
+# --- docs/deployment.md: the API starts before the database ----------------------------------------------
+
+log "Starting the API without the database."
+"${compose[@]}" stop api postgresql > /dev/null 2>&1
+since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+"${compose[@]}" up --detach --no-deps api > /dev/null 2>&1
+wait_for_messages "database could not be used to check the storage" "$since"
+"${compose[@]}" start postgresql > /dev/null 2>&1
+deadline=$((SECONDS + 120))
+# Docker gives the API a new port with each start.
+until find_api_port 2> /dev/null \
+  && curl -q --silent --fail --noproxy '*' --max-time 10 --output /dev/null "$base_url/health/ready"; do
+  ((SECONDS < deadline)) || fail "The API did not start by itself after the database came back."
+  sleep 1
+done
 check_download alice report.pdf
 "${compose[@]}" stop api > /dev/null 2>&1
 

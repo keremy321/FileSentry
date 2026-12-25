@@ -60,6 +60,8 @@ public abstract class StorageInstallationTests : IAsyncLifetime
         await dbContext.Database.EnsureDeletedAsync();
     }
 
+    protected IReadOnlyCollection<string> LogMessages => _factory.LogMessages;
+
     protected string Marker(string area) => Path.Combine(RootPath, area, StorageMarker.FileName);
 
     protected void AssertMarkers(Guid installationId) => Assert.All(
@@ -81,13 +83,16 @@ public abstract class StorageInstallationTests : IAsyncLifetime
         return exception;
     }
 
-    protected WebApplicationFactory<Program> CreateHost(StorageDisk? disk = null, TimeProvider? time = null) =>
+    protected WebApplicationFactory<Program> CreateHost(
+        StorageDisk? disk = null,
+        TimeProvider? time = null,
+        string? connectionString = null) =>
         _factory.WithWebHostBuilder(builder =>
         {
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["ConnectionStrings:PostgreSql"] = ConnectionString,
+                    ["ConnectionStrings:PostgreSql"] = connectionString ?? ConnectionString,
                     ["Storage:RootPath"] = RootPath
                 }));
             if (disk is not null)
