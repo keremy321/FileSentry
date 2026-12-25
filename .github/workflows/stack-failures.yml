@@ -1,7 +1,8 @@
 name: Failure tests
 
 # Breaks parts of a complete stack while it works, for example with a full disk, a killed API, or a stopped
-# database. This is too slow for every pull request, so it runs weekly and on demand, and blocks nothing.
+# database. This is too slow for every pull request, so it runs weekly and on demand. A release
+# needs a successful run on its commit.
 on:
   schedule:
     - cron: "17 5 * * 3"
