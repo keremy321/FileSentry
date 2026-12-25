@@ -69,6 +69,8 @@ Issue [#75](https://github.com/keremy321/FileSentry/issues/75). The backlog limi
     `file_too_large`, `unsupported_extension`, `invalid_docx`, `invalid_file_signature`, `file_type_mismatch`,
     `upload_timeout`, `upload_concurrency_limited`, `upload_rate_limited`, `storage_quota_exceeded`,
     `storage_capacity_exceeded`, `scan_backlog_full`, and `upload_failed` for unexpected errors.
+  - a client that stops sending without closing the connection gets the answer `INVALID_MULTIPART` after a few seconds and
+    counts as `invalid_multipart`, not as `canceled`;
 - `filesentry.upload.step`:
   - `receive`: reading the body into the temp file;
   - `validate`: checking the file format;
@@ -82,6 +84,7 @@ Issue [#75](https://github.com/keremy321/FileSentry/issues/75). The backlog limi
 - The free space is measured in the background every 30 seconds. `filesentry.storage.free` is missing if the last measurement
   failed or is older than two minutes. `filesentry.storage.readable` is `0` in both cases, and missing only before the first
   measurement. Uploads do not use these values. They measure the free space themselves.
+  The areas are measured one after the other, so a disk that hangs makes the areas after it unreadable too.
 - Uploads are rejected somewhat above `filesentry.storage.free.minimum`, because running work, the new upload, and one
   promotion must fit as well. The outcome `storage_capacity_exceeded` shows the real rejections.
 - Each upload request that passed authentication counts exactly once, also if it is rejected before its body is read.
