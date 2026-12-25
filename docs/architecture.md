@@ -105,8 +105,8 @@ most one run executes across processes. It then performs these passes in order:
 
 Directories are streamed and checked against the database in batches of at most
 500. Candidate lists are capped at `MaximumActionsPerPass` (plus one, to trip the
-circuit breaker), and counters are fixed-size, so memory does not grow with
-directory or table size. Run time does.
+circuit breaker), or at 10,000 expired temp files, and counters are fixed-size, so memory
+does not grow with directory or table size. Run time does.
 
 Roots are verified at the start of each run. Failed-scan retention additionally
 re-verifies both areas immediately before and after each removal; temp and orphan
@@ -122,9 +122,14 @@ attempts, not inspections, so missing, mismatched, unverifiable, or locked recor
 cannot starve newer ones. A verified record whose unlink keeps failing still uses
 part of the budget on every run. The cursor must strictly advance in PostgreSQL's
 `(timestamptz, uuid)` order, so anomalous timestamps that do not round-trip stop
-the pass instead of repeating pages. Temp retention
-still acts only on the oldest `MaximumActionsPerPass` expired files. Persistently
-locked or unreadable old temp files can therefore delay newer ones.
+the pass instead of repeating pages.
+
+Temp retention passes over locked or unreadable files too. It checks at most 10,000 expired
+files per run, oldest first, and removes at most `MaximumActionsPerPass` of them. If a run
+checks all it may without reaching the limit for removals, the next run continues behind the
+last checked file. Otherwise the next run starts with the oldest file again. So with 10,000 or
+more files that always fail, only every second run may remove something. The position is only in
+memory and decides nothing but the order.
 
 ### ClamAV
 

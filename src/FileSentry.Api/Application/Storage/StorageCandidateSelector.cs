@@ -173,22 +173,24 @@ public static class StorageCandidateSelector
         return true;
     }
 
-    // Keeps the maximumActions oldest expired temp files in a bounded max-heap, so selection
+    // Keeps the maximumCandidates oldest expired temp files in a bounded max-heap, so selection
     // is O(n log k) time and O(k) memory. Active uploads registered in this process are
-    // reported as in flight and never become candidates.
+    // reported as in flight and never become candidates. With resumeAfter, files after that
+    // position come first, and the files up to it only fill the remaining places.
     public static TempSelection SelectExpiredTemp(
         IEnumerable<StorageEntry> entries,
         Func<string, bool> isActiveUpload,
         DateTimeOffset now,
         TimeSpan minimumAge,
-        int maximumActions,
+        int maximumCandidates,
+        StorageEntry? resumeAfter,
         Action<StorageFinding> onFinding,
         CancellationToken cancellationToken)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumActions);
-        // The root of the heap is the newest retained entry, which is evicted first.
-        var oldest = new PriorityQueue<StorageEntry, (DateTimeOffset LastWriteUtc, string Name)>(
-            Comparer<(DateTimeOffset LastWriteUtc, string Name)>.Create(CompareNewestFirst));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumCandidates);
+        // The root of the heap is the last retained entry, which is evicted first.
+        var oldest = new PriorityQueue<StorageEntry, TempPosition>(
+            Comparer<TempPosition>.Create(CompareLastFirst));
         long expiredCount = 0;
         long processed = 0;
 
@@ -229,13 +231,17 @@ public static class StorageCandidateSelector
             }
 
             expiredCount++;
-            (DateTimeOffset, string) priority = (entry.LastWriteUtc, entry.Name);
-            if (oldest.Count < maximumActions)
+            bool isBeforeResume = resumeAfter is not null
+                && CompareLastFirst(
+                    new TempPosition(false, entry.LastWriteUtc, entry.Name),
+                    new TempPosition(false, resumeAfter.LastWriteUtc, resumeAfter.Name)) >= 0;
+            var priority = new TempPosition(isBeforeResume, entry.LastWriteUtc, entry.Name);
+            if (oldest.Count < maximumCandidates)
             {
                 oldest.Enqueue(entry, priority);
             }
-            else if (oldest.TryPeek(out _, out (DateTimeOffset, string) newestRetained)
-                && CompareNewestFirst(priority, newestRetained) > 0)
+            else if (oldest.TryPeek(out _, out TempPosition lastRetained)
+                && CompareLastFirst(priority, lastRetained) > 0)
             {
                 oldest.DequeueEnqueue(entry, priority);
             }
@@ -250,12 +256,21 @@ public static class StorageCandidateSelector
         return new TempSelection(selected, expiredCount);
     }
 
-    // Orders newer entries first; ties are broken by ordinal name for determinism.
-    private static int CompareNewestFirst(
-        (DateTimeOffset LastWriteUtc, string Name) left,
-        (DateTimeOffset LastWriteUtc, string Name) right)
+    // Orders the last position first; ties are broken by ordinal name for determinism.
+    private static int CompareLastFirst(TempPosition left, TempPosition right)
     {
+        int byResume = right.IsBeforeResume.CompareTo(left.IsBeforeResume);
+        if (byResume != 0)
+        {
+            return byResume;
+        }
+
         int byTime = right.LastWriteUtc.CompareTo(left.LastWriteUtc);
         return byTime != 0 ? byTime : string.CompareOrdinal(right.Name, left.Name);
     }
+
+    private readonly record struct TempPosition(
+        bool IsBeforeResume,
+        DateTimeOffset LastWriteUtc,
+        string Name);
 }
