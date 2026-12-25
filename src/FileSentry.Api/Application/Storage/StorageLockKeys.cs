@@ -24,6 +24,11 @@ public static class StorageLockKeys
     public static long ScanBacklogKey { get; } =
         ReadKey(SHA256.HashData("FileSentry.ScanBacklog.v1"u8));
 
+    // Held while the storage identity and its markers are created, so that API processes that start at
+    // the same time do this one after the other.
+    public static long StorageIdentityKey { get; } =
+        ReadKey(SHA256.HashData("FileSentry.StorageIdentity.v1"u8));
+
     // Ingestion holds this transaction-scoped lock from before a file's bytes enter quarantine
     // until its record commits or rolls back. Maintenance only acts on bytes of a file
     // identifier after acquiring it.

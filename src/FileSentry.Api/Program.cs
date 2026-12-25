@@ -432,6 +432,7 @@ builder.Services.AddScoped<FileScanWorkflowService>();
 builder.Services.AddScoped<FileScanProcessor>();
 builder.Services.AddScoped<ServiceIdentityProvisioner>();
 builder.Services.AddScoped<DatabaseMigrationRunner>();
+builder.Services.AddScoped<StorageIdentityStartup>();
 builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
 builder.Services.AddScoped<StorageMaintenanceRunner>();
@@ -482,6 +483,12 @@ if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordina
     var migrationRunner = scope.ServiceProvider.GetRequiredService<DatabaseMigrationRunner>();
     await migrationRunner.RunAsync(CancellationToken.None);
     return;
+}
+
+// Before anything is written to storage, including the test file of the next check.
+await using (AsyncServiceScope scope = app.Services.CreateAsyncScope())
+{
+    await scope.ServiceProvider.GetRequiredService<StorageIdentityStartup>().RunAsync(CancellationToken.None);
 }
 
 StorageLayoutCheck.Run(app.Services.GetRequiredService<StoragePathProvider>(), app.Logger);

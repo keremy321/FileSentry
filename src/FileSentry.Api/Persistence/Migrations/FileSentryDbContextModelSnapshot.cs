@@ -235,6 +235,28 @@ namespace FileSentry.Api.Persistence.Migrations
                     b.ToTable("ScanAttempts", (string)null);
                 });
 
+            modelBuilder.Entity("FileSentry.Api.Domain.Storage.StorageIdentity", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("MarkersCreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("StorageIdentities", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_StorageIdentities_SingleRow", "\"Id\" = 1");
+                        });
+                });
+
             modelBuilder.Entity("FileSentry.Api.Security.ApplicationUser", b =>
                 {
                     b.Property<Guid>("Id")
