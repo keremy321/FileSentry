@@ -245,7 +245,8 @@ afterwards.
 To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as described under
 [Replace an existing installation](backup-restore.md#replace-an-existing-installation). Set
 `FILESENTRY_IMAGE` back to v1.1.0 if you use a published image. **Everything that changed after the
-upgrade is lost.** Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
+upgrade is lost.** v1.1.0 does not know the markers of the newer version and does not check the volumes. If it finds
+one, it reports it as `UnexpectedEntry` and never removes it. Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
 is not supported.
 
 ## How this is tested

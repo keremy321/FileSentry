@@ -122,14 +122,35 @@ files, so a wrong `temp` volume without a marker cannot be noticed at the first 
 
 **While the API runs,** `StorageIdentityGate` reads all three markers again:
 
-- before an upload is received, before its bytes go to quarantine, and before its commit;
+- before an upload is received, and after its bytes went to quarantine, directly before its commit;
 - before a download opens its file, and before a delete removes bytes;
 - before each step of the worker, after a claim, before a promotion, and before it removes the original;
 - before a maintenance run, before each of its passes, and before each removal in quarantine and clean storage.
 
 There is no stored result that could become old, and work continues once the markers match again. Requests
-get `503 STORAGE_NOT_VERIFIED`. The ID itself is read from the database only at the start. A volume that is replaced
-between the check and the next access is noticed by the next check only. A file that is already open stays readable.
+get `503 STORAGE_NOT_VERIFIED`. The ID itself is read from the database only at the start, and again after the
+connection of the lock below was lost. A volume that is replaced between the check and the next access is noticed by
+the next check only. A file that is already open stays readable. If a volume is replaced while an upload is
+received, its bytes can be written to the wrong volume, but the upload is not accepted and removes them again. If it is
+replaced after the write, they can stay in the old volume without a record, like after a crash.
+
+Readiness does not include the storage identity. The log repeats the problem at most every 10 minutes.
+
+The API needs the database at the start for this. If it cannot be used, the API logs this and stops, and the restart
+policy starts it again.
+
+**Accepting storage on purpose.** `StorageAcceptCommand` runs with `--accept-storage` in the same image, like
+`--migrate`. No setting turns the check off, and no start accepts other storage by itself. The command:
+
+- needs the lock `StorageLockKeys.StorageUseKey` exclusively. Every API process holds it shared, on a connection of its
+  own, from its start to its end (`StorageUseLock`). So the command does not run next to an API, and no API starts
+  while it runs. An API that loses the connection takes the lock again and compares the ID again, because the database
+  can have been restored meanwhile;
+- shows the state of each area, and writes only with a code. The code is derived from the installation ID and the
+  markers it found, so it is refused for another installation or after the volumes changed;
+- refuses `Enforce`, because maintenance could then delete files that the database does not know;
+- commits the audit event `StorageAccepted` first, then replaces the markers one by one, each with one rename. After a
+  crash some areas are still refused, and the command can run again. Without differences it changes nothing.
 
 The markers detect mistakes with volumes. They do not protect against someone who can write to private
 storage, and they do not detect a database and files from different backups of the same installation.
@@ -173,8 +194,8 @@ check. `StorageMaintenanceState`, a singleton, keeps the position in memory:
   time in total. The first characters of a name decide its part, so every entry belongs to exactly one;
 - the temp pass always runs completely, in the first run of a check, and the purge is one transaction.
 
-An error, a stopped run, or an area that cannot be verified discards the state. A run that is skipped
-because another process holds the lock, or because storage is not verified, keeps it. The state allows no removal, so runs of other processes
+An error, a stopped run, storage that is not verified, or an area that cannot be verified discards the state. A
+run that is skipped because another process holds the lock keeps it. The state allows no removal, so runs of other processes
 in between are harmless: each removal follows the checks under locks described below, with
 the time stamps of the current run.
 
