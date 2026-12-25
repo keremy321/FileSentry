@@ -257,7 +257,7 @@ safe database metadata remains. Retryable failures remain quarantined; exhausted
 non-retryable failures remain unavailable. Stale `Scanning` claims are recovered
 after a restart.
 
-Before each scan the worker checks that ClamAV answers. While it does not, for example during a restart
+The worker takes a file only if ClamAV has just answered. While it does not, for example during a restart
 or while it loads new signatures, files wait in quarantine without using up an attempt, and nothing is
 downloadable. After an outage of any length they get their real result without a new upload. As soon as
 content may have been sent, everything counts as an attempt: a lost connection, a timeout, or an unknown

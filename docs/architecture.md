@@ -159,6 +159,29 @@ stateDiagram-v2
 Only `Clean` plus a matching clean-storage state permits download. `ScanFailed` is
 never treated as clean.
 
+## When the worker looks for work
+
+PostgreSQL decides what there is to do. The worker only decides when to look, so nothing below can lose a
+file or change its result; it can only delay it.
+
+- **After an upload.** `FileIngestionService` sets `ScanWakeUpSignal` after the commit. The worker of the same
+  process looks at once. The signal has no content, never waits, and is kept until the worker's next wait, so an
+  upload between the last look and the wait is not missed. Any number of signals is one signal.
+- **After a file** the worker looks for the next one directly.
+- **Planned work.** One query returns the earliest time of a planned retry, a waiting promotion, and a scan that
+  counts as interrupted. The worker waits until then. The recovery itself, with one query for each kind of
+  work, only runs if something is due, and once at the start. It does not run before every file. If a file of
+  this process fails or has to wait, the time is read again at once.
+- **Without a notice** the worker looks after `ScannerWorker:PollingIntervalMilliseconds`, 10 seconds by default.
+  This is the longest delay if a signal is lost, if another process stored the file and its worker does not run,
+  if a restored backup or a changed clock brings work, or if the row of a waiting file was locked. After a
+  restart the worker looks at once.
+- **Work that is due but cannot be done,** for example because its row is locked, is tried again after one second.
+  So is everything after an unexpected error, such as a database that does not answer. Uploads do not shorten
+  this delay, so there is no fast loop.
+
+The waits do not use the wall clock. The planned times do, as before: a clock that is set back delays them.
+
 ## Waiting for ClamAV
 
 An outage of ClamAV must not use up the attempts of a file, and a file that breaks ClamAV must not be
@@ -168,6 +191,9 @@ repeated forever. `ClamAvAvailability` holds what the worker of this process kno
   the exact answer `PONG` within `ClamAV:TimeoutSeconds`. Otherwise nothing is claimed: the files keep
   their status, get no attempt and no audit event, and still count for the quota and the backlog limit. A
   planned retry becomes `PendingScan` and then waits like the others.
+- **Directly after a scan** the next file needs no `PING`. After each result `Clean` or `Infected`, the worker asks
+  ClamAV for its version on a new connection. An answer shows the same as `PONG`, so it allows one claim within
+  the next 500 milliseconds. After a failed scan, without this answer, or later, the worker sends `PING` again.
 - **During an outage** the check is repeated after 1, 2, 4, 8, and then every 15 seconds. ClamAV itself
   usually needs longer to load its signatures, so files wait little longer than necessary, and a check is
   only one small connection. The rest of the worker continues: files that were already scanned are
