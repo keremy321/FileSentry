@@ -283,15 +283,18 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
     // The bytes are in quarantine by then, so the upload is accepted and the leftover is counted.
     // After a failed flush the upload is rejected, and the leftover is counted as well.
     [Theory]
-    [InlineData(Unwritable, FlushDirectory, HttpStatusCode.Accepted)]
-    // The marker of temp storage cannot be read any more, so the upload is not accepted.
-    [InlineData(Unsearchable, FlushDirectory, HttpStatusCode.ServiceUnavailable)]
-    [InlineData(Unwritable, FlushData, HttpStatusCode.InternalServerError)]
-    [InlineData(Unsearchable, FlushData, HttpStatusCode.InternalServerError)]
+    [InlineData(Unwritable, FlushDirectory, HttpStatusCode.Accepted, false)]
+    // The marker of temp storage cannot be read any more, so the upload is not accepted. Directly after the
+    // last check of the markers, it still is.
+    [InlineData(Unsearchable, FlushDirectory, HttpStatusCode.ServiceUnavailable, false)]
+    [InlineData(Unsearchable, FlushDirectory, HttpStatusCode.Accepted, true)]
+    [InlineData(Unwritable, FlushData, HttpStatusCode.InternalServerError, false)]
+    [InlineData(Unsearchable, FlushData, HttpStatusCode.InternalServerError, false)]
     public async Task TempFileThatCannotBeRemoved_IsCounted(
         UnixFileMode mode,
         string blockedAt,
-        HttpStatusCode expected)
+        HttpStatusCode expected,
+        bool isAfterTheLastCheck)
     {
         if (!CanEnforcePosixPermissions())
         {
@@ -312,8 +315,10 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
 
             return Task.CompletedTask;
         });
-        using WebApplicationFactory<Program> host = CreateHost(probe);
+        using WebApplicationFactory<Program> host =
+            WithControlledGate(CreateHost(probe), out Func<ControlledStorageGate> gate);
         using HttpClient client = _context.CreateClient(host);
+        gate().IsBypassed = isAfterTheLastCheck;
         Guid ownerId = await _context.CreateOwnerAsync();
         try
         {
@@ -371,8 +376,11 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
     }
 
     // The bytes can still be in the directory that is gone, for example on an unmounted volume.
-    [Fact]
-    public async Task TempFileInADirectoryThatDisappeared_IsCounted()
+    // Its marker is gone too, so the upload is only accepted directly after the last check of the markers.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TempFileInADirectoryThatDisappeared_IsCounted(bool isAfterTheLastCheck)
     {
         string moved = Path.Combine(_root, "moved");
         var probe = new UploadProbe(unnamedFiles: true, step =>
@@ -384,18 +392,26 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
 
             return Task.CompletedTask;
         });
-        using WebApplicationFactory<Program> host = CreateHost(probe);
+        using WebApplicationFactory<Program> host =
+            WithControlledGate(CreateHost(probe), out Func<ControlledStorageGate> gate);
         using HttpClient client = _context.CreateClient(host);
-
+        gate().IsBypassed = isAfterTheLastCheck;
         Guid ownerId = await _context.CreateOwnerAsync();
 
         using HttpResponseMessage response = await _context.UploadAsync(client, ownerId, _pdf);
 
-        // The marker is gone too, so the upload is not accepted and leaves nothing in quarantine.
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        Assert.Equal(StorageIdentityGate.ErrorCode, await ReadProblemCodeAsync(response));
-        Assert.Empty(Names(QuarantineRoot));
-        Assert.Equal(0, await _context.GetChargedBytesAsync(ownerId));
+        if (isAfterTheLastCheck)
+        {
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal(StorageIdentityGate.ErrorCode, await ReadProblemCodeAsync(response));
+            Assert.Empty(Names(QuarantineRoot));
+            Assert.Equal(0, await _context.GetChargedBytesAsync(ownerId));
+        }
+
         Assert.Single(Names(moved));
         Assert.Equal(FileIngestionService.MaximumFileSizeBytes, Guard(host).Uncharged.CurrentBytes);
         Assert.Equal(0, Guard(host).ReservedBytes);
@@ -738,7 +754,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         Assert.DoesNotContain(".quarantine", logged, StringComparison.Ordinal);
     }
 
-    private static string[] Names(string root) => StoredFiles(root);
+    private static string[] Names(string root) => StoredEntries(root);
 
     private static StorageCapacityGuard Guard(WebApplicationFactory<Program> host) =>
         host.Services.GetRequiredService<StorageCapacityGuard>();

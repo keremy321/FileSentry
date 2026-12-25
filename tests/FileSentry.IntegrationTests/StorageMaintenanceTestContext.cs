@@ -434,6 +434,10 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
     public static string[] StoredFiles(string root) =>
         [.. Directory.GetFiles(root).Where(path => Path.GetFileName(path) != StorageMarker.FileName)];
 
+    // The same with directories and links.
+    public static string[] StoredEntries(string root) =>
+        [.. Directory.GetFileSystemEntries(root).Where(path => Path.GetFileName(path) != StorageMarker.FileName)];
+
     // A host whose storage gate the test controls. The gate exists once the host has started.
     public static WebApplicationFactory<Program> WithControlledGate(
         WebApplicationFactory<Program> factory,

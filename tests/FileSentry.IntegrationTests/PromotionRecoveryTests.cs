@@ -2368,7 +2368,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
 
         // One copy is left, and it is counted once.
         Assert.Empty(ListNames(QuarantineRoot));
-        Assert.Equal([CleanPath(record)], StoredFiles(CleanRoot));
+        Assert.Equal([CleanPath(record)], StoredEntries(CleanRoot));
         Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
         Assert.Equal(0, Guard(host).ReservedBytes);
         using WebApplicationFactory<Program> later = CreateHost();
