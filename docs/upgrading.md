@@ -206,8 +206,8 @@ the new version uses the same volumes. Users keep their accounts, passwords, and
 unavailable during the upgrade. Files that wait for a scan, or whose scan was interrupted, are scanned
 afterwards.
 
-1. Check the [limits](#1-check-the-new-limits), and compare `deploy/.env.example` of both versions. New
-   settings are optional and have a default.
+1. Compare `deploy/.env.example` of both versions. New settings are optional and have a default. The
+   [limits](#1-check-the-new-limits) in the table above that v1.1.0 already has did not change.
 2. Make a backup as described in the [backup and restore guide](backup-restore.md#back-up), but do not
    start the API again in step 4. Save `deploy/.env` too. **Do not continue without this backup.** It is
    the only supported way back to v1.1.0.
