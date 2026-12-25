@@ -248,12 +248,22 @@ curl --fail http://127.0.0.1:8080/health/ready
   including uploads in progress, already wait for a scan result`, at most every 10 minutes as a warning.
   Check the ClamAV container and the API logs. Uploads are accepted again as soon as files are finished,
   without a restart. See [During a ClamAV outage](#during-a-clamav-outage).
-- **Age of the virus signatures.** Failed updates do not change readiness. This prints the version and
-  date:
+- **Age of the virus signatures.** Old signatures weaken every scan, but they change neither readiness nor
+  scan results. The API asks ClamAV once per hour, also without metrics, and logs `The virus signatures are ...
+  days old` if they are older than 7 days. It logs `The age of the virus signatures is unknown` if ClamAV
+  names no valid date, for example because the daily signatures are missing, or no version for an hour. This
+  prints the version and date:
 
   ```bash
   docker compose exec clamav freshclam --version
   ```
+
+  If they are old, look for errors of `freshclam` in `docker compose logs clamav`. New signatures normally
+  come every day, and the ClamAV container looks for them once a day. After a weekend without new ones they
+  are about 4 days old, so 7 days, which ClamAV itself uses for its own warning, cause no false alarm.
+  Change the limit with `ClamAV__SignatureWarningDays` (1 to 365, `0` turns the warning off) in the `api`
+  environment of the override file. Do not set `TZ` for the ClamAV container, because the API reads its
+  dates as UTC.
 
 - **Storage maintenance reports**, with `docker compose logs api | grep "Storage maintenance"`. They
   should end with `Findings=none`. With very many files a check needs several runs, and only the last one says

@@ -33,29 +33,13 @@ public sealed class ScanBacklogService(
         "SELECT set_config('enable_seqscan', 'off', true), set_config('enable_bitmapscan', 'off', true), "
         + "set_config('idle_in_transaction_session_timeout', '10s', true)";
 
-    // One statement, so a file that changes its state meanwhile is counted exactly once. The three
-    // parts instead of one condition with OR let PostgreSQL read the index entries one after the
-    // other and stop early. The order in the last part selects the index that contains the planned
-    // time, so failed files without one are never read.
-    private const string WaitingFilesSql = """
-        SELECT 1 FROM (
-            (SELECT 1 FROM "FileRecords" WHERE "Status" = 'PendingScan')
-            UNION ALL
-            (SELECT 1 FROM "FileRecords" WHERE "Status" = 'Scanning')
-            UNION ALL
-            (SELECT 1 FROM "FileRecords"
-             WHERE "Status" = 'ScanFailed' AND "NextScanAttemptAtUtc" IS NOT NULL
-             ORDER BY "NextScanAttemptAtUtc")
-        ) AS waiting
-        """;
-
-    private const string FitsSql = $"SELECT NOT EXISTS ({WaitingFilesSql} OFFSET $1)";
+    private static readonly string FitsSql = $"SELECT NOT EXISTS ({SelectWaitingFiles("1")} OFFSET $1)";
 
     // Every upload that holds the shared lock uses one connection of the server. As long as this many
     // places stay free, all of them can commit without passing the limit.
-    private const string FarBelowLimitSql = $"""
+    private static readonly string FarBelowLimitSql = $"""
         SELECT current_setting('max_connections')::int < $1 AND NOT EXISTS (
-            {WaitingFilesSql} OFFSET GREATEST($1 - current_setting('max_connections')::int, 0))
+            {SelectWaitingFiles("1")} OFFSET GREATEST($1 - current_setting('max_connections')::int, 0))
         """;
 
     private const string SharedLockSql = """
@@ -150,6 +134,22 @@ public sealed class ScanBacklogService(
         ("ROLLBACK TO SAVEPOINT scan_backlog", []),
         ("SELECT pg_advisory_xact_lock($1)", [StorageLockKeys.ScanBacklogKey]),
         (FitsSql, [(long)limit]));
+
+    // The definition of a waiting file, as a query with one row for each. One statement, so a file that
+    // changes its state meanwhile is counted exactly once. The three parts instead of one condition with
+    // OR let PostgreSQL read the index entries one after the other and stop early. The order in the last
+    // part selects the index that contains the planned time, so failed files without one are never read.
+    internal static string SelectWaitingFiles(string column) => $"""
+        SELECT {column} FROM (
+            (SELECT {column} FROM "FileRecords" WHERE "Status" = 'PendingScan')
+            UNION ALL
+            (SELECT {column} FROM "FileRecords" WHERE "Status" = 'Scanning')
+            UNION ALL
+            (SELECT {column} FROM "FileRecords"
+             WHERE "Status" = 'ScanFailed' AND "NextScanAttemptAtUtc" IS NOT NULL
+             ORDER BY "NextScanAttemptAtUtc")
+        ) AS waiting
+        """;
 
     private static NpgsqlBatch CreateBatch(params (string Sql, object[] Values)[] statements)
     {

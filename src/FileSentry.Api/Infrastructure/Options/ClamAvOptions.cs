@@ -15,4 +15,7 @@ public sealed class ClamAvOptions
     public long MaximumStreamSizeBytes { get; set; } = 10 * 1024 * 1024;
 
     public int StreamChunkSizeBytes { get; set; } = 64 * 1024;
+
+    // Age of the virus signatures that is logged as a warning. 0 turns the warning off.
+    public int SignatureWarningDays { get; set; } = 7;
 }
