@@ -1,4 +1,5 @@
 using FileSentry.Api.Application.Storage;
+using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Options;
 using Microsoft.Extensions.Options;
 
@@ -6,6 +7,7 @@ namespace FileSentry.Api.Infrastructure.Storage;
 
 public sealed class StorageMaintenanceBackgroundService(
     IServiceScopeFactory scopeFactory,
+    WorkerHealth health,
     IOptions<StorageMaintenanceOptions> options,
     TimeProvider timeProvider,
     ILogger<StorageMaintenanceBackgroundService> logger) : BackgroundService
@@ -22,12 +24,12 @@ public sealed class StorageMaintenanceBackgroundService(
         try
         {
             // Lets the scanner recover stale claims before the first run.
-            await Task.Delay(
-                TimeSpan.FromSeconds(configuredOptions.StartupDelaySeconds),
-                timeProvider,
-                stoppingToken);
+            var startupDelay = TimeSpan.FromSeconds(configuredOptions.StartupDelaySeconds);
+            health.Maintenance.WaitFor(startupDelay);
+            await Task.Delay(startupDelay, timeProvider, stoppingToken);
             while (!stoppingToken.IsCancellationRequested)
             {
+                health.Maintenance.Beat();
                 try
                 {
                     await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
@@ -46,10 +48,9 @@ public sealed class StorageMaintenanceBackgroundService(
                         exception.GetType().Name);
                 }
 
-                await Task.Delay(
-                    TimeSpan.FromMinutes(configuredOptions.IntervalMinutes),
-                    timeProvider,
-                    stoppingToken);
+                var interval = TimeSpan.FromMinutes(configuredOptions.IntervalMinutes);
+                health.Maintenance.WaitFor(interval);
+                await Task.Delay(interval, timeProvider, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

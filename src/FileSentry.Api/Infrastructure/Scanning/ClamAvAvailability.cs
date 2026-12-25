@@ -33,6 +33,16 @@ public sealed class ClamAvAvailability(
     // Null before the first check, and forever if the worker is disabled.
     public ClamAvCheck? LastCheck => _lastCheck;
 
+    // For the metrics, from any thread. Null without a check, or if the last one is older than this. The
+    // time is read before the result and written after it, so an old result never looks new.
+    public bool? GetRecentResult(TimeSpan maximumAge)
+    {
+        long timestamp = Volatile.Read(ref _lastCheckTimestamp);
+        return _lastCheck is { } check && timeProvider.GetElapsedTime(timestamp) <= maximumAge
+            ? check.IsAvailable
+            : null;
+    }
+
     // Zero if a check is due. Measured without the wall clock, which can be set back.
     public TimeSpan NextCheckIn
     {
@@ -85,11 +95,11 @@ public sealed class ClamAvAvailability(
     private void Record(bool isAvailable)
     {
         _hasUnusedAnswer = false;
-        _lastCheckTimestamp = timeProvider.GetTimestamp();
         _checkDelay = isAvailable
             ? IdleCheckInterval
             : GetRetryDelay(_failedChecks + _failedConnections);
         _lastCheck = new ClamAvCheck(isAvailable, timeProvider.GetUtcNow());
+        Volatile.Write(ref _lastCheckTimestamp, timeProvider.GetTimestamp());
 
         if (!isAvailable)
         {

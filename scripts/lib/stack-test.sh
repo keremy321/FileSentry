@@ -19,6 +19,7 @@ work_dir=""
 checkout=""
 compose=()
 published_image=""
+profile=""
 base_url=""
 project_claimed=false
 background_pid=""
@@ -55,6 +56,8 @@ start_test() {
   # With FILESENTRY_TEST_IMAGE, the current version runs from that published image, for example a
   # release candidate, instead of a local build. The pulled image is not removed.
   published_image="${FILESENTRY_TEST_IMAGE:-}"
+  # With FILESENTRY_TEST_PROFILE=low-resource, the current version runs with that optional Compose file.
+  profile="${FILESENTRY_TEST_PROFILE:-}"
 
   # Exported variables would override the generated .env file.
   local variable
@@ -173,6 +176,13 @@ services:
 YAML
   compose=(docker compose --project-name "$project" --env-file "$checkout/deploy/.env"
     --file "$checkout/deploy/docker-compose.yml" --file "$work_dir/current.override.yml")
+  use_profile
+}
+
+use_profile() {
+  if [[ -z "$profile" ]]; then return; fi
+  log "Using the optional file 'docker-compose.$profile.yml'."
+  compose+=(--file "$checkout/deploy/docker-compose.$profile.yml")
 }
 
 # Usage: use_published_compose <image>
@@ -188,6 +198,7 @@ YAML
   compose=(docker compose --project-name "$project" --env-file "$checkout/deploy/.env"
     --file "$checkout/deploy/docker-compose.yml" --file "$checkout/deploy/docker-compose.published.yml"
     --file "$work_dir/current.override.yml")
+  use_profile
 }
 
 # The first start downloads the ClamAV signatures, which can take several minutes. Compose
@@ -395,6 +406,33 @@ inject_fault() {
     missing) run_in_storage "rm $path" ;;
     orphan) run_in_storage "cp --preserve=ownership $path /var/lib/filesentry/clean/$(random_hex 16).quarantine" ;;
   esac
+}
+
+# --- Memory of the containers ------------------------------------------------------------------
+
+# Usage: find_cgroup <service>. Sets REPLY to the directory in which the kernel shows the resource use
+# of the container. It is read on the host, so that reading it costs the container nothing.
+find_cgroup() {
+  local id pid
+  id="$("${compose[@]}" ps --quiet "$1")"
+  pid="$(docker inspect --format '{{.State.Pid}}' "$id")"
+  REPLY="/sys/fs/cgroup$(sed --quiet 's/^0:://p' "/proc/$pid/cgroup")"
+  [[ -r "$REPLY/memory.stat" ]] \
+    || fail "The resource use of the containers cannot be read. This needs cgroup v2 and a local Docker."
+}
+
+# Sets REPLY to the memory of a container in KiB that the system cannot take back: without the
+# file cache, but with the shared memory of PostgreSQL, the memory of the kernel, and swap.
+read_memory() {
+  local key value sum=0
+  if [[ -r "$1/memory.swap.current" ]]; then read -r sum < "$1/memory.swap.current"; fi
+  while read -r key value; do
+    case "$key" in
+      anon | shmem | kernel) sum=$((sum + value)) ;;
+      slab_reclaimable) sum=$((sum - value)) ;;
+    esac
+  done < "$1/memory.stat"
+  REPLY=$((sum / 1024))
 }
 
 # --- docs/backup-restore.md. Keep the commands in step with that guide. --------------------------

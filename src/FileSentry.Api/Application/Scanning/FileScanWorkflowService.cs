@@ -5,6 +5,7 @@ using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Correlation;
+using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Infrastructure.Storage;
@@ -25,7 +26,9 @@ public sealed class FileScanWorkflowService(
     TimeProvider timeProvider,
     ILogger<FileScanWorkflowService> logger,
     StoredFilePromotionObserver? promotionObserver = null,
-    StorageDisk? storageDisk = null)
+    StorageDisk? storageDisk = null,
+    ScanMetrics? metrics = null,
+    WorkerHealth? health = null)
 {
     private const int RecoveryBatchSize = 100;
 
@@ -34,6 +37,9 @@ public sealed class FileScanWorkflowService(
     private const int MaximumUnreadableInARow = 5;
 
     private readonly StorageDisk _disk = storageDisk ?? StorageDisk.Default;
+
+    // Of the last deferred promotion, only for the metrics.
+    private PromotionDeferral _deferral;
 
     // Whether the file that was finalized last still needs work: its scan failed and will be repeated, or
     // it is infected and its bytes could not be deleted.
@@ -202,9 +208,10 @@ public sealed class FileScanWorkflowService(
         ClamAvScanResult result,
         CancellationToken cancellationToken)
     {
+        long startedTimestamp = metrics?.GetTimestamp() ?? 0;
         bool persisted = await PersistScanResultAsync(job, result, cancellationToken);
         return persisted
-            && await FinalizeCompletedAttemptAsync(job.FileRecordId, cancellationToken)
+            && await FinalizeCompletedAttemptAsync(job.FileRecordId, startedTimestamp, cancellationToken)
                 == FinalizationOutcome.Finalized;
     }
 
@@ -273,8 +280,8 @@ public sealed class FileScanWorkflowService(
         int unreadableInARow = 0;
         foreach (Guid fileRecordId in completedIds)
         {
-            FinalizationOutcome outcome =
-                await FinalizeCompletedAttemptAsync(fileRecordId, cancellationToken);
+            FinalizationOutcome outcome = await FinalizeCompletedAttemptAsync(
+                fileRecordId, metrics?.GetTimestamp() ?? 0, cancellationToken);
             if (outcome == FinalizationOutcome.Finalized)
             {
                 recovered++;
@@ -363,11 +370,13 @@ public sealed class FileScanWorkflowService(
         ApplyFailure(record, attempt, now);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        metrics?.RecordResult(record);
         return true;
     }
 
     private async Task<FinalizationOutcome> FinalizeCompletedAttemptAsync(
         Guid fileRecordId,
+        long startedTimestamp,
         CancellationToken cancellationToken)
     {
         dbContext.ChangeTracker.Clear();
@@ -390,17 +399,21 @@ public sealed class FileScanWorkflowService(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
+        TimeSpan? copyDuration = null;
         switch (attempt.Result)
         {
             case ScanAttemptResult.Clean:
+                long copyStarted = metrics?.GetTimestamp() ?? 0;
                 FinalizationOutcome outcome =
                     await FinalizeCleanAsync(record, attempt, now, cancellationToken);
+                copyDuration = metrics?.GetElapsedTime(copyStarted);
                 if (outcome != FinalizationOutcome.Finalized)
                 {
                     // Persists only the time of the next promotion attempt and a failed flush, also
                     // while the host stops.
                     await dbContext.SaveChangesAsync(CancellationToken.None);
                     await transaction.CommitAsync(CancellationToken.None);
+                    metrics?.RecordDeferral(_deferral);
                     return outcome;
                 }
 
@@ -417,6 +430,12 @@ public sealed class FileScanWorkflowService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(CancellationToken.None);
+        // Only now, because the recovery repeats everything that was not committed. If the connection is lost
+        // during the commit, a stored result can be missing in the metrics, but it never counts twice.
+        metrics?.RecordResult(
+            record,
+            metrics.GetElapsedTime(startedTimestamp) - (copyDuration ?? TimeSpan.Zero),
+            copyDuration);
         FinalizedFileNeedsWork = record.NextScanAttemptAtUtc is not null
             || record is { Status: FileRecordStatus.Infected, StorageState: not FileStorageState.Deleted };
         logger.LogInformation(
@@ -476,7 +495,7 @@ public sealed class FileScanWorkflowService(
             {
                 if (!TryLockOriginal(record, original))
                 {
-                    DeferPromotion(record, attempt, now);
+                    DeferPromotion(record, attempt, now, PromotionDeferral.Locked);
                     return FinalizationOutcome.PromotionUnreadable;
                 }
 
@@ -527,7 +546,7 @@ public sealed class FileScanWorkflowService(
 
                 if (!hasSpace)
                 {
-                    DeferPromotion(record, attempt, now);
+                    DeferPromotion(record, attempt, now, PromotionDeferral.LowSpace);
                     logger.Log(
                         capacityGuard.WarningFilter.GetLevel(
                             "promotion-space",
@@ -588,7 +607,7 @@ public sealed class FileScanWorkflowService(
                 if (!storageIdentity.IsVerified()
                     || !TryRemoveOriginal(record, original, quarantinePath))
                 {
-                    DeferPromotion(record, attempt, now);
+                    DeferPromotion(record, attempt, now, PromotionDeferral.NotWritable);
                     return FinalizationOutcome.PromotionUnreadable;
                 }
 
@@ -622,7 +641,7 @@ public sealed class FileScanWorkflowService(
             // code, which is lost if it cannot be committed. The code only makes later errors of the
             // operating system wait as well, because a disk that fails often becomes read-only.
             attempt.FailureCode = ScanFailureCode.StorageError;
-            DeferPromotion(record, attempt, now);
+            DeferPromotion(record, attempt, now, PromotionDeferral.FlushFailed);
             logger.Log(
                 capacityGuard.WarningFilter.GetLevel(
                     "promotion-flush",
@@ -641,7 +660,7 @@ public sealed class FileScanWorkflowService(
             int? storageError = StoredFilePromotion.GetStorageError(exception);
             if (storageError is not null || !AreAreasAvailable() || !storageIdentity.IsVerified())
             {
-                DeferPromotion(record, attempt, now);
+                DeferPromotion(record, attempt, now, GetDeferral(storageError));
                 logger.Log(
                     capacityGuard.WarningFilter.GetLevel(
                         $"promotion-storage-{storageError}",
@@ -705,7 +724,7 @@ public sealed class FileScanWorkflowService(
         StoredFileStatus? quarantine,
         StoredFileStatus? clean)
     {
-        DeferPromotion(record, attempt, now);
+        DeferPromotion(record, attempt, now, PromotionDeferral.Unreadable);
         logger.Log(
             capacityGuard.WarningFilter.GetLevel(
                 "promotion-unreadable",
@@ -976,8 +995,13 @@ public sealed class FileScanWorkflowService(
     // when it is due, also after a restart. Neither a shortage of space nor storage or stored
     // content that cannot be used for now is a scan failure: it uses up no scan attempt and can
     // never become a terminal ScanFailed.
-    private void DeferPromotion(FileRecord record, ScanAttempt attempt, DateTimeOffset now)
+    private void DeferPromotion(
+        FileRecord record,
+        ScanAttempt attempt,
+        DateTimeOffset now,
+        PromotionDeferral reason = PromotionDeferral.Other)
     {
+        _deferral = reason;
         // Doubles the time since the scan completed, within the configured retry delays.
         ScannerWorkerOptions configuredOptions = options.Value;
         double delaySeconds = Math.Clamp(
@@ -986,6 +1010,17 @@ public sealed class FileScanWorkflowService(
             configuredOptions.MaximumRetryDelaySeconds);
         record.NextScanAttemptAtUtc = now.AddSeconds(delaySeconds);
     }
+
+    // The errno of StoredFilePromotion.GetStorageError. It is null if an area cannot be used.
+    private static PromotionDeferral GetDeferral(int? storageError) => storageError switch
+    {
+        // ENOSPC and EDQUOT
+        28 or 122 => PromotionDeferral.LowSpace,
+        // EPERM, EACCES, and EROFS
+        1 or 13 or 30 => PromotionDeferral.NotWritable,
+        // Also EIO, which does not say whether reading or writing failed.
+        _ => PromotionDeferral.Unreadable
+    };
 
     private void FinalizeInfected(
         FileRecord record,
@@ -1170,6 +1205,8 @@ public sealed class FileScanWorkflowService(
         Guid fileRecordId,
         CancellationToken cancellationToken)
     {
+        // Each file is progress, because a batch of the recovery can take long.
+        health?.Scanner.Beat();
         return await dbContext.FileRecords
             .FromSqlInterpolated($$"""
                 SELECT f.*

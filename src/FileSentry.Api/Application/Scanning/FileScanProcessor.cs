@@ -1,5 +1,6 @@
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Scanning;
+using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Infrastructure.Storage;
@@ -14,7 +15,9 @@ public sealed class FileScanProcessor(
     StoragePathProvider storagePaths,
     StorageIdentityGate storageIdentity,
     IOptions<ClamAvOptions> clamAvOptions,
-    ILogger<FileScanProcessor> logger)
+    ILogger<FileScanProcessor> logger,
+    ScanMetrics? metrics = null,
+    WorkerHealth? health = null)
 {
     // True if the last claimed file is not finished: another attempt is planned, its result or its
     // promotion waits, or its infected bytes remain. GetNextDueTimeAsync did not know about it yet.
@@ -39,6 +42,7 @@ public sealed class FileScanProcessor(
             return false;
         }
 
+        long claimStarted = metrics?.GetTimestamp() ?? 0;
         FileScanJob? job = await workflow.TryClaimNextAsync(cancellationToken);
         if (job is null)
         {
@@ -46,6 +50,8 @@ public sealed class FileScanProcessor(
         }
 
         LeftWork = true;
+        metrics?.RecordClaim(claimStarted);
+        health?.Scanner.Beat();
         using IDisposable? logScope = logger.BeginScope(new Dictionary<string, object?>
         {
             ["FileRecordId"] = job.FileRecordId,
@@ -53,6 +59,7 @@ public sealed class FileScanProcessor(
             ["ScanAttemptNumber"] = job.AttemptNumber
         });
 
+        long scanStarted = metrics?.GetTimestamp() ?? 0;
         ClamAvScanResult result;
         try
         {
@@ -142,6 +149,7 @@ public sealed class FileScanProcessor(
             return false;
         }
 
+        metrics?.RecordScan(scanStarted);
         LeftWork = !await workflow.CompleteAndFinalizeAsync(job, result, cancellationToken)
             || workflow.FinalizedFileNeedsWork;
         return true;

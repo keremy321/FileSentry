@@ -422,6 +422,7 @@ builder.Services.AddSingleton<ScanBacklogGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
 builder.Services.AddSingleton<ScanWakeUpSignal>();
+builder.Services.AddSingleton<WorkerHealth>();
 builder.Services.AddSingleton<ActiveUploadRegistry>();
 builder.Services.AddSingleton<OwnerUploadLimiter>();
 builder.Services.AddSingleton<IngestionCommitResolver>();
@@ -457,12 +458,14 @@ if (exportsMetrics)
     builder.Services.AddHostedService(services => services.GetRequiredService<DatabaseSampler>());
     builder.Services.AddScoped<UploadMeasurement>();
     builder.Services.AddSingleton<UploadMetrics>();
+    builder.Services.AddSingleton<ScanMetrics>();
     builder.Services.AddSingleton<StorageSpaceSampler>();
     builder.Services.AddHostedService(services => services.GetRequiredService<StorageSpaceSampler>());
 }
 
 // Before the services that use storage, so that it stops after them.
 builder.Services.AddHostedService(services => services.GetRequiredService<StorageUseLock>());
+builder.Services.AddHostedService<WorkerWatchdog>();
 builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<SignatureMonitor>());
@@ -519,8 +522,9 @@ StorageLayoutCheck.Run(app.Services.GetRequiredService<StoragePathProvider>(), a
 app.Services.GetRequiredService<StorageCapacityGuard>().WarnIfSpaceIsInsufficientAtStartup();
 if (exportsMetrics)
 {
-    // Nothing else needs it, so it is created here.
+    // Nothing else needs them before the first scan, so they are created here.
     _ = app.Services.GetRequiredService<SampledMetrics>();
+    _ = app.Services.GetRequiredService<ScanMetrics>();
 }
 
 if (app.Environment.IsDevelopment())

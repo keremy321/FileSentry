@@ -1,0 +1,19 @@
+# Optional, for servers with less memory. Lowers the highest memory use of all containers from about
+# 2,100 MiB to 1,800 MiB. Add this file after docker-compose.yml. docs/deployment.md, "Servers with less
+# memory", says what becomes slower and what the server still needs.
+services:
+  clamav:
+    environment:
+      # Normally ClamAV keeps the old signatures in memory while it loads new ones, and scans with them.
+      # Now it removes them first, so files wait during that time.
+      CLAMD_CONF_ConcurrentDatabaseReload: "no"
+      # ClamAV first waits until its unused threads have ended. The default is 30 seconds.
+      CLAMD_CONF_IdleTimeout: "5"
+    # After a failed load, ClamAV has no signatures. It then answers every scan with an error, also after the
+    # next update, and reports this version number. The check ends the container, and Docker starts it again.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - clamdcheck.sh && case "$$(echo VERSION | nc -w 5 localhost 3310)" in */4294967295/*) kill 1; exit 1 ;; esac
+      interval: 10s
+      start_period: 10m # the first start downloads the signatures
