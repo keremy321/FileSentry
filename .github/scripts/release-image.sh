@@ -57,6 +57,7 @@ required_jobs=(
   'security.yml|Trivy (API container image)'
   'codeql.yml|Analyze (C#)'
   'upgrade.yml|Upgrade from v1.0.0'
+  'upgrade.yml|Upgrade from v1.1.0'
   'upgrade.yml|Backup and restore'
 )
 

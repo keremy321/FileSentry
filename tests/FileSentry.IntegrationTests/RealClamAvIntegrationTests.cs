@@ -1,4 +1,8 @@
+using System.Globalization;
 using System.Text;
+using Docker.DotNet;
+using Docker.DotNet.Models;
+using DotNet.Testcontainers.Configurations;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
@@ -34,6 +38,23 @@ public sealed class RealClamAvIntegrationTests(ClamAvContainerFixture fixture)
         Assert.Equal(ScanAttemptResult.Infected, infected.Result);
         Assert.Contains("Eicar", infected.DetectionName, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(infected.ScannerVersion);
+    }
+
+    [Fact]
+    public async Task Container_PublishesClamAvOnLoopbackOnly()
+    {
+        using DockerClientConfiguration configuration =
+            TestcontainersSettings.OS.DockerEndpointAuthConfig.GetDockerClientConfiguration();
+        using DockerClient docker = configuration.CreateClient();
+
+        ContainerInspectResponse container =
+            await docker.Containers.InspectContainerAsync(fixture.ContainerId);
+
+        PortBinding binding = Assert.Single(
+            container.NetworkSettings.Ports.Values.Where(bindings => bindings is not null)
+                .SelectMany(bindings => bindings));
+        Assert.Equal("127.0.0.1", binding.HostIP);
+        Assert.Equal(fixture.Port.ToString(CultureInfo.InvariantCulture), binding.HostPort);
     }
 
     private static byte[] AssembleEicarBytes()
