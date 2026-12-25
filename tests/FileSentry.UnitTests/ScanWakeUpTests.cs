@@ -25,7 +25,8 @@ public sealed class ScanWakeUpTests
         Assert.False(first.IsCompleted);
         _signal.Set();
         await first.WaitAsync(Limit);
-        Assert.Null(_clock.NextTimerIn);
+        // .NET disposes the timer directly after it ends the wait.
+        Assert.True(SpinWait.SpinUntil(() => _clock.NextTimerIn is null, Limit));
 
         Task second = _signal.WaitAsync(Polling, default);
         _clock.Advance(Polling - TimeSpan.FromMilliseconds(1));
