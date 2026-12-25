@@ -657,7 +657,9 @@ uploads could all pass the check before any of them writes.
   at once. The listing belongs to the application (`UnchargedStorageMeasurement`), not to the upload that
   starts it: an upload that ends early does not stop it, and there is never more than one. Without a result, all uploads
   wait for the listing. Later, the upload that starts one waits, and others use the last result meanwhile. If the areas cannot
-  be listed, or storage is not verified afterwards, the waiting uploads are rejected, and the next one starts a new listing. The
+  be listed, or storage is not verified, the waiting uploads are rejected, and the next one starts a new listing. Storage is checked before a file counts as missing,
+  after every area, after every 500 files of quarantine and clean storage, and at the end, because the files of a lost volume look deleted. A volume that is lost and back between two checks
+  is not noticed, and the result can then be too low until the next measurement. The
   API cancels a running listing when it stops. The result can be too high until
   the next measurement: a file that was being stored or promoted may have been listed, and
   leftovers that maintenance or a resumed promotion removes stay counted. Copies left by a promotion

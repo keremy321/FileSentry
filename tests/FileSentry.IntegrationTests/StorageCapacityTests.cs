@@ -807,6 +807,139 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         Assert.Equal(1024, Guard(host).Uncharged.CurrentBytes);
     }
 
+    // The volume is back before the listing ends, so a check at the end alone would keep a result without the leftover.
+    [Theory]
+    [InlineData("temp", 1)]
+    [InlineData("quarantine", 1)]
+    [InlineData("quarantine, replaced by another volume", 501)]
+    [InlineData("quarantine, before its listing", 0)]
+    public async Task TotalCap_StorageLostAndBackDuringTheListing_RejectsTheUpload_AndForgetsTheResult(
+        string lost, int otherFiles)
+    {
+        const long leftoverBytes = 5000;
+        bool isTemp = lost == "temp";
+        bool isLostBeforeListing = lost.EndsWith("before its listing", StringComparison.Ordinal);
+        bool isReplaced = lost.EndsWith("replaced by another volume", StringComparison.Ordinal);
+        string root = isTemp ? factory.TempRootPath : factory.QuarantineRootPath;
+        string leftover = isTemp ? _context.NewTempPath() : _context.QuarantinePath(Guid.NewGuid());
+        string marker = Path.Combine(root, StorageMarker.FileName);
+        string hiddenLeftover = Path.Combine(factory.StorageRootPath, "hidden-leftover");
+        string hiddenMarker = Path.Combine(factory.StorageRootPath, "hidden-marker");
+        WriteFile(leftover, leftoverBytes);
+        for (int index = 0; index < otherFiles; index++)
+        {
+            WriteFile(_context.QuarantinePath(Guid.NewGuid()), 1);
+        }
+
+        // Its lookup is the last one of the listing.
+        WriteFile(_context.CleanPath(Guid.NewGuid()), 1);
+
+        bool isLost = false;
+        void Lose()
+        {
+            File.Move(leftover, hiddenLeftover);
+            File.Move(marker, hiddenMarker);
+            if (isReplaced)
+            {
+                // The file is not missing then, but it has another length.
+                WriteFile(leftover, 0);
+            }
+
+            isLost = true;
+        }
+
+        void Return()
+        {
+            File.Move(hiddenLeftover, leftover, overwrite: true);
+            File.Move(hiddenMarker, marker);
+            isLost = false;
+        }
+
+        // The volume is lost at the first lookup, if not before, and is back at the next one.
+        bool wasLost = false;
+        CommandPauseInterceptor listing = PauseListing(() =>
+        {
+            if (isLost)
+            {
+                Return();
+            }
+            else if (!wasLost)
+            {
+                Lose();
+            }
+
+            wasLost = true;
+        });
+        listing.Gate.Release();
+        using WebApplicationFactory<Program> host = WithControlledGate(
+            CreateHost(SimulatedDisk.Shared(long.MaxValue), 100 * MiB, interceptors: listing),
+            out Func<ControlledStorageGate> gate);
+        // The start needs all three areas.
+        _ = host.Services;
+        if (isTemp)
+        {
+            Lose();
+        }
+        else if (isLostBeforeListing)
+        {
+            // The check after temp storage is the first one.
+            gate().AfterCheck = () =>
+            {
+                gate().AfterCheck = null;
+                Lose();
+            };
+        }
+
+        try
+        {
+            FileIngestionException rejected = await Assert.ThrowsAsync<FileIngestionException>(
+                () => ReserveAsync(host, default));
+            Assert.Equal(CapacityExceededCode, rejected.Code);
+            Assert.True(isLost);
+            Assert.Equal(0, Guard(host).Uncharged.CurrentBytes);
+        }
+        finally
+        {
+            if (isLost)
+            {
+                Return();
+            }
+        }
+
+        wasLost = true;
+        await ReserveAsync(host, default);
+        Assert.Equal(leftoverBytes + otherFiles + 1, Guard(host).Uncharged.CurrentBytes);
+    }
+
+    // A loss can be shorter than a batch, so a missing file counts as nothing only after a check of its own.
+    [Fact]
+    public async Task TotalCap_AFileThatDisappearsDuringTheListing_CountsAsNothing_OnlyAfterAnotherCheck()
+    {
+        async Task<int> CountChecksAsync(bool disappears)
+        {
+            string leftover = WriteFile(_context.QuarantinePath(Guid.NewGuid()), 5000);
+            CommandPauseInterceptor listing = PauseListing(() =>
+            {
+                if (disappears)
+                {
+                    File.Delete(leftover);
+                }
+            });
+            listing.Gate.Release();
+            using WebApplicationFactory<Program> host = WithControlledGate(
+                CreateHost(SimulatedDisk.Shared(long.MaxValue), 100 * MiB, interceptors: listing),
+                out Func<ControlledStorageGate> gate);
+            _ = host.Services;
+            gate().Checks = 0;
+            await ReserveAsync(host, default);
+            Assert.Equal(disappears ? 0 : 5000, Guard(host).Uncharged.CurrentBytes);
+            File.Delete(leftover);
+            return gate().Checks;
+        }
+
+        Assert.Equal(await CountChecksAsync(disappears: false) + 1, await CountChecksAsync(disappears: true));
+    }
+
     [Fact]
     public async Task TotalCap_StoppingTheApi_EndsTheListing_BeforeItsServicesAreGone()
     {
