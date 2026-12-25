@@ -151,7 +151,8 @@ while the API is stopped.
    docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs api | grep 'Storage maintenance run'
    ```
 
-   The completed run must end with `Findings=none`. Bytes that are missing, or that v1.0.0 left
+   The completed run must end with `Findings=none`. If the last line says `ended incomplete` because the run
+   reached its time limit, wait for the next run, which continues an hour later. Bytes that are missing, or that v1.0.0 left
    behind after a crash, are listed there. Keep `FILESENTRY_STORAGE_MAINTENANCE_MODE=ReportOnly`
    until you can explain every finding. The
    [backup and restore guide](backup-restore.md#5-review-the-maintenance-report) describes them.

@@ -23,6 +23,7 @@ public sealed class StorageTempRetentionTests : IDisposable
     private readonly ActiveUploadRegistry _activeUploads = new();
     private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
     private readonly StoragePathProvider _paths;
+    private readonly StorageMaintenanceState _state = new();
 
     public StorageTempRetentionTests() => _paths = new StoragePathProvider(
         Options.Create(new StorageOptions { RootPath = _root }),
@@ -144,8 +145,10 @@ public sealed class StorageTempRetentionTests : IDisposable
         };
         var run = new StorageMaintenanceRun(
             report,
+            new StorageMaintenanceCheck(),
             new StorageMaintenanceOptions { MaximumActionsPerPass = limit },
-            _now,
+            _paths,
+            TimeProvider.System,
             NullLogger.Instance);
 
         // Like in the application, each run has its own service.
@@ -154,6 +157,7 @@ public sealed class StorageTempRetentionTests : IDisposable
             _paths,
             _activeUploads,
             auditWriter: null!,
+            _state,
             NullLogger<StorageRetentionService>.Instance);
         await service.CleanTempAsync(run, CancellationToken.None);
         return report;

@@ -642,6 +642,23 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
     }
 }
 
+// Each reading of the elapsed time takes the given step, so a run reaches its time limit after an exact
+// number of steps and not after a real time.
+internal sealed class SteppingClock : TimeProvider
+{
+    private long _timestamp;
+
+    public TimeSpan Step { get; set; }
+
+    public TimeSpan Offset { get; set; }
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => Interlocked.Add(ref _timestamp, Step.Ticks);
+
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Offset;
+}
+
 // A dedicated, unpooled PostgreSQL session for holding locks the way another process would.
 internal sealed class DatabaseSession : IAsyncDisposable
 {

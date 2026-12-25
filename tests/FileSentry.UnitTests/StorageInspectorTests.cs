@@ -146,6 +146,21 @@ public sealed class StorageInspectorTests : IDisposable
     }
 
     [Fact]
+    public void EnumerateEntries_AppliesTheFilterToNames_AndTheCountIncludesEverything()
+    {
+        CreateFile("a.bin", 1);
+        CreateFile(".hidden", 1);
+        Directory.CreateDirectory(Path.Combine(_root, "b"));
+
+        Assert.Equal(
+            ["a.bin", "b"],
+            StorageInspector.EnumerateEntries(_root, name => name[0] != '.')
+                .Select(entry => entry.Name)
+                .Order(StringComparer.Ordinal));
+        Assert.Equal(3, StorageInspector.CountEntries(_root, CancellationToken.None));
+    }
+
+    [Fact]
     public void EnumerateEntries_IsLazy()
     {
         for (int index = 0; index < 10; index++)

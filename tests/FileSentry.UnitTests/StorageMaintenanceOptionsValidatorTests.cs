@@ -16,6 +16,7 @@ public sealed class StorageMaintenanceOptionsValidatorTests
         Assert.Equal(StorageMaintenanceMode.ReportOnly, options.Mode);
         Assert.Equal(300, options.StartupDelaySeconds);
         Assert.Equal(60, options.IntervalMinutes);
+        Assert.Equal(TimeSpan.FromMinutes(30), options.RunTimeLimit);
         Assert.Equal(60, options.MinimumAgeMinutes);
         Assert.Equal(100, options.MaximumActionsPerPass);
         Assert.Equal(0, options.ScanFailedRetentionDays);
@@ -31,6 +32,10 @@ public sealed class StorageMaintenanceOptionsValidatorTests
     [InlineData(nameof(StorageMaintenanceOptions.IntervalMinutes), 5, true)]
     [InlineData(nameof(StorageMaintenanceOptions.IntervalMinutes), 10080, true)]
     [InlineData(nameof(StorageMaintenanceOptions.IntervalMinutes), 10081, false)]
+    [InlineData(nameof(StorageMaintenanceOptions.MaximumRunMinutes), 0, false)]
+    [InlineData(nameof(StorageMaintenanceOptions.MaximumRunMinutes), 1, true)]
+    [InlineData(nameof(StorageMaintenanceOptions.MaximumRunMinutes), 1440, true)]
+    [InlineData(nameof(StorageMaintenanceOptions.MaximumRunMinutes), 1441, false)]
     [InlineData(nameof(StorageMaintenanceOptions.MinimumAgeMinutes), 14, false)]
     [InlineData(nameof(StorageMaintenanceOptions.MinimumAgeMinutes), 15, true)]
     [InlineData(nameof(StorageMaintenanceOptions.MinimumAgeMinutes), 10080, true)]
@@ -93,6 +98,21 @@ public sealed class StorageMaintenanceOptionsValidatorTests
         Assert.Equal(StorageMaintenanceMode.Enforce, options.Mode);
         Assert.Equal(15, options.MinimumAgeMinutes);
         Assert.Equal(30, options.ScanFailedRetentionDays);
+    }
+
+    // Compose passes an unset variable on as an empty value.
+    [Theory]
+    [InlineData("", 30)]
+    [InlineData("90", 90)]
+    public void Binding_EmptyRunLimit_UsesTheDefault(string value, int minutes)
+    {
+        StorageMaintenanceOptions options = Bind(new Dictionary<string, string?>
+        {
+            ["StorageMaintenance:MaximumRunMinutes"] = value
+        });
+
+        Assert.True(Validate(options).Succeeded);
+        Assert.Equal(TimeSpan.FromMinutes(minutes), options.RunTimeLimit);
     }
 
     [Fact]

@@ -36,6 +36,12 @@ public sealed class StorageMaintenanceOptionsValidator(IConfiguration? configura
             StorageMaintenanceOptions.MaximumIntervalMinutes);
         AddRangeFailure(
             failures,
+            nameof(options.MaximumRunMinutes),
+            options.MaximumRunMinutes ?? StorageMaintenanceOptions.DefaultMaximumRunMinutes,
+            StorageMaintenanceOptions.MinimumRunMinutes,
+            StorageMaintenanceOptions.LargestMaximumRunMinutes);
+        AddRangeFailure(
+            failures,
             nameof(options.MinimumAgeMinutes),
             options.MinimumAgeMinutes,
             StorageMaintenanceOptions.MinimumMinimumAgeMinutes,

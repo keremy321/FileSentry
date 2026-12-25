@@ -266,7 +266,8 @@ curl --fail http://127.0.0.1:8080/health/ready
   dates as UTC.
 
 - **Storage maintenance reports**, with `docker compose logs api | grep "Storage maintenance"`. They
-  should end with `Findings=none`.
+  should end with `Findings=none`. With very many files a check needs several runs, and only the last one says
+  `completed`.
 - **Files that end as `ScanFailed`**, the expiry date of the TLS certificate, and the age of the last
   successful backup.
 

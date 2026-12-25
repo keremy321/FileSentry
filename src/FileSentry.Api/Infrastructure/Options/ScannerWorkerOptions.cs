@@ -14,5 +14,7 @@ public sealed class ScannerWorkerOptions
 
     public int StuckJobTimeoutSeconds { get; set; } = 120;
 
-    public int PollingIntervalMilliseconds { get; set; } = 1000;
+    // Uploads and planned work wake the worker earlier. This is the longest delay for a file that it
+    // was not told about.
+    public int PollingIntervalMilliseconds { get; set; } = 10000;
 }

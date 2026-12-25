@@ -258,7 +258,7 @@ safe database metadata remains. Retryable failures remain quarantined; exhausted
 non-retryable failures remain unavailable. Stale `Scanning` claims are recovered
 after a restart.
 
-Before each scan the worker checks that ClamAV answers. While it does not, for example during a restart
+The worker takes a file only if ClamAV has just answered. While it does not, for example during a restart
 or while it loads new signatures, files wait in quarantine without using up an attempt, and nothing is
 downloadable. After an outage of any length they get their real result without a new upload. As soon as
 content may have been sent, everything counts as an attempt: a lost connection, a timeout, or an unknown
@@ -437,18 +437,29 @@ Each run takes these steps in order:
 5. apply failed-scan retention;
 6. purge deleted records.
 
+A run ends after `MaximumRunMinutes`, so it cannot read from the disk for hours. If it is not finished,
+the next run continues there, and all runs together form one check. The default of 30 minutes is half of
+the default pause between two runs. Small and medium installations finish within one run. A run
+can take longer than the limit by one step, such as hashing one file, checking 500 records, or listing one
+part of a directory. A directory with up to 100,000 files is one part, one with up to 1,600,000 has 16
+parts, and a larger one 256. The position is kept in memory, so after a restart, an error, or
+a storage area that cannot be read, the check starts again. With many files, use a limit with which a check
+needs only a few runs.
+
 | Setting (`StorageMaintenance:`) | Default | Range and meaning |
 |---|---|---|
 | `Enabled` | `true` | Runs the background service |
 | `Mode` | `ReportOnly` | Exactly `ReportOnly` or `Enforce` (case-insensitive); numbers and combinations fail startup |
 | `StartupDelaySeconds` | `300` | 0..86400 |
 | `IntervalMinutes` | `60` | 5..10080 |
+| `MaximumRunMinutes` | `30` | 1..1440; empty means the default |
 | `MinimumAgeMinutes` | `60` | 15..10080; grace period before an unreferenced or temp file can be acted on |
-| `MaximumActionsPerPass` | `100` | 1..10000; circuit breaker for orphan passes and throttle for retention |
+| `MaximumActionsPerPass` | `100` | 1..10000; circuit breaker for orphan passes and throttle for retention. All runs of one check share it |
 | `ScanFailedRetentionDays` | `0` | `0` disables; otherwise 1..3650 days after a terminal scan failure |
 | `DeletedRecordRetentionDays` | `0` | `0` disables; otherwise 1..3650 days after deletion |
 
 Compose forwards `FILESENTRY_STORAGE_MAINTENANCE_MODE`,
+`FILESENTRY_STORAGE_MAINTENANCE_MAXIMUM_RUN_MINUTES`,
 `FILESENTRY_SCAN_FAILED_RETENTION_DAYS`, and `FILESENTRY_DELETED_RECORD_RETENTION_DAYS`.
 Unknown or malformed keys fail startup.
 
@@ -466,6 +477,7 @@ retention period you enabled:
   removal is audited as `OrphanedStorageRemoved`. If a pass finds more candidates
   than `MaximumActionsPerPass`, it deletes nothing in that area. Such a count
   suggests a database restore or a wrong volume rather than a normal crash leftover.
+  The count always covers the complete area, also if several runs were needed to list it.
 - **Interrupted promotions.** A clean file is copied to clean storage under a temporary
   name (`.promoting`). Normally the API removes a leftover copy itself when it resumes. One
   that remains is reported as `InterruptedPromotion` after the grace period. It is removed
@@ -510,8 +522,10 @@ file contents only to verify a SHA-256, in `ReportOnly` as well as `Enforce`: of
 eligible failed scan, and of the file whose interrupted promotion left a copy. It opens
 the failed scan's copies for read and write to keep writers out, so a copy maintenance
 cannot open that way is reported as unverifiable and stays charged. Content mismatches are
-reported for failed scans and for such leftover copies. Every completed run logs a
-summary with its correlation ID and finding counts.
+reported for failed scans and for such leftover copies. A complete check logs
+`Storage maintenance run <id> completed` with the finding counts of all its runs. A run that
+reached the time limit, or that could not check a part, logs `ended incomplete` instead. Only a
+complete check can report `Findings=none`.
 
 Requirements and operating guidance:
 
@@ -760,8 +774,8 @@ Additional MVP limitations:
 - there is no content disarm, sandbox execution, document preview,
   automatic repair of missing or misplaced bytes, public sharing, admin UI/API, or
   multi-engine scanning;
-- storage maintenance bounds its memory but not its run time: a very large table
-  or directory makes a run proportionally long;
+- storage maintenance bounds its memory and the time of a run, but not the time of a complete check: a
+  very large table or directory needs several runs, and a restart begins the check again;
 - there is no distributed rate limiter, message broker, cloud storage, or
   horizontally scaled worker coordination;
 - production deployment must provide TLS, strong external secrets, backups,
