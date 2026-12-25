@@ -60,9 +60,9 @@ done
 # the median cancels it only if each side is second equally often.
 rounds=4
 if [[ "$mode" == full ]]; then
-  idle_seconds=60 single_files=30 small_files=200 large_files=15 backlog_files=1000
+  idle_seconds=60 single_files=30 small_files=800 large_files=15 backlog_files=1000
 else
-  idle_seconds=30 single_files=15 small_files=200 large_files=10 backlog_files=0
+  idle_seconds=30 single_files=15 small_files=800 large_files=10 backlog_files=0
 fi
 reload_rounds=2 # a reload takes long, and its memory hardly varies
 settle_seconds=20
@@ -376,8 +376,8 @@ measure_idle() {
   record_memory idle "${order[@]}"
 }
 
-# One file at a time. The worker sleeps for one second after each file and each look for work. With
-# an upload every 1.4 seconds, the uploads spread evenly over that second.
+# One file at a time. The worker of v1.1.0 sleeps for one second after each file and each look for
+# work. With an upload every 1.4 seconds, the uploads spread evenly over that second.
 measure_single_files() {
   local side number since start pause
   create_files "$single_files" "$small_bytes"
@@ -539,8 +539,12 @@ fi
 check_signatures
 
 status=0
+worker=same-worker
+if [[ "${version[baseline]}" == v1.1.0 && "${version[candidate]}" != v1.1.0 && "$fault" == false ]]; then
+  worker=new-worker
+fi
 write_report > "$work_dir/report.md"
-python3 -I "$repository_root/scripts/lib/benchmark-report.py" "$work_dir/results.tsv" "$mode" \
+python3 -I "$repository_root/scripts/lib/benchmark-report.py" "$work_dir/results.tsv" "$mode" "$worker" \
   >> "$work_dir/report.md" || status=$?
 cat "$work_dir/report.md"
 if [[ -n "$output" ]]; then

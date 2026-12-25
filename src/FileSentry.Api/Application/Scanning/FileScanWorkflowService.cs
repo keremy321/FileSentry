@@ -35,12 +35,41 @@ public sealed class FileScanWorkflowService(
 
     private readonly StorageDisk _disk = storageDisk ?? StorageDisk.Default;
 
+    // Whether the file that was finalized last still needs work: its scan failed and will be repeated, or
+    // it is infected and its bytes could not be deleted.
+    public bool FinalizedFileNeedsWork { get; private set; }
+
     public async Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken)
     {
         int recovered = await RecoverCompletedAndStaleJobsAsync(cancellationToken);
         int cleaned = await CleanupInfectedFilesAsync(cancellationToken);
         int requeued = await RequeueDueFailuresAsync(cancellationToken);
         return recovered + cleaned + requeued;
+    }
+
+    // The earliest time at which PrepareDurableWorkAsync has something to do, in the past if it has work
+    // now, and null if nothing waits. One query with the conditions of all its parts, except for planned
+    // attempts that are not allowed anymore: those need PrepareDurableWorkAsync once after a restart.
+    // Infected bytes are always due. A constant or a LIMIT there would make PostgreSQL read the whole table,
+    // because it expects to find many such files soon.
+    public Task<DateTimeOffset?> GetNextDueTimeAsync(CancellationToken cancellationToken)
+    {
+        TimeSpan stuckTimeout = TimeSpan.FromSeconds(options.Value.StuckJobTimeoutSeconds);
+        return dbContext.Database
+            .SqlQuery<DateTimeOffset?>($"""
+                SELECT LEAST(
+                    (SELECT min("NextScanAttemptAtUtc") FROM "FileRecords" WHERE "Status" = 'ScanFailed'),
+                    (SELECT min(CASE
+                         WHEN a."CompletedAtUtc" IS NULL THEN f."ScanningStartedAtUtc" + {stuckTimeout}
+                         ELSE COALESCE(f."NextScanAttemptAtUtc", 'epoch') END)
+                     FROM "FileRecords" AS f
+                     LEFT JOIN "ScanAttempts" AS a ON a."Id" = f."ActiveScanAttemptId"
+                     WHERE f."Status" = 'Scanning'),
+                    (SELECT min(LEAST("ScanCompletedAtUtc", 'epoch'))
+                     FROM "FileRecords"
+                     WHERE "Status" = 'Infected' AND "StorageState" <> 'Deleted')) AS "Value"
+                """)
+            .SingleAsync(cancellationToken);
     }
 
     public Task<bool> HasClaimableFileAsync(CancellationToken cancellationToken)
@@ -388,6 +417,8 @@ public sealed class FileScanWorkflowService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(CancellationToken.None);
+        FinalizedFileNeedsWork = record.NextScanAttemptAtUtc is not null
+            || record is { Status: FileRecordStatus.Infected, StorageState: not FileStorageState.Deleted };
         logger.LogInformation(
             "File {FileRecordId} scan attempt transitioned from {PreviousStatus} to {NewStatus} in {ScanDurationMilliseconds} ms with failure {FailureCode}. CorrelationId={CorrelationId}",
             record.Id,

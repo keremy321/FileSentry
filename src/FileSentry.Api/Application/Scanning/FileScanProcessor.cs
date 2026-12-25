@@ -16,15 +16,25 @@ public sealed class FileScanProcessor(
     IOptions<ClamAvOptions> clamAvOptions,
     ILogger<FileScanProcessor> logger)
 {
+    // True if the last claimed file is not finished: another attempt is planned, its result or its
+    // promotion waits, or its infected bytes remain. GetNextDueTimeAsync did not know about it yet.
+    public bool LeftWork { get; private set; }
+
     // In storage that is not verified, files can look missing, so no work is done and no record changes.
     public async Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken) =>
         storageIdentity.IsVerified()
             ? await workflow.PrepareDurableWorkAsync(cancellationToken)
             : 0;
 
+    public Task<DateTimeOffset?> GetNextDueTimeAsync(CancellationToken cancellationToken) =>
+        workflow.GetNextDueTimeAsync(cancellationToken);
+
     public async Task<bool> ProcessNextAsync(CancellationToken cancellationToken)
     {
-        if (!storageIdentity.IsVerified() || !await CanClaimAsync(cancellationToken))
+        LeftWork = false;
+        // The storage comes second: the worker sleeps until the next check of ClamAV is due, so that check
+        // must not be left out.
+        if (!await CanClaimAsync(cancellationToken) || !storageIdentity.IsVerified())
         {
             return false;
         }
@@ -35,6 +45,7 @@ public sealed class FileScanProcessor(
             return false;
         }
 
+        LeftWork = true;
         using IDisposable? logScope = logger.BeginScope(new Dictionary<string, object?>
         {
             ["FileRecordId"] = job.FileRecordId,
@@ -73,6 +84,15 @@ public sealed class FileScanProcessor(
                 if (result.CountsAsAttempt)
                 {
                     availability.ReportConnected();
+                }
+
+                if (result is
+                    {
+                        Result: ScanAttemptResult.Clean or ScanAttemptResult.Infected,
+                        ScannerVersion: not null
+                    })
+                {
+                    availability.ReportAnswered();
                 }
 
                 if (result.Result is not (
@@ -122,14 +142,21 @@ public sealed class FileScanProcessor(
             return false;
         }
 
-        await workflow.CompleteAndFinalizeAsync(job, result, cancellationToken);
+        LeftWork = !await workflow.CompleteAndFinalizeAsync(job, result, cancellationToken)
+            || workflow.FinalizedFileNeedsWork;
         return true;
     }
 
-    // ClamAV must have answered directly before a file is claimed. While it does not answer, files keep
-    // their status and use up no attempt. An idle worker only makes the regular check.
+    // ClamAV must have answered directly before a file is claimed: to a check, or after the scan of the
+    // file before. While it does not answer, files keep their status and use up no attempt. An idle
+    // worker only makes the regular check.
     private async Task<bool> CanClaimAsync(CancellationToken cancellationToken)
     {
+        if (availability.TryUseRecentAnswer())
+        {
+            return true;
+        }
+
         if (availability.NextCheckIn > TimeSpan.Zero
             && (availability.LastCheck is not { IsAvailable: true }
                 || !await workflow.HasClaimableFileAsync(cancellationToken)))

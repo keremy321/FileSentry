@@ -5,7 +5,10 @@ because both sides of a round are measured directly after each other. A few valu
 than one round has. For them, the files of all rounds are compared at once. Exits with 1 when a
 budget is broken or a value is missing. docs/performance.md gives the reason for each budget.
 
-Usage: python3 -I scripts/lib/benchmark-report.py <results.tsv> full|short
+The worker of v1.1.0 looked for work every second. A newer version must need clearly less idle CPU time
+than v1.1.0 (new-worker). Two copies with the same worker must need about the same (same-worker).
+
+Usage: python3 -I scripts/lib/benchmark-report.py <results.tsv> full|short new-worker|same-worker
 """
 
 import csv
@@ -28,7 +31,7 @@ class Row(NamedTuple):
     name: str
     unit: str
     # The largest allowed change in a full run: a number in the unit of the value, or a text such as
-    # "+10%". A negative limit means that less is worse. None only reports the value.
+    # "+10%". None only reports the value.
     budget: float | str | None = None
     # The same for a short run.
     short_budget: float | str | None = None
@@ -36,6 +39,8 @@ class Row(NamedTuple):
     summary: Callable = median
     # Compares all files of all rounds at once.
     pooled: bool = False
+    # The limit is then the smallest allowed change.
+    less_is_worse: bool = False
 
 
 def per_container(metric, name, unit, **budgets):
@@ -55,7 +60,7 @@ ROWS = [
     *per_container("large.memory", "Memory, large files", "MiB",
                    api=(10.0, 10.0), postgresql=(5.0, 5.0), total=("+3%", "+3%")),
     *per_container("reload.peak", "Peak memory, signature reload", "MiB", total=("+3%", "+3%")),
-    *per_container("idle.cpu", "CPU, idle", "% of a core", total=("+10%", "+15%")),
+    *per_container("idle.cpu", "CPU, idle", "% of a core", total=("-20%", "-15%")),
     *per_container("small.cpu", "CPU per small file", "ms", api=("+10%", "+15%"), total=("+10%", "+15%")),
     *per_container("large.cpu", "CPU per large file", "ms", api=("+20%", "+25%"), total=("+10%", "+15%")),
     *per_container("backlog.memory", "Memory, backlog", "MiB"),
@@ -75,8 +80,8 @@ ROWS = [
     Row("small.scan", "Scan, small files, p95", "ms", summary=p95, pooled=True),
     Row("large.scan", "Scan, large files, median", "ms", "+10%"),
     Row("large.scan", "Scan, large files, p95", "ms", summary=p95, pooled=True),
-    Row("small.throughput", "Throughput, small files", "files/s", "-15%", "-20%"),
-    Row("large.throughput", "Throughput, large files", "files/s", "-10%", "-15%"),
+    Row("small.throughput", "Throughput, small files", "files/s", "-15%", "-20%", less_is_worse=True),
+    Row("large.throughput", "Throughput, large files", "files/s", "-10%", "-15%", less_is_worse=True),
     Row("backlog.throughput", "Throughput, backlog", "files/s"),
 ]
 
@@ -90,7 +95,7 @@ def with_range(values):
     return f"{number(median(values))} ({number(min(values))} to {number(max(values))})"
 
 
-def main(path, mode):
+def main(path, mode, worker):
     values = defaultdict(list)
     with open(path, encoding="utf-8") as results:
         for side, round_number, metric, value in csv.reader(results, delimiter="\t"):
@@ -102,6 +107,8 @@ def main(path, mode):
     print("|---|---|---|---|---|---|---|")
     for row in ROWS:
         budget = row.budget if mode == "full" else row.short_budget
+        if row.metric == "idle.cpu.total" and worker == "same-worker":
+            budget = "+10%" if mode == "full" else "+15%"
         rounds = sorted(n for side, metric, n in values if side == "baseline" and metric == row.metric)
         if not rounds:
             if budget is not None:
@@ -120,7 +127,7 @@ def main(path, mode):
             allowed = float(budget.rstrip("%")) if relative else budget
             limit = f"{allowed:+g}{unit}"
             verdict = "ok"
-            if (change < allowed) if allowed < 0 else (change > allowed):
+            if (change < allowed) if row.less_is_worse else (change > allowed):
                 verdict = "**broken**"
                 broken.append(row.name)
         print(f"| {row.name} | {row.unit} | {with_range(old)} | {with_range(new)} "
@@ -131,6 +138,7 @@ def main(path, mode):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[2] not in ("full", "short"):
+    if (len(sys.argv) != 4 or sys.argv[2] not in ("full", "short")
+            or sys.argv[3] not in ("new-worker", "same-worker")):
         sys.exit(__doc__)
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    sys.exit(main(*sys.argv[1:]))

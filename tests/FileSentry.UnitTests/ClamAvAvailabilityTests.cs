@@ -76,6 +76,28 @@ public sealed class ClamAvAvailabilityTests
     }
 
     [Fact]
+    public async Task AnswerAfterAScan_CountsAsCheck_AndAllowsOneFileForAMoment()
+    {
+        await _availability.CheckAsync(default);
+        Assert.False(_availability.TryUseRecentAnswer());
+        _time.Advance(TimeSpan.FromSeconds(40));
+
+        _availability.ReportAnswered();
+        Assert.Equal(new ClamAvCheck(true, _time.GetUtcNow()), _availability.LastCheck);
+        Assert.Equal(ClamAvAvailability.IdleCheckInterval, _availability.NextCheckIn);
+        Assert.True(_availability.TryUseRecentAnswer());
+        Assert.False(_availability.TryUseRecentAnswer());
+
+        _availability.ReportAnswered();
+        _time.Advance(ClamAvAvailability.RecentAnswerLifetime);
+        Assert.False(_availability.TryUseRecentAnswer());
+
+        _availability.ReportAnswered();
+        _availability.ReportConnectionFailed();
+        Assert.False(_availability.TryUseRecentAnswer());
+    }
+
+    [Fact]
     public async Task ClockThatIsSetBack_DoesNotDelayTheNextCheck()
     {
         await _availability.CheckAsync(default);
