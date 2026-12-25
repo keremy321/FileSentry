@@ -18,7 +18,6 @@
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/stack-test.sh"
 
-release_image=ghcr.io/keremy321/filesentry-api@sha256:92f6b7c112674ff324bf86f123b8f84b51efffdb56d41555516788c6c62d9ea6
 sides=(baseline candidate)
 containers=(api clamav postgresql)
 declare -A version=([baseline]=v1.1.0 [candidate]=local) override=() image=() cgroup=() cpu_before=()
@@ -172,12 +171,6 @@ check_signatures() {
 
 # Usage: record <side> <metric> <value>. Every value of a run is one line.
 record() { printf '%s\t%s\t%s\t%s\n' "$1" "$round" "$2" "$3" >> "$work_dir/results.tsv"; }
-
-sql() {
-  # shellcheck disable=SC2016
-  "${compose[@]}" exec -T postgresql sh -c \
-    'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --quiet --no-align --tuples-only --set ON_ERROR_STOP=1' <<< "$1"
-}
 
 milliseconds() { printf '%s\n' "$((${EPOCHREALTIME/[.,]/} / 1000))"; }
 

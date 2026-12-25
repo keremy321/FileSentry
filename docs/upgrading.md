@@ -1,4 +1,7 @@
-# Upgrading from v1.0.0
+# Upgrading
+
+If you run v1.1.0, go to [Upgrade from v1.1.0](#upgrade-from-v110). Everything before that section is for
+v1.0.0.
 
 This guide moves a v1.0.0 installation to the current version. The database stays in its
 volume and is migrated. The files are copied once, by hand, from the host into Docker volumes.
@@ -196,10 +199,50 @@ the new storage volumes, not the database:
 docker volume rm filesentry_filesentry-temp filesentry_filesentry-quarantine filesentry_filesentry-clean
 ```
 
+## Upgrade from v1.1.0
+
+v1.1.0 already runs in containers. The database, the files, and `deploy/.env` stay where they are, and
+the new version uses the same volumes. Users keep their accounts, passwords, and files. The API is
+unavailable during the upgrade. Files that wait for a scan, or whose scan was interrupted, are scanned
+afterwards.
+
+1. Compare `deploy/.env.example` of both versions. New settings are optional and have a default. The
+   [limits](#1-check-the-new-limits) in the table above that v1.1.0 already has did not change.
+2. Make a backup as described in the [backup and restore guide](backup-restore.md#back-up), but do not
+   start the API again in step 4. Save `deploy/.env` too. **Do not continue without this backup.** It is
+   the only supported way back to v1.1.0.
+3. Get the new version, in the same directory:
+
+   ```bash
+   git fetch --tags
+   git checkout <new-version>
+   ```
+
+   If you use a published image, set `FILESENTRY_IMAGE` in `deploy/.env` to the image of the new version.
+4. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a
+   new shell. With a published image, `COMPOSE_FILE` must also contain
+   `deploy/docker-compose.published.yml`.
+
+   ```bash
+   docker compose up --detach --build
+   docker compose ps --all
+   ```
+
+   The `migrate` service must show `Exited (0)`.
+5. [Check the result](#6-check-the-result). An interrupted scan starts again after at most 3 minutes.
+
+To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as described under
+[Replace an existing installation](backup-restore.md#replace-an-existing-installation). Set
+`FILESENTRY_IMAGE` back to v1.1.0 if you use a published image. **Everything that changed after the
+upgrade is lost.** Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
+is not supported.
+
 ## How this is tested
 
 [`scripts/test-upgrade.sh`](../scripts/test-upgrade.sh) runs these steps with real data in a separate,
 disposable Compose project: it creates accounts and files with v1.0.0, upgrades, compares every
-SHA-256, requires `Findings=none`, and rolls back. It runs weekly and for changes that affect
-upgrades. [`scripts/test-clean-install.sh`](../scripts/test-clean-install.sh) tests a new installation
+SHA-256, requires `Findings=none`, and rolls back.
+[`scripts/test-upgrade-from-v1.1.sh`](../scripts/test-upgrade-from-v1.1.sh) does the same with the
+published image of v1.1.0 and files of two owners in every state. Both run weekly and for changes that
+affect upgrades. [`scripts/test-clean-install.sh`](../scripts/test-clean-install.sh) tests a new installation
 in every pull request.
