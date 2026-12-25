@@ -107,7 +107,7 @@ for request in "GET /api/v1/files/${file_ids[report.pdf]}/download" "DELETE /api
 done
 as alice 503 POST /api/v1/files --form "file=@$samples/report.pdf"
 [[ "$(body_value .code)" == STORAGE_NOT_VERIFIED ]] || fail "The upload failed with an unexpected code."
-"${compose[@]}" logs --no-color api | grep --quiet "Storage is not verified" || fail "The API did not log the problem."
+[[ "$("${compose[@]}" logs --no-color api)" == *"Storage is not verified"* ]] || fail "The API did not log the problem."
 run_in_storage "mv $marker-aside $marker" > /dev/null 2>&1
 check_download alice report.pdf
 check_new_upload alice after-repair.pdf
@@ -164,6 +164,29 @@ run_in_storage "chmod --reference=$storage/temp/.filesentry-storage $marker" > /
 log "Mounting the right volumes again."
 start_api
 check_download alice report.pdf
+
+# --- docs/upgrading.md: the first start after an upgrade ---------------------------------------------
+
+log "Taking away the ID and all markers, as in an installation from before v1.2.0."
+"${compose[@]}" stop api > /dev/null 2>&1
+sql 'DELETE FROM "StorageIdentities"'
+run_in_storage "rm $storage/*/.filesentry-storage" > /dev/null 2>&1
+use_volumes upgrade << 'YAML'
+services:
+  migrate:
+    volumes: ["upgrade-clean:/var/lib/filesentry/clean"]
+  api:
+    volumes: ["upgrade-clean:/var/lib/filesentry/clean"]
+volumes:
+  upgrade-clean:
+YAML
+check_refused "lists files in the storage area Clean, but none of them was found"
+[[ -z "$(sql 'SELECT * FROM "StorageIdentities"')" ]] || fail "A refused first start stored an ID."
+use_volumes
+start_api
+check_download alice report.pdf
+run_in_storage "test -f $storage/temp/.filesentry-storage -a -f $storage/quarantine/.filesentry-storage -a -f $marker" \
+  > /dev/null 2>&1 || fail "The first start after the upgrade did not create all markers."
 
 # --- docs/backup-restore.md: move a volume to another disk --------------------------------------------
 
