@@ -19,12 +19,16 @@ public sealed class ClamAvAvailability(
     // necessary after it is back. A check is one small connection.
     public static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromSeconds(15);
 
+    // Long enough to store the result of a file and to claim the next one.
+    public static readonly TimeSpan RecentAnswerLifetime = TimeSpan.FromMilliseconds(500);
+
     private volatile ClamAvCheck? _lastCheck;
     private long _lastCheckTimestamp;
     private TimeSpan _checkDelay;
     private int _failedChecks;
     private int _failedConnections;
     private bool _outageWasLogged;
+    private bool _hasUnusedAnswer;
 
     // Null before the first check, and forever if the worker is disabled.
     public ClamAvCheck? LastCheck => _lastCheck;
@@ -60,8 +64,27 @@ public sealed class ClamAvAvailability(
 
     public void ReportConnected() => _failedConnections = 0;
 
+    // ClamAV finished a scan with a result and then answered on one more new connection. That says as
+    // much as an answered check.
+    public void ReportAnswered()
+    {
+        _failedChecks = 0;
+        Record(isAvailable: true);
+        _hasUnusedAnswer = true;
+    }
+
+    // True once after ReportAnswered, and only for a moment. The next file then needs no check of its own.
+    public bool TryUseRecentAnswer()
+    {
+        bool isRecent = _hasUnusedAnswer
+            && timeProvider.GetElapsedTime(_lastCheckTimestamp) < RecentAnswerLifetime;
+        _hasUnusedAnswer = false;
+        return isRecent;
+    }
+
     private void Record(bool isAvailable)
     {
+        _hasUnusedAnswer = false;
         _lastCheckTimestamp = timeProvider.GetTimestamp();
         _checkDelay = isAvailable
             ? IdleCheckInterval

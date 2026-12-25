@@ -8,6 +8,7 @@ namespace FileSentry.Api.Infrastructure.Scanning;
 public sealed class FileScannerBackgroundService(
     IServiceScopeFactory scopeFactory,
     ClamAvAvailability availability,
+    ScanWakeUpSignal wakeUp,
     IOptions<ScannerWorkerOptions> options,
     TimeProvider timeProvider,
     ILogger<FileScannerBackgroundService> logger) : BackgroundService
@@ -22,6 +23,8 @@ public sealed class FileScannerBackgroundService(
         }
 
         var pollingInterval = TimeSpan.FromMilliseconds(configuredOptions.PollingIntervalMilliseconds);
+        var recovery = new ScanRecoverySchedule(pollingInterval, timeProvider);
+        bool isFirstRecovery = true;
         logger.LogInformation("The durable file scanner worker started.");
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -29,15 +32,34 @@ public sealed class FileScannerBackgroundService(
             {
                 using IServiceScope scope = scopeFactory.CreateScope();
                 var processor = scope.ServiceProvider.GetRequiredService<FileScanProcessor>();
-                int prepared = await processor.PrepareDurableWorkAsync(stoppingToken);
+                int prepared = 0;
+                if (recovery.DueIn == TimeSpan.Zero)
+                {
+                    // An idle worker needs only this one query.
+                    DateTimeOffset? nextDue = await processor.GetNextDueTimeAsync(stoppingToken);
+                    if (isFirstRecovery || nextDue <= timeProvider.GetUtcNow())
+                    {
+                        prepared = await processor.PrepareDurableWorkAsync(stoppingToken);
+                        isFirstRecovery = false;
+                        nextDue = await processor.GetNextDueTimeAsync(stoppingToken);
+                    }
+
+                    recovery.Completed(prepared, nextDue);
+                }
+
                 bool processed = await processor.ProcessNextAsync(stoppingToken);
+                if (processor.LeftWork)
+                {
+                    recovery.RequestNow();
+                }
+
                 if (!processed && prepared == 0)
                 {
-                    // A long polling interval must not delay the next check of ClamAV.
+                    // Until an upload, or until the next recovery or the next check of ClamAV is due.
+                    TimeSpan nextRecovery = recovery.DueIn;
                     TimeSpan nextCheck = availability.NextCheckIn;
-                    await Task.Delay(
-                        nextCheck < pollingInterval ? nextCheck : pollingInterval,
-                        timeProvider,
+                    await wakeUp.WaitAsync(
+                        nextCheck < nextRecovery ? nextCheck : nextRecovery,
                         stoppingToken);
                 }
             }
@@ -56,7 +78,9 @@ public sealed class FileScannerBackgroundService(
                     "The durable file scanner worker iteration failed ({ExceptionType}, error {ErrorCode}).",
                     exception.GetType().Name,
                     errorCode);
-                await Task.Delay(pollingInterval, timeProvider, stoppingToken);
+                // A claim or a result may be left behind. Uploads do not shorten this delay.
+                recovery.RequestNow();
+                await Task.Delay(recovery.RepeatInterval, timeProvider, stoppingToken);
             }
         }
 

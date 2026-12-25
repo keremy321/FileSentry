@@ -117,8 +117,8 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
 - `filesentry.scan.step`: `claim`, `scan`, `copy`, `finalize`.
 - `filesentry.promotion.reason`: `low_space`, `not_writable`, `flush_failed`, `unreadable`, `locked`, `other`. One waiting file
   counts again at every try.
-- `filesentry.scanner.available` is the result of the last check by the worker. The worker also checks while it is idle, at
-  least once a minute. The value is missing before the first check, if the last check is older than two minutes, or if the
+- `filesentry.scanner.available` is the result of the last check by the worker. An answer directly after a scan counts as a
+  check. The worker also checks while it is idle, at least once a minute. The value is missing before the first check, if the last check is older than two minutes, or if the
   scanner is disabled.
 - `filesentry.worker`: `scanner`, `maintenance`. A worker that is idle, waits for ClamAV, or waits for its next run makes
   progress. A disabled worker has no series.
