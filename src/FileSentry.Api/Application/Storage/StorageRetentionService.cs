@@ -1,5 +1,4 @@
 using System.Data;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Files;
@@ -22,6 +21,7 @@ public sealed class StorageRetentionService(
     StoragePathProvider storagePaths,
     ActiveUploadRegistry activeUploads,
     AuditEventWriter auditWriter,
+    StorageMaintenanceState maintenanceState,
     ILogger<StorageRetentionService> logger)
 {
     private const int RetentionPageSize = 500;
@@ -36,12 +36,6 @@ public sealed class StorageRetentionService(
     private static readonly string DeletedState = FileStorageState.Deleted.ToString();
     private static readonly string InfectedResult = ScanAttemptResult.Infected.ToString();
 
-    // The last temp file of a pass that used all its attempts and left files unchecked. The next
-    // pass starts behind it. It only decides the order: losing it at a restart is harmless, and
-    // every file is checked again before its removal. This service is created for each run, so
-    // the position belongs to the storage, which exists once per host.
-    private static readonly ConditionalWeakTable<StoragePathProvider, StorageEntry> s_tempResumeAfter = [];
-
     private static int s_fileLockingWarningLogged;
 
     // Temp files are never charged or audited. A temp file may be removed only when it has a
@@ -50,7 +44,6 @@ public sealed class StorageRetentionService(
     internal Task CleanTempAsync(StorageMaintenanceRun run, CancellationToken cancellationToken)
     {
         long unexpectedEntries = 0;
-        _ = s_tempResumeAfter.TryGetValue(storagePaths, out StorageEntry? resumeAfter);
         TempSelection selection;
         try
         {
@@ -60,7 +53,7 @@ public sealed class StorageRetentionService(
                 run.StartedAtUtc,
                 run.MinimumAge,
                 MaximumTempAttemptsPerPass,
-                resumeAfter,
+                maintenanceState.TempResumeAfter,
                 finding =>
                 {
                     if (finding == StorageFinding.UnexpectedEntry)
@@ -78,13 +71,7 @@ public sealed class StorageRetentionService(
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            run.MarkAreaUnverifiable(StorageArea.Temp);
-            run.Count(StorageFinding.UnverifiableRoot);
-            logger.LogError(
-                "Storage area {StorageArea} could not be verified ({ExceptionType}); dependent checks were skipped. CorrelationId={CorrelationId}",
-                StorageArea.Temp,
-                exception.GetType().Name,
-                run.CorrelationId);
+            run.MarkAreaUnverifiable(StorageArea.Temp, exception);
             return Task.CompletedTask;
         }
 
@@ -146,14 +133,9 @@ public sealed class StorageRetentionService(
 
         // A pass that reached the limit for removals made progress, so the next one starts with
         // the oldest files again.
-        if (selection.ExpiredCount > attempted && counted < run.MaximumActionsPerPass)
-        {
-            s_tempResumeAfter.AddOrUpdate(storagePaths, selection.OldestCandidates[^1]);
-        }
-        else
-        {
-            s_tempResumeAfter.Remove(storagePaths);
-        }
+        maintenanceState.TempResumeAfter = selection.ExpiredCount > attempted && counted < run.MaximumActionsPerPass
+            ? selection.OldestCandidates[^1]
+            : null;
 
         return Task.CompletedTask;
     }
@@ -161,13 +143,14 @@ public sealed class StorageRetentionService(
     // Terminal failed scans (no retry scheduled) older than the retention period are deleted.
     // Quota is released only for bytes this run positively observed and removed itself, under
     // roots verified immediately before and after the removal; anything else stays charged.
-    internal async Task ApplyFailedScanRetentionAsync(
+    // Returns false if the time limit ended the pass early; the next run then continues it.
+    internal async Task<bool> ApplyFailedScanRetentionAsync(
         StorageMaintenanceRun run,
         CancellationToken cancellationToken)
     {
         if (run.ScanFailedRetentionDays == 0)
         {
-            return;
+            return true;
         }
 
         DateTimeOffset cutoff = run.StartedAtUtc.AddDays(-run.ScanFailedRetentionDays);
@@ -176,10 +159,8 @@ public sealed class StorageRetentionService(
         // bounds removals (or eligible records in ReportOnly), not inspections, so records that
         // can never be processed (missing, mismatched, unverifiable, or locked) cannot starve
         // newer ones. Memory stays bounded by the page size.
-        DateTimeOffset lastCompletedAt = DateTimeOffset.MinValue;
-        Guid lastId = Guid.Empty;
-        long counted = 0;
-        while (counted < run.MaximumActionsPerPass)
+        StorageMaintenanceCheck check = run.Check;
+        while (check.CountedFailedScans < run.MaximumActionsPerPass)
         {
             cancellationToken.ThrowIfCancellationRequested();
             dbContext.ChangeTracker.Clear();
@@ -191,7 +172,7 @@ public sealed class StorageRetentionService(
                       AND f."NextScanAttemptAtUtc" IS NULL
                       AND f."StorageState" <> {DeletedState}
                       AND f."ScanCompletedAtUtc" <= {cutoff}
-                      AND (f."ScanCompletedAtUtc", f."Id") > ({lastCompletedAt}, {lastId})
+                      AND (f."ScanCompletedAtUtc", f."Id") > ({check.LastFailedScanCompletedAt}, {check.LastFailedScanId})
                     ORDER BY f."ScanCompletedAtUtc", f."Id"
                     LIMIT {RetentionPageSize}
                     """)
@@ -200,45 +181,59 @@ public sealed class StorageRetentionService(
                 .ToListAsync(cancellationToken);
             if (page.Count == 0)
             {
-                return;
+                return true;
             }
 
             foreach (RetentionCandidate candidate in page)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!run.QuarantineRootVerified || !run.CleanRootVerified)
+                if (!run.IsVerified(StorageArea.Quarantine) || !run.IsVerified(StorageArea.Clean))
                 {
                     // A root failed re-verification earlier in this pass.
-                    return;
+                    return true;
                 }
 
                 if (await ApplyFailedScanRetentionAsync(run, candidate.Id, cutoff, cancellationToken)
-                    && ++counted >= run.MaximumActionsPerPass)
+                    && ++check.CountedFailedScans >= run.MaximumActionsPerPass)
                 {
-                    return;
+                    return true;
+                }
+
+                // Each record hashes its file, so each one is a step.
+                if (run.IsTimeUp)
+                {
+                    return !TryAdvance(run, candidate);
                 }
             }
 
-            // The cursor must strictly advance in PostgreSQL's (timestamptz, uuid) order.
-            // Anomalous timestamps that do not round-trip (a finite 0001-01-01 and -infinity
-            // both read back as DateTimeOffset.MinValue, which is written as -infinity) could
-            // otherwise repeat a page or alternate between pages forever.
-            if (!IsAfter(page[^1], lastCompletedAt, lastId))
+            if (!TryAdvance(run, page[^1]) || page.Count < RetentionPageSize)
             {
-                run.MarkIncomplete();
-                logger.LogWarning(
-                    "Failed-scan retention stopped because its keyset cursor did not advance. CorrelationId={CorrelationId}",
-                    run.CorrelationId);
-                return;
-            }
-
-            lastCompletedAt = page[^1].ScanCompletedAtUtc;
-            lastId = page[^1].Id;
-            if (page.Count < RetentionPageSize)
-            {
-                return;
+                return true;
             }
         }
+
+        return true;
+    }
+
+    // The cursor must strictly advance in PostgreSQL's (timestamptz, uuid) order. Anomalous
+    // timestamps that do not round-trip (a finite 0001-01-01 and -infinity both read back as
+    // DateTimeOffset.MinValue, which is written as -infinity) could otherwise repeat a page or
+    // alternate between pages forever. Returns false if the pass must end here.
+    private bool TryAdvance(StorageMaintenanceRun run, RetentionCandidate last)
+    {
+        StorageMaintenanceCheck check = run.Check;
+        if (!IsAfter(last, check.LastFailedScanCompletedAt, check.LastFailedScanId))
+        {
+            run.MarkIncomplete();
+            logger.LogWarning(
+                "Failed-scan retention stopped because its keyset cursor did not advance. CorrelationId={CorrelationId}",
+                run.CorrelationId);
+            return false;
+        }
+
+        check.LastFailedScanCompletedAt = last.ScanCompletedAtUtc;
+        check.LastFailedScanId = last.Id;
+        return true;
     }
 
     private static bool IsAfter(RetentionCandidate candidate, DateTimeOffset completedAt, Guid id)
@@ -747,30 +742,8 @@ public sealed class StorageRetentionService(
         }
     }
 
-    private bool ReverifyRetainedRoots(StorageMaintenanceRun run) =>
-        ReverifyRoot(run, StorageArea.Quarantine, storagePaths.QuarantineRootPath)
-        && ReverifyRoot(run, StorageArea.Clean, storagePaths.CleanRootPath);
-
-    private bool ReverifyRoot(StorageMaintenanceRun run, StorageArea area, string path)
-    {
-        try
-        {
-            StorageInspector.VerifyRoot(path);
-            return true;
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            run.MarkAreaUnverifiable(area);
-            run.Count(StorageFinding.UnverifiableRoot);
-            logger.LogError(
-                "Storage area {StorageArea} could not be verified ({ExceptionType}); dependent checks were skipped. CorrelationId={CorrelationId}",
-                area,
-                exception.GetType().Name,
-                run.CorrelationId);
-            return false;
-        }
-    }
+    private static bool ReverifyRetainedRoots(StorageMaintenanceRun run) =>
+        run.VerifyArea(StorageArea.Quarantine) && run.VerifyArea(StorageArea.Clean);
 
     private sealed record RetentionCandidate(Guid Id, DateTimeOffset ScanCompletedAtUtc);
 

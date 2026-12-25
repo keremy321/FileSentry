@@ -269,6 +269,12 @@ The first report is written 5 minutes after the API starts:
 docker compose logs api | grep "Storage maintenance"
 ```
 
+A run that reaches its time limit, 30 minutes by default, says `ended incomplete`, and the next one continues
+an hour later. Such a line is no result yet, so wait for the line with `completed`. With very many files you can
+set `FILESENTRY_STORAGE_MAINTENANCE_MAXIMUM_RUN_MINUTES` to a higher value before the start. The line also
+says `ended incomplete` if a part could not be checked, for example because of wrong permissions. The lines before it
+then name the reason.
+
 A good restore ends with `Findings=none`. Otherwise the line lists the findings with their counts:
 
 | Finding | Meaning after a restore |

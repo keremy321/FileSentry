@@ -11,7 +11,7 @@ public enum StorageMaintenanceOutcome
     // Everything was checked. The circuit breaker or a limit can still have prevented removals.
     Complete = 1,
 
-    // A part was not checked.
+    // A part was not checked, or not yet: the next run continues after the time limit.
     Incomplete = 2,
 
     // Another run holds the lock.
@@ -21,14 +21,16 @@ public enum StorageMaintenanceOutcome
     Stopped = 4
 }
 
-// Per-run counts of detected and resolved findings. Counters are 64-bit because the number of
-// entries in a storage area is not bounded by per-owner quotas.
+// Counts of detected and resolved findings. If a check needs several runs, the report of each run
+// also contains the numbers of the runs before it. A report does not change after its run. Counters
+// are 64-bit because the number of entries in a storage area is not bounded by per-owner quotas.
 public sealed class StorageMaintenanceReport
 {
     private static readonly int FindingCount = Enum.GetValues<StorageFinding>().Length;
 
     private readonly long[] _detected = new long[FindingCount];
     private readonly long[] _resolved = new long[FindingCount];
+    private readonly long[] _resolvedEarlier = new long[FindingCount];
 
     public required string CorrelationId { get; init; }
 
@@ -47,6 +49,17 @@ public sealed class StorageMaintenanceReport
     public long Detected(StorageFinding finding) => _detected[Index(finding)];
 
     public long Resolved(StorageFinding finding) => _resolved[Index(finding)];
+
+    // Without the earlier runs of the same check.
+    internal long ResolvedInThisRun(StorageFinding finding) =>
+        Resolved(finding) - _resolvedEarlier[Index(finding)];
+
+    internal void ContinueFrom(StorageMaintenanceReport earlier)
+    {
+        earlier._detected.CopyTo(_detected, 0);
+        earlier._resolved.CopyTo(_resolved, 0);
+        earlier._resolved.CopyTo(_resolvedEarlier, 0);
+    }
 
     internal void Detect(StorageFinding finding, long count = 1)
     {

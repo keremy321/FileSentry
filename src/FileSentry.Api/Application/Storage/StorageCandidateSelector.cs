@@ -20,8 +20,18 @@ public sealed record UnreferencedSelection(
     long DeletedRecordFileCount,
     long InterruptedPromotionCount)
 {
+    public static UnreferencedSelection Empty { get; } = new([], 0, 0, 0);
+
     public long CandidateCount =>
         OrphanedCount + DeletedRecordFileCount + InterruptedPromotionCount;
+
+    // Adds another part of the same area. The counts stay exact, and like in one part at most
+    // maximumActions + 1 candidates are retained.
+    public UnreferencedSelection Add(UnreferencedSelection part, int maximumActions) => new(
+        [.. Candidates.Concat(part.Candidates).Take(maximumActions + 1)],
+        OrphanedCount + part.OrphanedCount,
+        DeletedRecordFileCount + part.DeletedRecordFileCount,
+        InterruptedPromotionCount + part.InterruptedPromotionCount);
 }
 
 public sealed record TempSelection(
@@ -41,7 +51,8 @@ public static class StorageCandidateSelector
 
     // Retains at most maximumActions + 1 candidates, which is enough for the circuit-breaker
     // decision (CandidateCount > maximumActions) while the counts stay exact. Temporary copies of
-    // promotions are expected only in clean storage.
+    // promotions are expected only in clean storage. onFinding gets the name of the entry, which must
+    // never be logged, and the identifier of a generated name.
     public static async Task<UnreferencedSelection> SelectUnreferencedAsync(
         IEnumerable<StorageEntry> entries,
         StorageArea area,
@@ -49,7 +60,7 @@ public static class StorageCandidateSelector
         DateTimeOffset now,
         TimeSpan minimumAge,
         int maximumActions,
-        Action<StorageFinding, Guid?> onFinding,
+        Action<StorageFinding, string, Guid?> onFinding,
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumActions);
@@ -70,7 +81,7 @@ public static class StorageCandidateSelector
             {
                 if (entry.Kind == StorageEntryKind.Unverifiable)
                 {
-                    onFinding(StorageFinding.UnverifiableEntry, null);
+                    onFinding(StorageFinding.UnverifiableEntry, entry.Name, null);
                 }
                 else if (entry.Kind == StorageEntryKind.RegularFile
                     && TryGetStorageName(entry.Name, area, out string storageName, out Guid fileId))
@@ -80,7 +91,7 @@ public static class StorageCandidateSelector
                 }
                 else
                 {
-                    onFinding(StorageFinding.UnexpectedEntry, null);
+                    onFinding(StorageFinding.UnexpectedEntry, entry.Name, null);
                 }
             }
 
@@ -138,7 +149,7 @@ public static class StorageCandidateSelector
 
                         break;
                     default:
-                        onFinding(finding, fileId);
+                        onFinding(finding, entry.Name, fileId);
                         break;
                 }
             }

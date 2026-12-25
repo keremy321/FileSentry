@@ -14,6 +14,7 @@ public sealed class StorageMaintenanceStartupTests(AuthenticationApiFactory fact
     [InlineData("MaximumActionsPerPass", "0", "StorageMaintenance:MaximumActionsPerPass must be between 1 and 10000.")]
     [InlineData("MaximumActionsPerPass", "10001", "StorageMaintenance:MaximumActionsPerPass must be between 1 and 10000.")]
     [InlineData("IntervalMinutes", "4", "StorageMaintenance:IntervalMinutes must be between 5 and 10080.")]
+    [InlineData("MaximumRunMinutes", "0", "StorageMaintenance:MaximumRunMinutes must be between 1 and 1440.")]
     [InlineData("StartupDelaySeconds", "-1", "StorageMaintenance:StartupDelaySeconds must be between 0 and 86400.")]
     [InlineData("ScanFailedRetentionDays", "-1", "StorageMaintenance:ScanFailedRetentionDays must be 0 (disabled) or between 1 and 3650.")]
     [InlineData("DeletedRecordRetentionDays", "3651", "StorageMaintenance:DeletedRecordRetentionDays must be 0 (disabled) or between 1 and 3650.")]

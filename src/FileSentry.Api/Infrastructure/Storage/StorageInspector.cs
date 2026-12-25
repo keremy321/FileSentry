@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -104,14 +105,39 @@ public static class StorageInspector
     // Streams the immediate entries of a storage area without materializing the directory.
     // Enumeration failures propagate so the whole area is skipped; a failure reading one entry
     // marks only that entry unverifiable. Callers must not mutate the directory while
-    // enumerating.
-    public static IEnumerable<StorageEntry> EnumerateEntries(string root)
+    // enumerating. An entry that the filter excludes costs no access to the entry itself.
+    public static IEnumerable<StorageEntry> EnumerateEntries(
+        string root,
+        Func<ReadOnlySpan<char>, bool>? includeName = null)
     {
-        foreach (FileSystemInfo info in new DirectoryInfo(root)
-            .EnumerateFileSystemInfos("*", EntryEnumerationOptions))
+        var entries = new FileSystemEnumerable<FileSystemInfo>(
+            root,
+            (ref FileSystemEntry entry) => entry.ToFileSystemInfo(),
+            EntryEnumerationOptions)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                includeName is null || includeName(entry.FileName)
+        };
+        foreach (FileSystemInfo info in entries)
         {
             yield return Describe(info);
         }
+    }
+
+    // Reads only the directory, not its entries.
+    public static long CountEntries(string root, CancellationToken cancellationToken)
+    {
+        long count = 0;
+        foreach (byte _ in new FileSystemEnumerable<byte>(
+            root,
+            (ref FileSystemEntry _) => 0,
+            EntryEnumerationOptions))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            count++;
+        }
+
+        return count;
     }
 
     // True when the runtime was configured to skip advisory file locking, in which case an

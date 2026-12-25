@@ -17,6 +17,11 @@ public sealed class StorageMaintenanceOptions
     public const int MaximumStartupDelaySeconds = 86400;
     public const int MinimumIntervalMinutes = 5;
     public const int MaximumIntervalMinutes = 10080;
+    public const int MinimumRunMinutes = 1;
+    public const int LargestMaximumRunMinutes = 1440;
+
+    // The only place that sets the default: Compose passes an unset value on as empty.
+    public const int DefaultMaximumRunMinutes = 30;
     public const int MinimumMinimumAgeMinutes = 15;
     public const int MaximumMinimumAgeMinutes = 10080;
     public const int MinimumActionsPerPass = 1;
@@ -31,6 +36,12 @@ public sealed class StorageMaintenanceOptions
     public int StartupDelaySeconds { get; set; } = 300;
 
     public int IntervalMinutes { get; set; } = 60;
+
+    // A run that reaches this time stops after its current step, and the next run continues.
+    // Empty means the default.
+    public int? MaximumRunMinutes { get; set; }
+
+    public TimeSpan RunTimeLimit => TimeSpan.FromMinutes(MaximumRunMinutes ?? DefaultMaximumRunMinutes);
 
     // Minimum age of an unreferenced or temporary file before maintenance may act on it.
     public int MinimumAgeMinutes { get; set; } = 60;
