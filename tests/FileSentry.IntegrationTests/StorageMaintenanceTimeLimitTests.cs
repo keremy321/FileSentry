@@ -191,7 +191,7 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
             Assert.Equal(1, run.TotalResolved);
             // The files after the second one were not even looked at.
             Assert.Equal(2, processed);
-            Assert.Equal(files.Length - 1, Directory.GetFiles(moved).Length);
+            Assert.Equal(files.Length - 1, StoredFiles(moved).Length);
         }
         finally
         {

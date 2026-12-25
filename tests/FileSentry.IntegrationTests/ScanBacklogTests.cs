@@ -956,6 +956,7 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
             capacity - new[] { "temp", "quarantine", "clean" }.Sum(area =>
                 new DirectoryInfo(Path.Combine(storageRoot, area))
                     .EnumerateFiles()
+                    .Where(file => file.Name != StorageMarker.FileName)
                     .Sum(file => file.Exists ? file.Length : 0)));
     }
 }

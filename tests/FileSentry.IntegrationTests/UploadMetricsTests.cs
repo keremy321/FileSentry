@@ -305,7 +305,7 @@ public sealed class UploadMetricsTests(AuthenticationApiFactory factory) : IAsyn
         await stream.WriteAsync(body.Bytes.AsMemory(0, 1024));
         await stream.WriteAsync(chunked ? "\r\n"u8.ToArray() : []);
         await WaitUntilAsync(
-            () => new DirectoryInfo(factory.TempRootPath).EnumerateFiles().Any(),
+            () => StoredFiles(factory.TempRootPath).Length > 0,
             "the upload is writing its temp file");
 
         if (behavior == "sends an invalid chunk")

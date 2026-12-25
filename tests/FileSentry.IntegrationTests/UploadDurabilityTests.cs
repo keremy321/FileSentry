@@ -684,8 +684,10 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         return true;
     }
 
-    private WebApplicationFactory<Program> CreateHost(UploadProbe? probe, string? root = null) =>
-        _factory.WithWebHostBuilder(builder =>
+    private WebApplicationFactory<Program> CreateHost(UploadProbe? probe, string? root = null)
+    {
+        MarkStorage(_factory, root ?? _root);
+        return _factory.WithWebHostBuilder(builder =>
         {
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -704,6 +706,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
                 });
             }
         });
+    }
 
     // What the application throws for a failed flush. EINVAL comes from a real flush, of a file that
     // the kernel cannot flush.
@@ -728,7 +731,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         Assert.DoesNotContain(".quarantine", logged, StringComparison.Ordinal);
     }
 
-    private static string[] Names(string root) => Directory.GetFileSystemEntries(root);
+    private static string[] Names(string root) => StoredFiles(root);
 
     private static StorageCapacityGuard Guard(WebApplicationFactory<Program> host) =>
         host.Services.GetRequiredService<StorageCapacityGuard>();

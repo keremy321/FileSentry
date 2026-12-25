@@ -426,7 +426,28 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
         new DirectoryInfo(root)
             .EnumerateFileSystemInfos()
             .Select(info => info.Name)
+            .Where(name => name != StorageMarker.FileName)
             .ToHashSet(StringComparer.Ordinal);
+
+    // The full paths of all files except the marker of the storage identity.
+    public static string[] StoredFiles(string root) =>
+        [.. Directory.GetFiles(root).Where(path => Path.GetFileName(path) != StorageMarker.FileName)];
+
+    // Gives another storage root the markers of the test installation, because all hosts of a test
+    // class share one database.
+    public static void MarkStorage(AuthenticationApiFactory factory, string root)
+    {
+        foreach (string area in new[] { factory.TempRootPath, factory.QuarantineRootPath, factory.CleanRootPath })
+        {
+            string directory = Path.Combine(root, Path.GetFileName(area));
+            Directory.CreateDirectory(directory);
+            string marker = Path.Combine(directory, StorageMarker.FileName);
+            if (!File.Exists(marker))
+            {
+                File.Copy(Path.Combine(area, StorageMarker.FileName), marker);
+            }
+        }
+    }
 
     // Linux only: the number of descriptors of this process that refer to the path, which
     // distinguishes "writer and lease open" from "only the lease open".
@@ -592,6 +613,11 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
     {
         foreach (FileSystemInfo entry in new DirectoryInfo(root).EnumerateFileSystemInfos())
         {
+            if (entry.Name == StorageMarker.FileName)
+            {
+                continue;
+            }
+
             if (entry is DirectoryInfo directory && entry.LinkTarget is null)
             {
                 RestoreDirectoryMode(directory.FullName);

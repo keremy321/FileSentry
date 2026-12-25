@@ -308,7 +308,7 @@ public sealed class UploadLimitTests(AuthenticationApiFactory factory) : IAsyncL
             await _context.UploadAsync(client, await _context.CreateOwnerAsync(), pdf);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        string stored = Assert.Single(Directory.GetFiles(factory.QuarantineRootPath));
+        string stored = Assert.Single(StoredFiles(factory.QuarantineRootPath));
         Assert.Equal(SHA256.HashData(pdf), SHA256.HashData(await File.ReadAllBytesAsync(stored)));
     }
 

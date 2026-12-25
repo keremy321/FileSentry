@@ -715,7 +715,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
 
         Assert.Contains("same directory", exception.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(_root, exception.ToString(), StringComparison.Ordinal);
-        Assert.Empty(Directory.EnumerateFileSystemEntries(CleanRoot));
+        Assert.Empty(ListNames(CleanRoot));
     }
 
     [Fact]
@@ -1584,7 +1584,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Assert.Equal(1, await PrepareAsync(host));
 
         await AssertFailedAsync(host, record, removed ? ScanFailureCode.FileMissing : ScanFailureCode.StorageError);
-        Assert.Empty(Directory.EnumerateFileSystemEntries(CleanRoot));
+        Assert.Empty(ListNames(CleanRoot));
     }
 
     // ------------------------------------------------------------------ original and permissions
@@ -2085,16 +2085,20 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Directory.CreateSymbolicLink(link, target);
     }
 
-    private WebApplicationFactory<Program> CreateHost(params IInterceptor[] interceptors) => _factory.WithWebHostBuilder(builder =>
-        builder.ConfigureTestServices(services => services.ConfigureDbContext<FileSentryDbContext>(options =>
-            options.AddInterceptors(interceptors)))
-        .ConfigureAppConfiguration((_, configuration) =>
-            configuration.AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Storage:RootPath"] = _root,
-                ["StorageCapacity:MinimumFreeBytes"] = (10 * 1024 * 1024).ToString(),
-                ["StorageCapacity:MaximumTotalBytes"] = (1024 * 1024 * 1024).ToString()
-            })));
+    private WebApplicationFactory<Program> CreateHost(params IInterceptor[] interceptors)
+    {
+        MarkStorage(_factory, _root);
+        return _factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.ConfigureDbContext<FileSentryDbContext>(options =>
+                options.AddInterceptors(interceptors)))
+            .ConfigureAppConfiguration((_, configuration) =>
+                configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Storage:RootPath"] = _root,
+                    ["StorageCapacity:MinimumFreeBytes"] = (10 * 1024 * 1024).ToString(),
+                    ["StorageCapacity:MaximumTotalBytes"] = (1024 * 1024 * 1024).ToString()
+                })));
+    }
 
     private string QuarantinePath(FileRecord record) => Path.Combine(QuarantineRoot, record.StorageName);
 
@@ -2107,7 +2111,8 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
     private string DescribeStorage() => string.Join(
         '\n',
         new[] { QuarantineRoot, CleanRoot }
-            .SelectMany(root => new DirectoryInfo(root).EnumerateFiles())
+            .SelectMany(root => StoredFiles(root))
+            .Select(path => new FileInfo(path))
             .Select(file => $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}")
             .Order(StringComparer.Ordinal));
 
@@ -2291,8 +2296,8 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
             audit => audit.EventType == AuditEventType.ScanClean);
 
         // One copy is left, and it is counted once.
-        Assert.Empty(Directory.EnumerateFileSystemEntries(QuarantineRoot));
-        Assert.Equal([CleanPath(record)], Directory.GetFileSystemEntries(CleanRoot));
+        Assert.Empty(ListNames(QuarantineRoot));
+        Assert.Equal([CleanPath(record)], StoredFiles(CleanRoot));
         Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
         Assert.Equal(0, Guard(host).ReservedBytes);
         using WebApplicationFactory<Program> later = CreateHost();

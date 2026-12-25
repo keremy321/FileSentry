@@ -915,7 +915,7 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
 
     private static HashSet<string> ExistingFiles(string path) =>
         Directory.Exists(path)
-            ? Directory.GetFiles(path)
+            ? StorageMaintenanceTestContext.StoredFiles(path)
                 .Select(filePath => Path.GetFileName(filePath)
                     ?? throw new InvalidOperationException("Storage file name was empty."))
                 .ToHashSet(StringComparer.Ordinal)

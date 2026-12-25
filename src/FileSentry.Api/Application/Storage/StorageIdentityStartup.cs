@@ -29,6 +29,7 @@ public sealed class StorageIdentityStartup(
     // StorageIdentityException, and the API must not start.
     public async Task RunAsync(CancellationToken cancellationToken)
     {
+        EnsureSeparateAreas();
         try
         {
             StorageIdentity? identity = await ReadIdentityAsync(cancellationToken);
@@ -88,7 +89,6 @@ public sealed class StorageIdentityStartup(
             return;
         }
 
-        EnsureSeparateAreas();
         if (identity is null)
         {
             identity = new StorageIdentity
@@ -220,7 +220,7 @@ public sealed class StorageIdentityStartup(
             : anyMissing ? StoredFileEvidence.NoneFound : StoredFileEvidence.NothingListed;
     }
 
-    // One directory has room for one marker only.
+    // One directory has room for one marker only, and such a setup never worked.
     private void EnsureSeparateAreas()
     {
         if (!OperatingSystem.IsLinux())

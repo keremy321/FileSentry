@@ -100,9 +100,16 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
         _clamAvListener.Start();
         _clamAvServerTask = RunClamAvServerAsync(_clamAvCancellationSource.Token);
 
+        // Before the first host starts, as in a deployment. The API needs the storage identity.
+        DbContextOptions<FileSentryDbContext> options = new DbContextOptionsBuilder<FileSentryDbContext>()
+            .UseNpgsql(_postgreSqlContainer.GetConnectionString())
+            .Options;
+        await using (var dbContext = new FileSentryDbContext(options))
+        {
+            await dbContext.Database.MigrateAsync();
+        }
+
         using IServiceScope scope = Services.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
-        await dbContext.Database.MigrateAsync();
         var provisioner = scope.ServiceProvider.GetRequiredService<ServiceIdentityProvisioner>();
         await provisioner.EnsureProvisionedAsync(default);
     }

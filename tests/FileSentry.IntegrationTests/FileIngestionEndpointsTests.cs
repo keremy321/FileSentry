@@ -67,7 +67,7 @@ public sealed class FileIngestionEndpointsTests(AuthenticationApiFactory factory
         Assert.Equal(clientMediaType, record.ClientMediaType);
         Assert.Matches("^[0-9a-f]{32}\\.quarantine$", record.StorageName);
         Assert.True(File.Exists(Path.Combine(factory.QuarantineRootPath, record.StorageName)));
-        Assert.Empty(Directory.GetFiles(factory.TempRootPath));
+        Assert.Empty(StorageMaintenanceTestContext.StoredFiles(factory.TempRootPath));
     }
 
     [Fact]
@@ -410,7 +410,7 @@ public sealed class FileIngestionEndpointsTests(AuthenticationApiFactory factory
 
     private static HashSet<string> ExistingFiles(string path) =>
         Directory.Exists(path)
-            ? Directory.GetFiles(path)
+            ? StorageMaintenanceTestContext.StoredFiles(path)
                 .Select(filePath => Path.GetFileName(filePath)
                     ?? throw new InvalidOperationException("Storage file name was empty."))
                 .ToHashSet(StringComparer.Ordinal)
