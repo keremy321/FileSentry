@@ -139,6 +139,9 @@ runs each against v1.1.0 on GitHub machines, [before](https://github.com/keremy3
   The budget stays at +30%, and the median of the runs meets it, but a single run can reach +31%. Starting the scans
   later would hide this, but every result would come later too.
 
+**The final comparison for v1.2.0**, three full runs of `0ed3cf7`, met all budgets in every run. The restart needed +6.6 to +7.3%, and the
+4 large uploads at once +2.6 to +21.9%, median +19.4%. The [release notes](release-notes/v1.2.0.md#benchmark-against-v110) have all values.
+
 ## Budgets
 
 A budget is the largest allowed change against v1.1.0, measured on the same machine in the same run.
@@ -459,8 +462,8 @@ a small difference.
 
 - The numbers are only valid for comparisons on one machine. Never compare two reports from different machines.
 - Loading an update is measured with `clamdscan --reload`. A real update also tests the new signatures in a separate
-  process before that, which needs memory too. Issue #89 measures a real update.
+  process before that, which needs memory too. The test of the [low-resource profile](#low-resource-profile) measures this.
 - Random files are the simplest case for ClamAV. Large documents and archives with much content need more time.
-- There are only a few hundred files, and the database is almost empty. `scripts/benchmark-large.sh` measures
+- There are only a few thousand files, and the database is almost empty. `scripts/benchmark-large.sh` measures
   [large installations](deployment.md#large-installations).
 - The hourly storage maintenance does not run during the measurements.

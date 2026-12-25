@@ -14,7 +14,11 @@ Tags, releases, and publishing always need the owner.
 All code issues, #71 to #89 and #121, are merged, in the pull requests #92 to #127. The issues and the pull requests on GitHub have
 the current state.
 
-**What is left is only the release, #90, and it needs the owner.** The owner first decides about the open Dependabot pull request #100.
+The final benchmark of `0ed3cf7` meets all budgets, and all 14 jobs that a release needs passed on that commit. The numbers are in
+`docs/release-notes/v1.2.0.md`.
+
+**What is left is only the release, #90, and it needs the owner.** The owner first decides about the open Dependabot pull request #100. If it
+is merged, the sentence in the release notes about the measured commit must be checked again.
 Then `docs/releasing.md` applies: all checks on the release commit, the candidate, the tests with its digest, the tag, and the
 publication. Nothing is merged between the choice of the commit and the publication.
 
@@ -45,8 +49,8 @@ file does not repeat them.
 - The default deployment must stay within the resource budgets in `docs/performance.md`, which are compared
   with v1.1.0. A change that can use more memory, CPU time, or time per file needs a measurement.
   With metrics on, the separate budget in the same document applies, compared with metrics off.
-- The budget for 4 large uploads at once stays at +30%. Its median was +28.3%, and single runs reach +31%, because scans now run during the uploads.
-  The owner still has to confirm this.
+- The budget for 4 large uploads at once stays at +30%. The three final runs had +2.6 to +21.9%, but earlier ones reached +31%, because scans now
+  run during the uploads. The owner still has to confirm the budget.
 - Single benchmark runs vary by several percent, also on GitHub machines. A value close to its budget needs at
   least three complete runs. The median of all runs counts, including the ones that broke a budget.
 - `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in

@@ -5,7 +5,7 @@ Core, PostgreSQL, ClamAV, and Docker.
 
 **Status:** v1.1.0 was released on 2026-12-24, with a container image on GHCR and a preview of the
 C# client on nuget.org. v1.2.0 is being prepared for its release and is not published yet; see
-[the current task](ai/CURRENT_TASK.md) and the draft of its [release notes](release-notes/v1.2.0.md).
+[the current task](ai/CURRENT_TASK.md) and its [release notes](release-notes/v1.2.0.md).
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 

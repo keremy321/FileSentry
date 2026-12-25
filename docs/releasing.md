@@ -153,6 +153,13 @@ the runs must meet the [budgets](performance.md#budgets):
 scripts/benchmark.sh --candidate "$image"
 ```
 
+The release notes can only contain a benchmark of an earlier commit. This command must then show no change that affects the image or the
+default deployment. Otherwise measure again before the release, or correct the sentence about the measured commit in the notes:
+
+```bash
+git diff --stat <measured commit> "$commit"
+```
+
 Record the commit, the digest, and all results in the issue of the release. Do not add them to the repository now, because every
 merge makes a new release commit.
 
