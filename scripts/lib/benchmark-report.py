@@ -28,7 +28,7 @@ class Row(NamedTuple):
     name: str
     unit: str
     # The largest allowed change in a full run: a number in the unit of the value, or a text such as
-    # "+10%". A negative limit means that less is worse. None only reports the value.
+    # "+10%". None only reports the value.
     budget: float | str | None = None
     # The same for a short run.
     short_budget: float | str | None = None
@@ -36,6 +36,8 @@ class Row(NamedTuple):
     summary: Callable = median
     # Compares all files of all rounds at once.
     pooled: bool = False
+    # The limit is then the smallest allowed change.
+    less_is_worse: bool = False
 
 
 def per_container(metric, name, unit, **budgets):
@@ -55,7 +57,7 @@ ROWS = [
     *per_container("large.memory", "Memory, large files", "MiB",
                    api=(10.0, 10.0), postgresql=(5.0, 5.0), total=("+3%", "+3%")),
     *per_container("reload.peak", "Peak memory, signature reload", "MiB", total=("+3%", "+3%")),
-    *per_container("idle.cpu", "CPU, idle", "% of a core", total=("+10%", "+15%")),
+    *per_container("idle.cpu", "CPU, idle", "% of a core", total=("-20%", "-15%")),
     *per_container("small.cpu", "CPU per small file", "ms", api=("+10%", "+15%"), total=("+10%", "+15%")),
     *per_container("large.cpu", "CPU per large file", "ms", api=("+20%", "+25%"), total=("+10%", "+15%")),
     *per_container("backlog.memory", "Memory, backlog", "MiB"),
@@ -75,8 +77,8 @@ ROWS = [
     Row("small.scan", "Scan, small files, p95", "ms", summary=p95, pooled=True),
     Row("large.scan", "Scan, large files, median", "ms", "+10%"),
     Row("large.scan", "Scan, large files, p95", "ms", summary=p95, pooled=True),
-    Row("small.throughput", "Throughput, small files", "files/s", "-15%", "-20%"),
-    Row("large.throughput", "Throughput, large files", "files/s", "-10%", "-15%"),
+    Row("small.throughput", "Throughput, small files", "files/s", "-15%", "-20%", less_is_worse=True),
+    Row("large.throughput", "Throughput, large files", "files/s", "-10%", "-15%", less_is_worse=True),
     Row("backlog.throughput", "Throughput, backlog", "files/s"),
 ]
 
@@ -120,7 +122,7 @@ def main(path, mode):
             allowed = float(budget.rstrip("%")) if relative else budget
             limit = f"{allowed:+g}{unit}"
             verdict = "ok"
-            if (change < allowed) if allowed < 0 else (change > allowed):
+            if (change < allowed) if row.less_is_worse else (change > allowed):
                 verdict = "**broken**"
                 broken.append(row.name)
         print(f"| {row.name} | {row.unit} | {with_range(old)} | {with_range(new)} "

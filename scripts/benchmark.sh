@@ -376,8 +376,8 @@ measure_idle() {
   record_memory idle "${order[@]}"
 }
 
-# One file at a time. The worker sleeps for one second after each file and each look for work. With
-# an upload every 1.4 seconds, the uploads spread evenly over that second.
+# One file at a time. The worker of v1.1.0 sleeps for one second after each file and each look for
+# work. With an upload every 1.4 seconds, the uploads spread evenly over that second.
 measure_single_files() {
   local side number since start pause
   create_files "$single_files" "$small_bytes"
