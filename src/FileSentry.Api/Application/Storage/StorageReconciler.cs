@@ -18,6 +18,7 @@ public sealed class StorageReconciler(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
     AuditEventWriter auditWriter,
+    StorageMaintenanceState maintenanceState,
     ILogger<StorageReconciler> logger)
 {
     private const int RecordPageSize = 500;
@@ -29,13 +30,12 @@ public sealed class StorageReconciler(
 
     // Pages through retained records without locks, then confirms each suspicious record of
     // the page under a SKIP LOCKED row lock. Never writes. Scanning and infected records are
-    // owned by the scanner worker and are excluded.
-    internal async Task CheckRecordsAsync(
+    // owned by the scanner worker and are excluded. Returns false if the time limit ended the pass
+    // early; the next run then continues after the last page.
+    internal async Task<bool> CheckRecordsAsync(
         StorageMaintenanceRun run,
         CancellationToken cancellationToken)
     {
-        // The nil UUID is never generated, so it is a safe keyset starting point.
-        Guid lastId = Guid.Empty;
         var recheck = new List<Guid>();
         while (true)
         {
@@ -47,7 +47,7 @@ public sealed class StorageReconciler(
                     FROM "FileRecords" AS f
                     WHERE f."StorageState" IN ({QuarantineState}, {CleanState})
                       AND f."Status" NOT IN ({ScanningStatus}, {InfectedStatus})
-                      AND f."Id" > {lastId}
+                      AND f."Id" > {run.Check.LastRecordId}
                     ORDER BY f."Id"
                     LIMIT {RecordPageSize}
                     """)
@@ -55,10 +55,9 @@ public sealed class StorageReconciler(
                 .ToListAsync(cancellationToken);
             if (page.Count == 0)
             {
-                return;
+                return true;
             }
 
-            lastId = page[^1].Id;
             recheck.Clear();
             foreach (FileRecord record in page)
             {
@@ -74,103 +73,195 @@ public sealed class StorageReconciler(
                 await RecheckRecordAsync(run, fileRecordId, cancellationToken);
             }
 
+            run.Check.LastRecordId = page[^1].Id;
             if (page.Count < RecordPageSize)
             {
-                return;
+                return true;
+            }
+
+            if (run.IsTimeUp)
+            {
+                return false;
             }
         }
     }
 
     // Finds unreferenced bytes in quarantine or clean storage and, in Enforce mode, removes
-    // them under the per-file advisory lock. Any pass with more candidates than the per-pass
-    // limit takes no action (circuit breaker against restores and wrong mounts).
-    internal async Task CheckEntriesAsync(
+    // them under the per-file advisory lock. More candidates in the complete area than the limit
+    // per pass mean no action at all (circuit breaker against restores and wrong mounts). Listing
+    // and removing can both go on in later runs of the same check. Returns false if the time limit ended this run
+    // early.
+    internal async Task<bool> CheckEntriesAsync(
         StorageMaintenanceRun run,
         StorageArea area,
         CancellationToken cancellationToken)
     {
-        if (area is not (StorageArea.Quarantine or StorageArea.Clean))
+        StorageAreaProgress progress = area switch
         {
-            throw new ArgumentOutOfRangeException(nameof(area));
+            StorageArea.Quarantine => run.Check.Quarantine,
+            StorageArea.Clean => run.Check.Clean,
+            _ => throw new ArgumentOutOfRangeException(nameof(area))
+        };
+
+        // Nothing is removed before the breaker decided over the complete area. Acting on a part
+        // would turn one blocked mass deletion into many small ones.
+        while (progress.Approved is null)
+        {
+            try
+            {
+                await ListNextPartitionAsync(run, area, progress, cancellationToken);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // The area could not be fully enumerated; abandon it without acting and exclude it
+                // from every later pass of this run (fail closed).
+                run.MarkAreaUnverifiable(area, exception);
+                return true;
+            }
+
+            if (progress.IsListed)
+            {
+                DecideOnListing(run, area, progress);
+            }
+
+            bool isDone = progress.Approved is { Count: 0 };
+            if (!isDone && run.IsTimeUp)
+            {
+                progress.IsSplit |= progress.Approved is null;
+                return false;
+            }
         }
 
-        string root = area == StorageArea.Quarantine
-            ? storagePaths.QuarantineRootPath
-            : storagePaths.CleanRootPath;
-        long unexpectedEntries = 0;
-        UnreferencedSelection selection;
-        try
+        while (progress.Approved.TryDequeue(out UnreferencedCandidate? candidate))
         {
-            selection = await StorageCandidateSelector.SelectUnreferencedAsync(
-                StorageInspector.EnumerateEntries(root),
-                area,
-                LookupStorageStatesAsync,
-                run.StartedAtUtc,
-                run.MinimumAge,
-                run.MaximumActionsPerPass,
-                (finding, objectId) =>
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!run.VerifyArea(area))
+            {
+                return true;
+            }
+
+            await ProcessCandidateAsync(run, area, candidate, cancellationToken);
+            if (progress.Approved.Count > 0 && run.IsTimeUp)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task ListNextPartitionAsync(
+        StorageMaintenanceRun run,
+        StorageArea area,
+        StorageAreaProgress progress,
+        CancellationToken cancellationToken)
+    {
+        string root = run.GetRootPath(area);
+        if (progress.PartitionCount == 0)
+        {
+            progress.StartListing(StoragePartitions.ChooseCount(
+                StorageInspector.CountEntries(root, cancellationToken),
+                maintenanceState.EntriesPerPartition));
+        }
+
+        UnreferencedSelection selection = await StorageCandidateSelector.SelectUnreferencedAsync(
+            StorageInspector.EnumerateEntries(
+                root,
+                name =>
                 {
-                    if (finding == StorageFinding.UnexpectedEntry)
-                    {
-                        // Counted only: names of unexpected entries are never logged.
-                        unexpectedEntries++;
-                        run.Count(finding);
-                    }
-                    else
-                    {
-                        run.DetectObject(finding, area, objectId, StorageMaintenanceRun.ActionKept);
-                    }
-                },
-                cancellationToken);
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            // The area could not be fully enumerated; abandon it without acting and exclude it
-            // from every later pass of this run (fail closed).
-            run.MarkAreaUnverifiable(area);
-            run.Count(StorageFinding.UnverifiableRoot);
-            logger.LogError(
-                "Storage area {StorageArea} could not be verified ({ExceptionType}); dependent checks were skipped. CorrelationId={CorrelationId}",
-                area,
-                exception.GetType().Name,
-                run.CorrelationId);
-            return;
-        }
+                    // Every step reads all names, also the many that belong to other parts.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return StoragePartitions.GetIndex(name, progress.PartitionCount) == progress.NextPartition;
+                }),
+            area,
+            LookupStorageStatesAsync,
+            run.StartedAtUtc,
+            run.MinimumAge,
+            run.MaximumActionsPerPass,
+            (finding, entryName, objectId) =>
+            {
+                // The first listing already counted the others. A file that was a candidate then has no
+                // finding yet.
+                if (progress.FirstListing?.Contains(entryName) == false)
+                {
+                    return;
+                }
 
-        if (unexpectedEntries > 0)
+                if (finding == StorageFinding.UnexpectedEntry)
+                {
+                    // Counted only: names of unexpected entries are never logged.
+                    progress.UnexpectedEntries++;
+                    run.Count(finding);
+                }
+                else
+                {
+                    run.DetectObject(finding, area, objectId, StorageMaintenanceRun.ActionKept);
+                }
+            },
+            cancellationToken);
+        progress.Listed = progress.Listed.Add(selection, run.MaximumActionsPerPass);
+        progress.NextPartition++;
+    }
+
+    // The circuit breaker. It only ever sees the listing of the complete area.
+    private void DecideOnListing(StorageMaintenanceRun run, StorageArea area, StorageAreaProgress progress)
+    {
+        if (progress.UnexpectedEntries > 0)
         {
             logger.LogWarning(
                 "Storage area {StorageArea} contains {Count} unexpected entries; they were left in place. CorrelationId={CorrelationId}",
                 area,
-                unexpectedEntries,
+                progress.UnexpectedEntries,
                 run.CorrelationId);
         }
 
-        if (selection.CandidateCount == 0)
-        {
-            return;
-        }
-
-        if (selection.CandidateCount > run.MaximumActionsPerPass)
+        UnreferencedSelection listed = progress.Listed;
+        if (listed.CandidateCount > run.MaximumActionsPerPass)
         {
             run.Count(StorageFinding.CircuitOpen);
-            run.Count(StorageFinding.OrphanedFile, selection.OrphanedCount);
-            run.Count(StorageFinding.DeletedRecordFile, selection.DeletedRecordFileCount);
-            run.Count(StorageFinding.InterruptedPromotion, selection.InterruptedPromotionCount);
+            run.Count(StorageFinding.OrphanedFile, listed.OrphanedCount);
+            run.Count(StorageFinding.DeletedRecordFile, listed.DeletedRecordFileCount);
+            run.Count(StorageFinding.InterruptedPromotion, listed.InterruptedPromotionCount);
             logger.LogWarning(
                 "Storage maintenance pass {StorageArea} found {CandidateCount} candidates above the per-pass limit {Limit}; no actions were taken. CorrelationId={CorrelationId}",
                 area,
-                selection.CandidateCount,
+                listed.CandidateCount,
                 run.MaximumActionsPerPass,
                 run.CorrelationId);
+            progress.Approved = [];
             return;
         }
 
-        foreach (UnreferencedCandidate candidate in selection.Candidates)
+        if (progress.FirstListing is null)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            await ProcessCandidateAsync(run, area, candidate, cancellationToken);
+            if (progress.IsSplit && listed.CandidateCount > 0)
+            {
+                // Its parts are from different times. Many files that became candidates in between,
+                // because they reached the minimum age or a backup was restored, can be missing in
+                // the count. So the area is listed again, and only candidates of both listings are
+                // approved. All of these existed when the second listing began, and it counted
+                // everything that did.
+                progress.ListAgain();
+                return;
+            }
+
+            progress.Approved = new Queue<UnreferencedCandidate>(listed.Candidates);
+            return;
+        }
+
+        progress.Approved = [];
+        foreach (UnreferencedCandidate candidate in listed.Candidates)
+        {
+            if (progress.FirstListing.Contains(candidate.EntryName))
+            {
+                progress.Approved.Enqueue(candidate);
+            }
+            else
+            {
+                // It became a candidate during this check, so the next one decides over it.
+                run.DetectObject(candidate.Finding, area, candidate.FileId, StorageMaintenanceRun.ActionKept);
+            }
         }
     }
 

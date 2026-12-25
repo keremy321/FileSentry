@@ -436,6 +436,7 @@ builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
 builder.Services.AddScoped<StorageMaintenanceRunner>();
 builder.Services.AddSingleton<StorageMaintenanceMetrics>();
+builder.Services.AddSingleton<StorageMaintenanceState>();
 builder.Services.AddSingleton<FileSentryMeter>();
 if (exportsMetrics)
 {

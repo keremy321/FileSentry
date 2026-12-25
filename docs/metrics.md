@@ -138,11 +138,15 @@ Issue [#77](https://github.com/keremy321/FileSentry/issues/77), and
 
 - `filesentry.maintenance.mode`: `report_only`, `enforce`.
 - `filesentry.maintenance.outcome`:
-  - `complete`: every storage area and every retained record was checked. This also applies if the circuit breaker
+  - `complete`: every storage area and every retained record was checked, in this run or in several runs that continued
+    each other. Then only the last of them is `complete`. This also applies if the circuit breaker
     prevented removals, which the finding `circuit_open` shows, or if a cleanup reached a limit and left expired items for a
     later run;
-  - `incomplete`: a part was not checked, because a storage area could not be trusted, the API stopped, or the time limit
-    (planned in #81) was reached;
+  - `incomplete`: a part was not checked in this run, because
+    - the time limit was reached (`StorageMaintenance:MaximumRunMinutes`). The next run continues;
+    - a storage area could not be trusted, or .NET file locking is disabled;
+    - the cleanup of failed scans could not continue, because its position did not advance. The log then says so;
+    - or the API stopped;
   - `skipped`: another run holds the lock;
   - `failed`: an unexpected error ended the run.
 - `filesentry.maintenance.finding`: `unverifiable_root`, `unexpected_entry`, `unverifiable_entry`, `future_timestamp`,
@@ -151,11 +155,14 @@ Issue [#77](https://github.com/keremy321/FileSentry/issues/77), and
   `expired_failed_scan`, `expired_deleted_record`, `content_mismatch`, `interrupted_promotion`.
 - `filesentry.maintenance.resolved` can only have `expired_temp_file`, `orphaned_file`, `deleted_record_file`,
   `expired_failed_scan`, `expired_deleted_record`, and `interrupted_promotion`. It also counts what a run removed before it
-  failed or was stopped.
+  failed or was stopped. Each removal counts once, also if a check needs several runs.
 - `filesentry.maintenance.findings` has the numbers of the last run that ended as `complete` or `incomplete`, equal to its
   log line. After a complete run every type has a value, also `0`. After an incomplete run only the types above `0` have
-  one, because `0` would not be certain. A run that stopped with the API does not change this metric. #81 defines how
-  several incomplete runs form one complete check.
+  one, because `0` would not be certain. A run that stopped with the API does not change this metric.
+- If a check needs several runs, `findings` has the sum of all its runs so far, and the zeros and `last_complete` appear
+  with the last one. `duration` is the time of one run. The first run of a new check starts from nothing, so on
+  such an installation a finding of the last check can disappear until the new check finds it again. After an error or
+  a restart, or if an area could not be trusted, a new check starts.
 - Some numbers have limits, also after a complete run:
   - If a cleanup reached a limit, at least one `expired_*` finding is above `0`.
   - `expired_temp_file` counts all expired temp files, because every file is listed. A run looks at up to 10,000 of them

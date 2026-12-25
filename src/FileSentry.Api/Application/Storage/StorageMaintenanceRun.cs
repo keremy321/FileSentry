@@ -1,8 +1,10 @@
 using FileSentry.Api.Infrastructure.Options;
+using FileSentry.Api.Infrastructure.Storage;
 
 namespace FileSentry.Api.Application.Storage;
 
-// State of one maintenance run: fixed cutoffs, the report, verified roots, and log caps.
+// State of one maintenance run: fixed cutoffs, the report, trusted areas, the time limit, log caps,
+// and the check it works on, which can continue in the next run.
 // Log fields are controlled: enum names, GUIDs, counts, and the run correlation only.
 internal sealed class StorageMaintenanceRun
 {
@@ -16,26 +18,39 @@ internal sealed class StorageMaintenanceRun
     private const int MaximumLogLinesPerFinding = 100;
 
     private readonly int[] _loggedLines = new int[Enum.GetValues<StorageFinding>().Length];
+    private readonly HashSet<StorageArea> _unverifiableAreas = [];
+    private readonly StoragePathProvider _storagePaths;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
+    private readonly long _startedTimestamp;
+    private readonly TimeSpan _timeLimit;
     private int _loggedFailures;
-    private bool _leftUnchecked;
 
     public StorageMaintenanceRun(
         StorageMaintenanceReport report,
+        StorageMaintenanceCheck check,
         StorageMaintenanceOptions options,
-        DateTimeOffset startedAtUtc,
+        StoragePathProvider storagePaths,
+        TimeProvider timeProvider,
         ILogger logger)
     {
         Report = report;
-        StartedAtUtc = startedAtUtc;
+        Check = check;
+        StartedAtUtc = timeProvider.GetUtcNow();
+        _startedTimestamp = timeProvider.GetTimestamp();
+        _timeLimit = options.RunTimeLimit;
         MinimumAge = TimeSpan.FromMinutes(options.MinimumAgeMinutes);
         MaximumActionsPerPass = options.MaximumActionsPerPass;
         ScanFailedRetentionDays = options.ScanFailedRetentionDays;
         DeletedRecordRetentionDays = options.DeletedRecordRetentionDays;
+        _storagePaths = storagePaths;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
     public StorageMaintenanceReport Report { get; }
+
+    public StorageMaintenanceCheck Check { get; }
 
     public string CorrelationId => Report.CorrelationId;
 
@@ -51,36 +66,61 @@ internal sealed class StorageMaintenanceRun
 
     public int DeletedRecordRetentionDays { get; }
 
-    public bool TempRootVerified { get; set; }
+    public TimeSpan Elapsed => _timeProvider.GetElapsedTime(_startedTimestamp);
 
-    public bool QuarantineRootVerified { get; set; }
+    // Asked only after a step and never before the first one, so every run makes progress.
+    public bool IsTimeUp => Elapsed >= _timeLimit;
 
-    public bool CleanRootVerified { get; set; }
+    public bool AreAllAreasVerified => _unverifiableAreas.Count == 0;
 
-    // True if every area and every retained record went through the checking passes. A cleanup that
-    // reached its limit does not change that, because it only leaves expired items for a later run.
-    public bool IsComplete =>
-        TempRootVerified && QuarantineRootVerified && CleanRootVerified && !_leftUnchecked;
+    // A part of the check could not be made, and no later run of this check makes it up. A cleanup
+    // that reached its limit is not such a case, because it only leaves expired items for a later one.
+    public void MarkIncomplete() => Check.LeftUnchecked = true;
 
-    // For a check that could not be made.
-    public void MarkIncomplete() => _leftUnchecked = true;
+    public bool IsVerified(StorageArea area) => !_unverifiableAreas.Contains(area);
+
+    public string GetRootPath(StorageArea area) => area switch
+    {
+        StorageArea.Temp => _storagePaths.TempRootPath,
+        StorageArea.Quarantine => _storagePaths.QuarantineRootPath,
+        StorageArea.Clean => _storagePaths.CleanRootPath,
+        _ => throw new ArgumentOutOfRangeException(nameof(area))
+    };
+
+    // The one place that decides whether an area can be trusted now. Every run asks it for each area
+    // before its first step, and again before each removal in quarantine or clean storage. An area
+    // that failed once stays excluded from this run.
+    public bool VerifyArea(StorageArea area)
+    {
+        if (!IsVerified(area))
+        {
+            return false;
+        }
+
+        try
+        {
+            StorageInspector.VerifyRoot(GetRootPath(area));
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            MarkAreaUnverifiable(area, exception);
+            return false;
+        }
+    }
 
     // Once an area fails verification or enumeration, every later pass of this run that
     // depends on it is skipped (fail closed).
-    public void MarkAreaUnverifiable(StorageArea area)
+    public void MarkAreaUnverifiable(StorageArea area, Exception exception)
     {
-        switch (area)
-        {
-            case StorageArea.Temp:
-                TempRootVerified = false;
-                break;
-            case StorageArea.Quarantine:
-                QuarantineRootVerified = false;
-                break;
-            case StorageArea.Clean:
-                CleanRootVerified = false;
-                break;
-        }
+        _unverifiableAreas.Add(area);
+        Count(StorageFinding.UnverifiableRoot);
+        _logger.LogError(
+            "Storage area {StorageArea} could not be verified ({ExceptionType}); dependent checks were skipped. CorrelationId={CorrelationId}",
+            area,
+            exception.GetType().Name,
+            CorrelationId);
     }
 
     // Caps per-item failure log lines (for example repeated deletion failures) per run; the

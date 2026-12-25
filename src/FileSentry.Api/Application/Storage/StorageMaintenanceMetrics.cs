@@ -70,7 +70,7 @@ public sealed class StorageMaintenanceMetrics
             // Also for a run that failed later, because these bytes or records are gone.
             foreach (StorageFinding finding in Findings)
             {
-                long resolved = report.Resolved(finding);
+                long resolved = report.ResolvedInThisRun(finding);
                 if (resolved > 0)
                 {
                     _resolved.Add(resolved, new KeyValuePair<string, object?>(FindingAttribute, GetName(finding)));
@@ -85,7 +85,7 @@ public sealed class StorageMaintenanceMetrics
         }
     }
 
-    // Only a complete run proves that there is nothing, so otherwise a zero is left out.
+    // Only a complete check proves that there is nothing, so otherwise a zero is left out.
     private IEnumerable<Measurement<long>> ObserveFindings()
     {
         StorageMaintenanceReport? report = _lastFinished;
