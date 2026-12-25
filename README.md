@@ -151,7 +151,8 @@ store rather than treating a local `.env` file as secret management.
 Other validated defaults are in `src/FileSentry.Api/appsettings.json`, including:
 
 - ClamAV host, ports, timeouts, and stream limit;
-- three bounded scan attempts with exponential backoff and stale-job recovery;
+- three bounded scan attempts with exponential backoff and stale-job recovery; a file that waits for
+  ClamAV uses up none;
 - authentication and upload fixed-window limits;
 - the storage root, resolved outside the API web root;
 - the per-owner storage quota (1 GiB by default).
@@ -245,6 +246,7 @@ The durable workflow is:
 PendingScan -> Scanning -> Clean
                         -> Infected
                         -> ScanFailed -> PendingScan (bounded retry)
+                        -> PendingScan (ClamAV was not reachable; no attempt is counted)
 
 PendingScan / Scanning / Clean / Infected / ScanFailed -> Deleted
 ```
@@ -254,6 +256,14 @@ finishes it after the restart, without a new scan. Infected bytes are deleted wh
 safe database metadata remains. Retryable failures remain quarantined; exhausted or
 non-retryable failures remain unavailable. Stale `Scanning` claims are recovered
 after a restart.
+
+Before each scan the worker checks that ClamAV answers. While it does not, for example during a restart
+or while it loads new signatures, files wait in quarantine without using up an attempt, and nothing is
+downloadable. After an outage of any length they get their real result without a new upload. As soon as
+content may have been sent, everything counts as an attempt: a lost connection, a timeout, or an unknown
+answer. So a file that crashes ClamAV ends as `ScanFailed` after three attempts, and the others are
+scanned. Files that already ended as `ScanFailed` are not scanned again. See
+[During a ClamAV outage](docs/deployment.md#during-a-clamav-outage).
 
 ### Storage quotas
 

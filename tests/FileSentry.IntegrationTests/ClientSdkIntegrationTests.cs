@@ -176,6 +176,8 @@ public sealed class ClientSdkIntegrationTests(AuthenticationApiFactory factory)
 
     private sealed class AlwaysCleanClamAvClient : IClamAvClient
     {
+        public Task<bool> PingAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+
         public async Task<ClamAvScanResult> ScanAsync(
             Stream content,
             CancellationToken cancellationToken)

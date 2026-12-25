@@ -911,6 +911,8 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
 
         public long BytesRead { get; private set; }
 
+        public Task<bool> PingAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+
         public async Task<ClamAvScanResult> ScanAsync(Stream content, CancellationToken cancellationToken)
         {
             Calls++;

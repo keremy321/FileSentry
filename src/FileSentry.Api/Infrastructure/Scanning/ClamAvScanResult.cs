@@ -9,6 +9,10 @@ public sealed record ClamAvScanResult(
     string? DetectionName = null,
     string? ScannerVersion = null)
 {
+    // False only if the connection failed before any content was sent, because the file cannot be the
+    // cause then.
+    public bool CountsAsAttempt { get; init; } = true;
+
     public static ClamAvScanResult Clean() => new(ScanAttemptResult.Clean);
 
     public static ClamAvScanResult Infected(string detectionName) => new(
@@ -21,4 +25,7 @@ public sealed record ClamAvScanResult(
             ScanAttemptResult.Failed,
             failureCode,
             isRetryable);
+
+    public static ClamAvScanResult NotReached(ScanFailureCode failureCode) =>
+        Failed(failureCode, isRetryable: true) with { CountsAsAttempt = false };
 }

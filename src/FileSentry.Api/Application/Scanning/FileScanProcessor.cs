@@ -9,6 +9,7 @@ namespace FileSentry.Api.Application.Scanning;
 public sealed class FileScanProcessor(
     FileScanWorkflowService workflow,
     IClamAvClient clamAvClient,
+    ClamAvAvailability availability,
     StoragePathProvider storagePaths,
     IOptions<ClamAvOptions> clamAvOptions,
     ILogger<FileScanProcessor> logger)
@@ -18,6 +19,11 @@ public sealed class FileScanProcessor(
 
     public async Task<bool> ProcessNextAsync(CancellationToken cancellationToken)
     {
+        if (!await CanClaimAsync(cancellationToken))
+        {
+            return false;
+        }
+
         FileScanJob? job = await workflow.TryClaimNextAsync(cancellationToken);
         if (job is null)
         {
@@ -52,6 +58,11 @@ public sealed class FileScanProcessor(
             else
             {
                 result = await clamAvClient.ScanAsync(content, cancellationToken);
+                if (result.CountsAsAttempt)
+                {
+                    availability.ReportConnected();
+                }
+
                 if (result.Result is not (
                         ScanAttemptResult.Clean
                         or ScanAttemptResult.Infected
@@ -81,17 +92,40 @@ public sealed class FileScanProcessor(
         }
         catch (Exception exception)
         {
+            // The message could carry a path or content, so only the type and code are logged.
             logger.LogError(
-                exception,
-                "Unexpected scanner failure for file record {FileRecordId}.",
-                job.FileRecordId);
+                "Unexpected scanner failure for file record {FileRecordId} ({ExceptionType}, error {ErrorCode}).",
+                job.FileRecordId,
+                exception.GetType().Name,
+                exception.HResult);
             result = ClamAvScanResult.Failed(
                 ScanFailureCode.Unknown,
                 isRetryable: true);
         }
 
+        if (result is { Result: ScanAttemptResult.Failed, CountsAsAttempt: false })
+        {
+            availability.ReportConnectionFailed();
+            await workflow.ReleaseClaimAsync(job, result.FailureCode);
+            return false;
+        }
+
         await workflow.CompleteAndFinalizeAsync(job, result, cancellationToken);
         return true;
+    }
+
+    // ClamAV must have answered directly before a file is claimed. While it does not answer, files keep
+    // their status and use up no attempt. An idle worker only makes the regular check.
+    private async Task<bool> CanClaimAsync(CancellationToken cancellationToken)
+    {
+        if (availability.NextCheckIn > TimeSpan.Zero
+            && (availability.LastCheck is not { IsAvailable: true }
+                || !await workflow.HasClaimableFileAsync(cancellationToken)))
+        {
+            return false;
+        }
+
+        return await availability.CheckAsync(cancellationToken);
     }
 
     // An unreadable or unsafe file is retried within the bounded scan attempts, because the cause

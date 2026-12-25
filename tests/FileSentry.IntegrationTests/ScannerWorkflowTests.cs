@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
@@ -92,7 +90,7 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
     }
 
     [Fact]
-    public async Task ProcessNext_ClamAvUnavailable_IsScanFailedAndNeverClean()
+    public async Task ProcessNext_LostConnectionDuringScan_IsScanFailedAndNeverClean()
     {
         Guid fileRecordId = await CreatePendingFileAsync("quarantined"u8.ToArray());
         var scanner = new QueueClamAvClient(ClamAvScanResult.Failed(
@@ -126,34 +124,6 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
         timeProvider.Advance(TimeSpan.FromSeconds(10));
         await harness.Processor.PrepareDurableWorkAsync(default);
         await harness.Processor.ProcessNextAsync(default);
-    }
-
-    [Fact]
-    public async Task ProcessNext_RealTransportUnavailable_PersistsFailureAndNeverClean()
-    {
-        Guid fileRecordId = await CreatePendingFileAsync("outage content"u8.ToArray());
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        int unavailablePort = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        ClamAvOptions clamAvOptions = CreateClamAvOptions();
-        clamAvOptions.Host = IPAddress.Loopback.ToString();
-        clamAvOptions.Port = unavailablePort;
-        var scanner = new ClamAvClient(Options.Create(clamAvOptions));
-        ScannerWorkerOptions workerOptions = CreateWorkerOptions();
-        workerOptions.MaximumAttempts = 1;
-        using ProcessorHarness harness = CreateHarness(scanner, workerOptions: workerOptions);
-
-        Assert.True(await harness.Processor.ProcessNextAsync(default));
-
-        (FileRecord record, List<ScanAttempt> attempts) = await LoadRecordAsync(fileRecordId);
-        Assert.Equal(FileRecordStatus.ScanFailed, record.Status);
-        Assert.NotEqual(FileRecordStatus.Clean, record.Status);
-        Assert.Equal(FileStorageState.Quarantine, record.StorageState);
-        Assert.Equal(ScanFailureCode.ScannerUnavailable, record.LastScanFailureCode);
-        Assert.Null(record.NextScanAttemptAtUtc);
-        ScanAttempt attempt = Assert.Single(attempts);
-        Assert.Equal(ScanFailureCode.ScannerUnavailable, attempt.FailureCode);
     }
 
     [Fact]
@@ -353,6 +323,11 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
         var processor = new FileScanProcessor(
             workflow,
             scanner,
+            new ClamAvAvailability(
+                scanner,
+                effectiveTimeProvider,
+                new RepeatedWarningFilter(effectiveTimeProvider),
+                NullLogger<ClamAvAvailability>.Instance),
             storagePaths,
             Options.Create(CreateClamAvOptions()),
             NullLogger<FileScanProcessor>.Instance);
@@ -455,6 +430,8 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
     {
         private readonly Queue<ClamAvScanResult> _results = new(results);
         private ClamAvScanResult? _lastResult;
+
+        public Task<bool> PingAsync(CancellationToken cancellationToken) => Task.FromResult(true);
 
         public async Task<ClamAvScanResult> ScanAsync(
             Stream content,
