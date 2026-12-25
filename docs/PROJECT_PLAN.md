@@ -340,8 +340,10 @@ Follow-ups (several are now issues of v1.2.0):
   error that another process saw first. Not expected on the supported filesystems.
 - Show the paging parameters and error responses in the development OpenAPI document.
 - Add optional, operator-approved repair of misplaced or unpromoted copies.
-- Add maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
-  and directory-handle-relative deletion.
+- Add a time limit for a maintenance run (#81), a volume-identity check (#82), and
+  directory-handle-relative deletion.
+- Accept a clean answer of ClamAV only after the complete file was sent. The real clamd answers only then, so this
+  is an additional protection.
 - Bind the PostgreSQL containers of the integration tests to loopback, like the ClamAV container.
   Testcontainers publishes ports on all interfaces of the test machine by default.
 
