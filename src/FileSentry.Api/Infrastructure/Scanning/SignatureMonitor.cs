@@ -22,6 +22,8 @@ public sealed class SignatureMonitor(
 
     public static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(1);
 
+    private long? _unansweredSince;
+
     public BackgroundSample<ClamAvSignatures> Signatures { get; } =
         new(timeProvider, CheckInterval + TimeSpan.FromMinutes(10));
 
@@ -66,13 +68,23 @@ public sealed class SignatureMonitor(
             Signatures.Succeed(signatures, timestamp);
         }
 
+        int warningDays = options.Value.SignatureWarningDays;
         if (answer is null)
         {
-            // Not logged here. The scanner worker reports a ClamAV that does not answer.
+            // Not logged at once, because ClamAV can still be starting. The scanner worker reports a
+            // ClamAV that is down, but not one that scans and only fails to name its version.
+            _unansweredSince ??= timestamp;
+            if (warningDays != 0 && timeProvider.GetElapsedTime(_unansweredSince.Value) >= CheckInterval)
+            {
+                _unansweredSince = timeProvider.GetTimestamp();
+                logger.LogWarning(
+                    "The age of the virus signatures is unknown, because ClamAV has not named their version for an hour.");
+            }
+
             return RetryInterval;
         }
 
-        int warningDays = options.Value.SignatureWarningDays;
+        _unansweredSince = null;
         if (warningDays == 0)
         {
             return CheckInterval;

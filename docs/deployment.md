@@ -251,7 +251,8 @@ curl --fail http://127.0.0.1:8080/health/ready
 - **Age of the virus signatures.** Old signatures weaken every scan, but they change neither readiness nor
   scan results. The API asks ClamAV once per hour, also without metrics, and logs `The virus signatures are ...
   days old` if they are older than 7 days. It logs `The age of the virus signatures is unknown` if ClamAV
-  names no valid date, for example because the daily signatures are missing. This prints the version and date:
+  names no valid date, for example because the daily signatures are missing, or no version for an hour. This
+  prints the version and date:
 
   ```bash
   docker compose exec clamav freshclam --version

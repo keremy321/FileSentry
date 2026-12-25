@@ -105,6 +105,51 @@ public sealed class SignatureMonitorTests : IDisposable
         Assert.Empty(_logger.Warnings);
     }
 
+    [Theory]
+    [InlineData(7, 2)]
+    [InlineData(0, 0)]
+    public async Task MissingAnswers_AreWarnedAboutOncePerHour(int limit, int expected)
+    {
+        _options.SignatureWarningDays = limit;
+        _server.Answer = [];
+        for (int minute = 0; minute < 60; minute++)
+        {
+            await _monitor.CheckAsync(default);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.Empty(_logger.Warnings);
+        for (int minute = 0; minute < 61; minute++)
+        {
+            await _monitor.CheckAsync(default);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.Equal(expected, _logger.Warnings.Count);
+        Assert.All(_logger.Warnings, warning => Assert.Equal(
+            "The age of the virus signatures is unknown, because ClamAV has not named their version for an hour.",
+            warning));
+
+        // An answer starts the hour again.
+        _server.Answer = Encoding.ASCII.GetBytes(OneDayOld + "\0");
+        await _monitor.CheckAsync(default);
+        _server.Answer = [];
+        await _monitor.CheckAsync(default);
+        _time.Advance(TimeSpan.FromMinutes(59));
+        await _monitor.CheckAsync(default);
+        Assert.Equal(expected, _logger.Warnings.Count);
+    }
+
+    [Fact]
+    public async Task UnexpectedException_CountsAsNoAnswer()
+    {
+        // The client cannot create a timeout from this. Outside of tests, the validation rejects it.
+        _options.TimeoutSeconds = -5;
+
+        Assert.Equal(TimeSpan.FromMinutes(1), await _monitor.CheckAsync(default));
+        Assert.Null(_monitor.Signatures.Value);
+    }
+
     [Fact]
     public async Task Checks_RunOncePerHour_AndSoonerWhileClamAvDoesNotAnswer()
     {
