@@ -384,6 +384,12 @@ builder.Services
                 .Metadata.GetMetadata<EnableRateLimitingAttribute>()?
                 .PolicyName;
             bool isUpload = policyName == UploadRateLimitOptions.PolicyName;
+            if (isUpload)
+            {
+                context.HttpContext.RequestServices.GetService<UploadMeasurement>()?.End(
+                    UploadOutcome.FromErrorCode("UPLOAD_RATE_LIMITED"));
+            }
+
             await Results.Problem(
                     statusCode: StatusCodes.Status429TooManyRequests,
                     title: isUpload
@@ -435,6 +441,10 @@ if (exportsMetrics)
 {
     // Before the other services, so that it stops after them and sends their last values.
     builder.Services.AddHostedService<MetricExportService>();
+    builder.Services.AddScoped<UploadMeasurement>();
+    builder.Services.AddSingleton<UploadMetrics>();
+    builder.Services.AddSingleton<StorageSpaceSampler>();
+    builder.Services.AddHostedService(services => services.GetRequiredService<StorageSpaceSampler>());
 }
 
 builder.Services.AddHostedService<FileScannerBackgroundService>();
@@ -514,6 +524,11 @@ app.UseHttpsRedirection();
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
+if (exportsMetrics)
+{
+    app.UseMiddleware<UploadMetricsMiddleware>();
+}
+
 app.UseRateLimiter();
 
 app.MapControllers();

@@ -19,7 +19,8 @@ public sealed class FilesController(
     FileIngestionService ingestionService,
     FileAccessService accessService,
     StorageQuotaService quotaService,
-    ILogger<FilesController> logger) : ControllerBase
+    ILogger<FilesController> logger,
+    UploadMeasurement? measurement = null) : ControllerBase
 {
     [HttpGet]
     [ProducesResponseType<IReadOnlyList<FileMetadataResponse>>(StatusCodes.Status200OK)]
@@ -158,19 +159,21 @@ public sealed class FilesController(
             return Unauthorized();
         }
 
+        var body = new CancelableBodyStream(Request.BodyReader);
         try
         {
             FileUploadResponse response = await ingestionService.IngestAsync(
-                new CancelableBodyStream(Request.BodyReader),
+                body,
                 Request.ContentType,
                 ownerId,
                 HttpContext.TraceIdentifier,
                 cancellationToken);
+            measurement?.Accept(response.SizeBytes);
             return Accepted(response);
         }
         catch (FileIngestionException exception)
         {
-            return UploadProblem(exception);
+            return UploadProblem(exception, body);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -189,7 +192,7 @@ public sealed class FilesController(
                 StatusCodes.Status500InternalServerError,
                 "UPLOAD_FAILED",
                 "Upload failed",
-                "The file could not be accepted safely."));
+                "The file could not be accepted safely."), body);
         }
     }
 
@@ -218,8 +221,11 @@ public sealed class FilesController(
         return result;
     }
 
-    private ObjectResult UploadProblem(FileIngestionException exception)
+    private ObjectResult UploadProblem(FileIngestionException exception, CancelableBodyStream body)
     {
+        measurement?.End(body.ConnectionLost
+            ? UploadOutcome.Canceled
+            : UploadOutcome.FromErrorCode(exception.Code));
         if (exception.RetryAfterSeconds is int retryAfterSeconds)
         {
             Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
