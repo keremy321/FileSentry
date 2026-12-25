@@ -11,6 +11,9 @@ its issue, preserves the security invariants in `AGENTS.md`, passed an independe
 required checks are green. All other rules in `AGENTS.md` still apply, such as merging one at a time.
 Tags, releases, and publishing always need the owner.
 
+Merged so far (2026-12-25): #71, #72, #73, #74, #79, #80, and #85. The issues and the pull requests on GitHub
+have the current state.
+
 ## Where the work is defined
 
 Each task is a GitHub issue in
@@ -27,12 +30,16 @@ file does not repeat them.
 - Metrics are sent only over OTLP and only if the operator sets an endpoint. There is no `/metrics`
   endpoint and no new mandatory service. Grafana is never required.
 - `/health/ready` keeps its meaning when a worker is stuck. Metrics, alerts, and a log warning report it.
-- The scan backlog is limited by default, at first to 1,000 waiting files.
+- The scan backlog is limited to 1,000 waiting files by default. The benchmark of #74 supports this number.
+  Uploads may be slower in the last 100 places before the limit, because the limit is exact.
 - Files wait while ClamAV is unavailable. Everything that a file itself can cause still counts as an
   attempt.
 - With a wrong or uncertain storage volume, the API does not start. If this is found while it runs, all
   file operations and maintenance stop until a check succeeds. Nothing is served or deleted.
-- The default deployment must stay within resource budgets that are compared with v1.1.0.
+- The default deployment must stay within the resource budgets in `docs/performance.md`, which are compared
+  with v1.1.0. A change that can use more memory, CPU time, or time per file needs a measurement.
+- `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in
+  `MetricAllowList`.
 - Only #82 may add an EF Core migration.
 
 ## Decisions from v1.1.0 that still apply

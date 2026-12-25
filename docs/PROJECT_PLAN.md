@@ -310,7 +310,11 @@ Accepted or unverified risks:
   or with a disk that really fills during a copy. Areas on overlayfs and on a volume can
   share a disk without being detected.
 - .NET clients that are still sending when an upload is rejected early often get
-  `HttpRequestException` instead of the `408`, `429`, or `507` response.
+  `HttpRequestException` instead of the `408`, `429`, `503`, or `507` response.
+- One owner can use up the scan backlog for all others, because the limit has no share per owner.
+- With many uploads at once, the last 100 places before the backlog limit are slower, because uploads commit
+  one after the other there.
+- With 10,000 or more expired temp files that always fail, only every second maintenance run may remove some.
 - An upload whose commit outcome is `Unknown` returns `500` even if it was committed. The
   file is then listed and charged.
 - A crash after failed-scan bytes are removed but before the commit leaves the record
@@ -332,16 +336,14 @@ Follow-ups (several are now issues of v1.2.0):
 
 - Check for new ClamAV versions by hand. Dependabot refreshes the pinned digest but cannot
   propose a new `_base` version.
-- If clean storage is read-only while a clean-scanned file is moved, the move uses up the scan
-  attempts and can end as `ScanFailed`. Nothing is lost or served, but waiting would be better.
 - Open a storage directory before a file gets its name in it, so that its flush also reports an
   error that another process saw first. Not expected on the supported filesystems.
 - Show the paging parameters and error responses in the development OpenAPI document.
 - Add optional, operator-approved repair of misplaced or unpromoted copies.
 - Add maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
   and directory-handle-relative deletion.
-- Add keyset paging for temp retention, so old temp files that stay locked cannot delay
-  newer ones.
+- Bind the PostgreSQL containers of the integration tests to loopback, like the ClamAV container.
+  Testcontainers publishes ports on all interfaces of the test machine by default.
 
 ## Future enhancements
 

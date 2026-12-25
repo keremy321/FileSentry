@@ -29,7 +29,8 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; Dependabot |
+| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark; Dependabot |
+| Metrics | OpenTelemetry SDK, OTLP only, off by default |
 | Distribution | API image on GHCR and client preview on nuget.org, published by workflows behind the owner's approval |
 
 ## Repository layout
@@ -39,7 +40,7 @@ FileSentry/
 |-- .github/
 |   |-- dependabot.yml
 |   |-- scripts/          (audit and scan gates, container and client release checks)
-|   `-- workflows/        (CI, scans, upgrade test, container and client release)
+|   `-- workflows/        (CI, scans, upgrade test, benchmark, container and client release)
 |-- deploy/
 |   |-- .env.example
 |   |-- docker-compose.yml
@@ -51,6 +52,8 @@ FileSentry/
 |   |-- backup-restore.md
 |   |-- demo.md
 |   |-- deployment.md
+|   |-- metrics.md
+|   |-- performance.md
 |   |-- PROJECT_PLAN.md
 |   |-- release-notes/
 |   |-- releasing.md
@@ -60,7 +63,7 @@ FileSentry/
 |-- examples/
 |   |-- FileSentry.AspNetExample/
 |   `-- FileSentry.ConsoleExample/
-|-- scripts/              (clean installation, upgrade, and restore tests)
+|-- scripts/              (clean installation, upgrade, and restore tests, benchmark)
 |-- src/FileSentry.Api/
 |-- src/FileSentry.Client/
 |-- tests/
@@ -115,7 +118,15 @@ authoritative.
 The in-process background worker claims eligible rows with PostgreSQL locking,
 streams quarantine bytes to ClamAV, records attempts, promotes clean files, deletes
 infected bytes, retries bounded transient failures, and recovers stale scanning jobs
-after a crash.
+after a crash. A clean-scanned file waits without using an attempt while storage as a whole
+cannot be used, for example because it is read-only.
+
+### Metrics export
+
+`MetricExportService` sends metrics to an OTLP collector on a background thread of the SDK. It is registered
+only if `Telemetry:Endpoint` is set. `MetricAllowList` is the only place that decides which metrics and
+attributes leave the API, and `FileSentryMeter` holds the meter for own metrics. Each area adds its instruments in a
+class of its own. `docs/metrics.md` is the contract. No metric influences a decision about a file.
 
 ### Storage maintenance
 
@@ -197,7 +208,8 @@ uploads are partitioned by authenticated user ID, and authentication by client a
 (IPv6 per /64). Forwarded addresses count only from proxies listed in `TrustedProxies`. Each owner may also have only a few
 unfinished uploads at once (`429 UPLOAD_CONCURRENCY_LIMITED`), and each upload body has a
 total time limit (`408 UPLOAD_TIMEOUT`). Uploads that do not fit the server-wide capacity
-limit get `507 STORAGE_CAPACITY_EXCEEDED`.
+limit get `507 STORAGE_CAPACITY_EXCEEDED`. While too many files wait for a scan, uploads get
+`503 SCAN_BACKLOG_FULL` with `Retry-After`.
 
 Paging is opt-in. A request without `limit` and `cursor` returns the full list as before,
 and the next cursor is returned in the `X-Next-Cursor` header.
@@ -221,7 +233,7 @@ The checked-in migrations are:
 6. `AddOwnerStorageQuotaIndex`;
 7. `AddFileListPagingIndex`.
 
-Storage reconciliation, retention, and the capacity limit added no migration. The audit types
+Storage reconciliation, retention, the capacity limit, and the backlog limit added no migration. The audit types
 `OrphanedStorageRemoved` (7), `FailedScanRetentionDeleted` (8), and
 `DeletedRecordPurged` (9) are stored by name in the existing string column.
 
@@ -251,7 +263,7 @@ configured stable passwordless service owner before starting the API.
 12. File records are inserted only by ingestion, while it holds the per-file
     advisory lock `StorageLockKeys.GetFileKey(id)` and before any bytes for `id`
     exist. Lock order is owner, then total capacity (only when the total cap is on),
-    then file. Maintenance never blocks: it uses
+    then file, then scan backlog (unless that limit is off). Maintenance never blocks: it uses
     try-locks and `SKIP LOCKED`.
 13. Live temp uploads are protected for their whole lifetime by the in-process
     `ActiveUploadRegistry` and a shared lease handle. Modification time alone never
@@ -284,11 +296,18 @@ configured stable passwordless service owner before starting the API.
     locks, and flushing.
 21. Forwarded headers are ignored unless the sender is a configured proxy, and the API does
     not start with `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`.
+22. The scan backlog of all owners is limited, with the authoritative count at the commit. Far below
+    the limit, uploads share the advisory lock. In the last `max_connections` places the lock is
+    exclusive, so the limit is exact. An upload never waits for the exclusive lock while it holds the
+    shared one. A count that fails rejects the upload.
+23. Metrics never contain names, IDs, addresses, paths, hashes, or free text. The export ignores proxies,
+    redirects, and the `OTEL_*` variables, and never logs the headers.
 
 ## Current verified state
 
 The latest release is v1.1.0 of 2026-12-24, built from commit `241d19a`. It contains everything
-described here. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
+described here except the first parts of v1.2.0 on `main`: the metrics export with the metrics of the platform,
+the backlog limit, waiting while storage cannot be used, and fair cleanup of temp files. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
 supply-chain work, and storage reconciliation and retention implement infrastructure
 health, Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,
