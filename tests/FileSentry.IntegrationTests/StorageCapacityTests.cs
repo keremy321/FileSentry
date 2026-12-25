@@ -22,6 +22,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using static FileSentry.IntegrationTests.StorageMaintenanceTestContext;
@@ -683,6 +684,164 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
             (await _context.UploadAsync(client, ownerId, SizedPdf(1024))).StatusCode);
     }
 
+    [Fact]
+    public async Task TotalCap_CanceledUpload_LeavesTheListingRunning_ForTheNextUpload()
+    {
+        WriteFile(_context.QuarantinePath(Guid.NewGuid()), 1024);
+        int listings = 0;
+        CommandPauseInterceptor listing = PauseListing(() => listings++);
+        using WebApplicationFactory<Program> host = CreateHost(
+            SimulatedDisk.Shared(long.MaxValue), 100 * MiB, interceptors: listing);
+        using HttpClient client = _context.CreateClient(host);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        try
+        {
+            using var cancellation = new CancellationTokenSource();
+            Task canceled = ReserveAsync(host, cancellation.Token);
+            await listing.Gate.WaitUntilReachedAsync();
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
+            Assert.Equal(0, Guard(host).ReservedBytes);
+
+            // Two more uploads wait for the same listing.
+            Task<HttpResponseMessage>[] uploads =
+                [.. Enumerable.Range(0, 2).Select(_ => _context.UploadAsync(client, ownerId, SizedPdf(1024)))];
+            await WaitUntilAsync(
+                () => Guard(host).ReservedBytes == 2 * UploadReservation,
+                "both uploads wait");
+            listing.Gate.Release();
+
+            Assert.All(
+                await Task.WhenAll(uploads),
+                response => Assert.Equal(HttpStatusCode.Accepted, response.StatusCode));
+        }
+        finally
+        {
+            listing.Gate.Release();
+        }
+
+        Assert.Equal(1, listings);
+        Assert.Equal(1024, Guard(host).Uncharged.CurrentBytes);
+    }
+
+    [Fact]
+    public async Task TotalCap_HoldsForUploadsThatWaitedForTheListing()
+    {
+        // The leftovers and what is added during the listing leave room for two of the uploads.
+        const long cap = 80 * MiB;
+        const long leftover = 11 * MiB;
+        const int uploadSize = (int)(9 * MiB);
+        WriteFile(_context.QuarantinePath(Guid.NewGuid()), leftover);
+        CommandPauseInterceptor listing = PauseListing();
+        using WebApplicationFactory<Program> host = CreateHost(
+            SimulatedDisk.Shared(long.MaxValue), cap, interceptors: listing);
+        using HttpClient client = _context.CreateClient(host);
+        Guid[] owners = await CreateOwnersAsync(4);
+        try
+        {
+            Task<HttpResponseMessage>[] uploads =
+                [.. owners.Select(owner => _context.UploadAsync(client, owner, SizedPdf(uploadSize)))];
+            await listing.Gate.WaitUntilReachedAsync();
+            await WaitUntilAsync(
+                () => Guard(host).ReservedBytes == owners.Length * UploadReservation,
+                "all uploads wait");
+            Guard(host).Uncharged.Add(leftover);
+            // A file that another process commits during the listing.
+            await SeedChargedBytesAsync(30 * MiB);
+            listing.Gate.Release();
+
+            await AssertAcceptedOrRejectedAsync(await Task.WhenAll(uploads));
+            // One after the other, until the limit is reached.
+            HttpResponseMessage response;
+            do
+            {
+                response = await _context.UploadAsync(client, owners[0], SizedPdf(uploadSize));
+            }
+            while (response.StatusCode == HttpStatusCode.Accepted);
+            await AssertCapacityProblemAsync(response);
+        }
+        finally
+        {
+            listing.Gate.Release();
+        }
+
+        long charged = await GetTotalChargedBytesAsync();
+        Assert.Equal(2 * leftover, Guard(host).Uncharged.CurrentBytes);
+        Assert.InRange(charged + 2 * leftover, cap - UploadReservation, cap);
+        Assert.Equal(0, Guard(host).ReservedBytes);
+    }
+
+    [Fact]
+    public async Task TotalCap_StorageReplacedDuringTheListing_RejectsTheUpload_AndForgetsTheResult()
+    {
+        WriteFile(_context.QuarantinePath(Guid.NewGuid()), 1024);
+        CommandPauseInterceptor listing = PauseListing();
+        using WebApplicationFactory<Program> host = CreateHost(
+            SimulatedDisk.Shared(long.MaxValue), 100 * MiB, interceptors: listing);
+        using HttpClient client = _context.CreateClient(host);
+        Guid ownerId = await _context.CreateOwnerAsync();
+        string marker = Path.Combine(factory.CleanRootPath, StorageMarker.FileName);
+        string hidden = Path.Combine(factory.StorageRootPath, "hidden-marker");
+        try
+        {
+            Task<HttpResponseMessage> upload = _context.UploadAsync(client, ownerId, SizedPdf(1024));
+            await listing.Gate.WaitUntilReachedAsync();
+            File.Move(marker, hidden);
+            listing.Gate.Release();
+            await AssertCapacityProblemAsync(await upload);
+        }
+        finally
+        {
+            listing.Gate.Release();
+            if (File.Exists(hidden))
+            {
+                File.Move(hidden, marker);
+            }
+        }
+
+        // The wrong result was not kept.
+        Assert.Equal(0, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(
+            HttpStatusCode.Accepted,
+            (await _context.UploadAsync(client, ownerId, SizedPdf(1024))).StatusCode);
+        Assert.Equal(1024, Guard(host).Uncharged.CurrentBytes);
+    }
+
+    [Fact]
+    public async Task TotalCap_StoppingTheApi_EndsTheListing_BeforeItsServicesAreGone()
+    {
+        WriteFile(_context.QuarantinePath(Guid.NewGuid()), 1024);
+        CommandPauseInterceptor listing = PauseListing();
+        using WebApplicationFactory<Program> host = CreateHost(
+            SimulatedDisk.Shared(long.MaxValue), 100 * MiB, interceptors: listing);
+        var measurement = host.Services.GetRequiredService<UnchargedStorageMeasurement>();
+        // The host stops these in the opposite order and waits for each. So the listing ends before the lock is released.
+        List<IHostedService> hosted = [.. host.Services.GetServices<IHostedService>()];
+        Assert.InRange(hosted.IndexOf(measurement), hosted.FindIndex(service => service is StorageUseLock) + 1, hosted.Count);
+        // The host disposes its services when it has stopped.
+        StorageCapacityGuard guard = Guard(host);
+        try
+        {
+            Task upload = ReserveAsync(host, default);
+            await listing.Gate.WaitUntilReachedAsync();
+            host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+
+            Task stop = measurement.StopAsync(default);
+            Assert.False(stop.IsCompleted);
+            listing.Gate.Release();
+            await stop.WaitAsync(TimeSpan.FromSeconds(20));
+
+            FileIngestionException rejected = await Assert.ThrowsAsync<FileIngestionException>(() => upload);
+            Assert.Equal(CapacityExceededCode, rejected.Code);
+            Assert.Equal(0, guard.Uncharged.CurrentBytes);
+            Assert.Equal(0, guard.ReservedBytes);
+        }
+        finally
+        {
+            listing.Gate.Release();
+        }
+    }
+
     // ------------------------------------------------------------------ other operations
 
     [Fact]
@@ -1195,6 +1354,26 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
                     options.AddInterceptors(interceptors));
             });
         });
+
+    // Pauses the listing of the stored files when it looks up their records.
+    private static CommandPauseInterceptor PauseListing(Action? onListing = null) => new(command =>
+    {
+        bool matches = command.CommandText.Contains("\"StorageName\" = ANY", StringComparison.Ordinal);
+        if (matches)
+        {
+            onListing?.Invoke();
+        }
+
+        return matches;
+    });
+
+    private static async Task ReserveAsync(WebApplicationFactory<Program> host, CancellationToken cancellationToken)
+    {
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        using StorageCapacityGuard.Reservation reservation = await scope.ServiceProvider
+            .GetRequiredService<StorageCapacityService>()
+            .ReserveUploadAsync("correlation", cancellationToken);
+    }
 
     private static StorageCapacityGuard Guard(WebApplicationFactory<Program> host) =>
         host.Services.GetRequiredService<StorageCapacityGuard>();

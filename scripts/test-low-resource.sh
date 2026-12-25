@@ -69,18 +69,7 @@ create_load_file() {
   case $(($1 % 4)) in
     0) { printf '\x89PNG\r\n\x1a\n'; head --bytes=$((8 * 1024 * 1024)) /dev/urandom; } > "$2.png" && REPLY="$2.png" ;;
     1)
-      python3 -I - "$2.docx" << 'PYTHON'
-import os, sys, zipfile
-types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
-relationships = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
-document = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>'
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as file:
-    file.writestr("[Content_Types].xml", types)
-    file.writestr("_rels/.rels", relationships)
-    file.writestr("word/document.xml", document)
-    for number in range(5):
-        file.writestr(f"word/media/{number}.txt", os.urandom(1000).hex() * 10000)
-PYTHON
+      create_docx "$2.docx" 5
       REPLY="$2.docx"
       ;;
     *) { printf '\x89PNG\r\n\x1a\n'; head --bytes=100000 /dev/urandom; } > "$2.png" && REPLY="$2.png" ;;

@@ -152,8 +152,9 @@ through owner-protected endpoints.
 - a worker that uploads wake, with fewer queries while idle and per file, and a log warning if a worker hangs;
 - a time limit for maintenance runs, which continue later, and fair cleanup of temp files;
 - resource budgets compared with v1.1.0 with a repeatable benchmark, and an optional profile for servers with less memory;
-- TODO #83: failure tests of the complete stack;
-- TODO #84: measurement of a large installation.
+- tests that break a complete stack in 11 ways while it works;
+- a measurement with 1 million files, which confirmed the defaults;
+- a listing for the total limit that continues when the client of an upload stops waiting.
 
 ## Architecture and trust boundaries
 
@@ -243,7 +244,7 @@ grows.
 
 ### After v1.1.0
 
-- v1.2.0 Observability & Reliability, in issues #71 to #90. Everything [above](#v120-not-released-yet) is merged except #83 and #84. The
+- v1.2.0 Observability & Reliability, in issues #71 to #90. Everything [above](#v120-not-released-yet) is merged. The
   release itself is #90.
 - v1.3.0: tracing (#91), if operating v1.2.0 shows a need for it.
 - Later, if users ask: a Python SDK, webhooks, more integration examples, and YARA or
@@ -311,7 +312,7 @@ These come from the storage maintenance and v1.1.0 core work. See the
 Accepted or unverified risks:
 
 - Storage maintenance was not exercised on network filesystems, on Windows, during a real
-  PostgreSQL failover, or with millions of entries. On Windows, expired temp files are
+  PostgreSQL failover, or with more than 2 million files. On Windows, expired temp files are
   not reclaimed.
 - Uncharged leftovers from unresolved rolled-back uploads stay until an `Enforce` run
   removes them. They count toward the optional total cap, and the free-space minimum still
@@ -320,7 +321,7 @@ Accepted or unverified risks:
   hold more reserved space for a few minutes at a time.
 - The total cap does not count deleted files that a running download still holds open.
 - Shared free space was not verified on real Btrfs, ZFS, or bcachefs, on non-Linux hosts,
-  or with a disk that really fills during a copy. Areas on overlayfs and on a volume can
+  or with a real disk that fills during a copy; the failure tests do that in memory (tmpfs). Areas on overlayfs and on a volume can
   share a disk without being detected.
 - .NET clients that are still sending when an upload is rejected early often get
   `HttpRequestException` instead of the `408`, `429`, `503`, or `507` response.
@@ -351,6 +352,12 @@ Accepted or unverified risks:
 
 Follow-ups:
 
+- #118: answer requests with a service key with an error code while PostgreSQL is down, and count such uploads.
+- #122: stream the file list without `limit`, whose memory grows with the number of files.
+- #123: faster storage maintenance above 1.6 million files.
+- #124: uploads that do not become slower with very many files of an owner, or with a total limit.
+- #125: indexes for two queries of the scanner. This needs a migration.
+- #128: drop the listing for the total limit if storage was lost meanwhile.
 - Check for new ClamAV versions by hand. Dependabot refreshes the pinned digest but cannot
   propose a new `_base` version.
 - Open a storage directory before a file gets its name in it, so that its flush also reports an

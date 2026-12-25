@@ -28,6 +28,7 @@ variables such as `OTEL_METRICS_EXEMPLAR_FILTER` and `OTEL_RESOURCE_ATTRIBUTES` 
 
 **Resource attributes** are only `service.name` (`filesentry-api`), `service.version`, and the three `telemetry.sdk.*`
 values. There is no host name and no instance ID, because only one API process runs per installation.
+The SDK adds a fixed schema URL, such as `https://opentelemetry.io/schemas/1.45.0`.
 
 **Missing is not zero.** A value that could not be measured is not reported. The last good value is never repeated as if it
 were new.
@@ -281,6 +282,8 @@ listed attributes are kept.
 
 - `http.route` is the template from our code, such as `api/v1/files/{fileId:guid}`, never the real path. Requests without a
   known route have no such attribute. ASP.NET Core reports unknown methods as `_OTHER`.
+- The other values are fixed too: the names of our rate limit policies, HTTP status codes, and constants of .NET, ASP.NET Core,
+  and Npgsql, such as `gen0`, `idle`, or `acquired`.
 - Npgsql adds the database host, port, and pool name. They are removed, and the pool also gets a fixed name, because its
   default name is the connection string without the password.
 - The limit is 500 series for `http.server.request.duration` and 50 for every other metric. If a metric ever reaches its

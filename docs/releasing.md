@@ -41,7 +41,8 @@ Do this before the first candidate:
    updates** and **Restrict deletions**, so that a version tag cannot move.
 3. In the ruleset of `main`, **never make a job of `upgrade.yml` or `monitoring.yml` a required check**, for example
    `Upgrade from v1.1.0`. On pull requests these workflows run only for certain files. GitHub would wait forever for the check on
-   all others, so they could not be merged. The release requires these jobs instead, as described below.
+   all others, so they could not be merged. `stack-failures.yml` never runs for pull requests. The release requires the jobs of all
+   three workflows instead, as described below.
 
 No secrets are needed. The workflows use only the `GITHUB_TOKEN` of the run.
 
@@ -58,13 +59,14 @@ git fetch origin
 commit="$(git rev-parse origin/main)"
 ```
 
-CI, the security scans, and CodeQL run on `main` by themselves. Start the upgrade, restore, and storage tests and the
-monitoring test yourself and wait for them, because a candidate needs them too. The CodeQL and Trivy results of the
+CI, the security scans, and CodeQL run on `main` by themselves. Start the upgrade, restore, and storage tests, the
+monitoring test, and the failure tests yourself and wait for them, because a candidate needs them too. The CodeQL and Trivy results of the
 commit in code scanning must also be empty:
 
 ```bash
 gh workflow run upgrade.yml --ref main
 gh workflow run monitoring.yml --ref main
+gh workflow run stack-failures.yml --ref main
 ```
 
 This command shows what is still missing. It changes nothing:
@@ -73,7 +75,8 @@ This command shows what is still missing. It changes nothing:
 .github/scripts/release-image.sh check-required-jobs keremy321/FileSentry "$commit"
 ```
 
-The benchmark is not in that list, because single runs vary too much. It runs with the published digest in step 3.
+`benchmark.yml` is not in that list, because single runs vary too much. Its measurements and the test of the low-resource profile run
+with the published digest in step 3.
 
 Start with a dry run. It builds, scans, and publishes to a registry inside the runner only, and warns
 about everything that would stop a publication:
@@ -135,7 +138,13 @@ FILESENTRY_TEST_IMAGE="$image" scripts/test-low-resource.sh
 for script in clean-install backup-restore; do
   FILESENTRY_TEST_IMAGE="$image" FILESENTRY_TEST_PROFILE=low-resource "scripts/test-$script.sh"
 done
+FILESENTRY_TEST_IMAGE="$image" scripts/test-stack-failures.sh
+FILESENTRY_TEST_IMAGE="$image" FILESENTRY_TEST_PROFILE=low-resource scripts/test-stack-failures.sh
+FILESENTRY_TEST_IMAGE="$image" scripts/benchmark-large.sh   # about 2 hours, see "Large installations" in deployment.md
 ```
+
+Send the metrics of this image to a real collector, for example the OpenTelemetry Collector, and look at everything it received. Nothing from the
+list in [docs/metrics.md](metrics.md#rules) may be in it.
 
 Then compare the image with v1.1.0, at least three times with a full run. Nothing else should run on the machine. The median of
 the runs must meet the [budgets](performance.md#budgets):

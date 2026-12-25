@@ -293,6 +293,23 @@ create_pdf() {
     "${#2}" "$2" > "$1"
 }
 
+# Usage: create_docx <file> <number>. A document that becomes 20 MB larger for each number when ClamAV
+# unpacks it, so the scan takes long.
+create_docx() {
+  python3 -I - "$1" "$2" << 'PYTHON'
+import os, sys, zipfile
+types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+relationships = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+document = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>'
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as file:
+    file.writestr("[Content_Types].xml", types)
+    file.writestr("_rels/.rels", relationships)
+    file.writestr("word/document.xml", document)
+    for number in range(int(sys.argv[2])):
+        file.writestr(f"word/media/{number}.txt", os.urandom(1000).hex() * 10000)
+PYTHON
+}
+
 sha256_of() { sha256sum "$1" | cut --delimiter=' ' --fields=1; }
 
 # Usage: upload <user> <sample>. Later calls refer to the file by its sample name.
@@ -369,16 +386,16 @@ check_ownership() {
 
 check_storage_maintenance() { expect_findings none; }
 
-# Usage: expect_findings <findings>
+# Usage: expect_findings <findings> [mode]
 # A run starts right after the API starts, because the override removes the delay. The start and
 # the end must have the same id, because the log can also show the end of the run before the restart.
 expect_findings() {
-  local since deadline=$((SECONDS + 60)) log_lines="" run
-  run='run ([0-9a-f]+) started in ReportOnly mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([^[:space:]]+)'
+  local mode="${2:-ReportOnly}" since deadline=$((SECONDS + 60)) log_lines="" run
+  run='run ([0-9a-f]+) started in '"$mode"' mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([^[:space:]]+)'
   since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
   "${compose[@]}" restart api > /dev/null 2>&1
   until [[ "$log_lines" =~ $run ]]; do
-    ((SECONDS < deadline)) || fail "Storage maintenance did not complete a run in ReportOnly mode: $log_lines"
+    ((SECONDS < deadline)) || fail "Storage maintenance did not complete a run in $mode mode: $log_lines"
     sleep 1
     log_lines="$("${compose[@]}" logs --no-color --no-log-prefix --since "$since" api | grep 'Storage maintenance run' || true)"
   done

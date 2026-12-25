@@ -61,6 +61,8 @@ required_jobs=(
   'upgrade.yml|Backup and restore'
   'upgrade.yml|Wrong, moved, and lost volumes'
   'monitoring.yml|Metrics and alerts'
+  'stack-failures.yml|Failures of the stack (default)'
+  'stack-failures.yml|Failures of the stack (low-resource)'
 )
 
 # <tool>|<category>. A scan job succeeds even when it reports alerts, so the results count too.

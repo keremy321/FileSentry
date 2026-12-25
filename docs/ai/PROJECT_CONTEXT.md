@@ -29,7 +29,7 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, alert rules, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark and monitoring test; Dependabot |
+| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, alert rules, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark, monitoring test, and failure tests of the complete stack; Dependabot |
 | Metrics | OpenTelemetry SDK, OTLP only, off by default; optional Prometheus example with alert rules |
 | Distribution | API image on GHCR and client preview on nuget.org, published by workflows behind the owner's approval |
 
@@ -40,7 +40,7 @@ FileSentry/
 |-- .github/
 |   |-- dependabot.yml
 |   |-- scripts/          (audit and scan gates, container and client release checks)
-|   `-- workflows/        (CI, scans, upgrade and storage tests, monitoring test, benchmark, container and client release)
+|   `-- workflows/        (CI, scans, upgrade and storage tests, monitoring test, failure tests, benchmark, container and client release)
 |-- deploy/
 |   |-- .env.example
 |   |-- docker-compose.yml
@@ -67,7 +67,7 @@ FileSentry/
 |-- examples/
 |   |-- FileSentry.AspNetExample/
 |   `-- FileSentry.ConsoleExample/
-|-- scripts/              (tests with a complete stack, such as upgrade, restore, storage identity, and monitoring; benchmark)
+|-- scripts/              (tests with a complete stack, such as upgrade, restore, storage identity, monitoring, and real failures; benchmarks)
 |-- src/FileSentry.Api/
 |-- src/FileSentry.Client/
 |-- tests/
@@ -186,7 +186,7 @@ if they do not match or cannot be read.
   `503 STORAGE_NOT_VERIFIED`, and the worker and maintenance stop. Whatever removes files or gives a file its final result also compares the ID in
   the database, in its own transaction and after it read the record.
 - `StorageUseLock` holds a shared advisory lock on a connection of its own while the API runs, and checks it every 10 seconds. Without it the gate is
-  closed. An API that lost its connection notices this after up to about 20 seconds.
+  closed. The connection comes from the pool, but not from Entity Framework, which would build its model and delay the start. An API that lost its connection notices this after up to about 20 seconds.
 - `--accept-storage` is the only way to accept other storage. It needs the same lock exclusively, a code for exactly this situation, and
   `ReportOnly`, and it writes one audit event.
 
@@ -313,7 +313,8 @@ configured stable passwordless service owner before starting the API.
 16. Physical space is reserved in process before an upload body is read and before a
     clean file is promoted, atomically with the free-space check and per filesystem.
     Reservations are released only after cleanup. Unreadable free space rejects the
-    upload. A promotion without enough space stays `Scanning`, charged, and in
+    upload. With the optional total limit, `UnchargedStorageMeasurement` lists stored bytes without a record. The listing belongs to the
+    application, there is only one at a time, and an upload that ends early does not stop it. A failed one rejects the uploads that wait. A promotion without enough space stays `Scanning`, charged, and in
     quarantine, and resumes later without a rescan.
 17. Pagination cursors only mark a position. The owner always comes from the
     authenticated caller.
@@ -344,7 +345,7 @@ configured stable passwordless service owner before starting the API.
 The latest release is v1.1.0 of 2026-12-24, built from commit `241d19a`. `main` also contains v1.2.0, which is not released
 yet: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
 storage identity, a worker that uploads wake, a time limit for maintenance runs, fair cleanup of temp files, the low-resource
-profile, the benchmark with its budgets, and the test of the upgrade from v1.1.0.
+profile, the benchmark with its budgets, the test of the upgrade from v1.1.0, the failure tests, and a measurement with 1 million files.
 [`docs/release-notes/v1.2.0.md`](../release-notes/v1.2.0.md) describes the differences. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
 supply-chain work, and storage reconciliation and retention implement infrastructure
 health, Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
@@ -359,6 +360,9 @@ installation, the upgrade from v1.0.0, and a restore, operating guides, and rele
 workflows. `main` is protected by a ruleset requiring the six CI and security checks plus
 code-scanning results. Another ruleset stops `v*` tags from being moved or deleted. For what
 comes next, see `docs/ai/CURRENT_TASK.md`.
+
+`scripts/test-stack-failures.sh` breaks a complete stack in 11 ways while it works, and then checks every accepted file, the
+downloads, maintenance, and the metrics. It first proves that its checks notice a problem.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The
 final v1.0 local gate passed from an isolated clone with a zero-warning Release
