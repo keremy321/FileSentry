@@ -28,7 +28,7 @@ public sealed class StorageCandidateSelectorTests
             Now,
             MinimumAge,
             limit,
-            (finding, _) => counts.Add(finding),
+            (finding, _, _) => counts.Add(finding),
             CancellationToken.None);
 
         Assert.Equal(limit + 1, selection.Candidates.Count);
@@ -75,7 +75,7 @@ public sealed class StorageCandidateSelectorTests
             Now,
             MinimumAge,
             10,
-            (finding, _) => counts.Add(finding),
+            (finding, _, _) => counts.Add(finding),
             CancellationToken.None);
 
         Assert.Equal(1, selection.OrphanedCount);
@@ -127,7 +127,7 @@ public sealed class StorageCandidateSelectorTests
             Now,
             MinimumAge,
             10,
-            (finding, _) => counts.Add(finding),
+            (finding, _, _) => counts.Add(finding),
             CancellationToken.None);
 
         if (area == StorageArea.Quarantine)
@@ -180,7 +180,7 @@ public sealed class StorageCandidateSelectorTests
                 Now,
                 MinimumAge,
                 10,
-                (_, _) => { },
+                (_, _, _) => { },
                 cancellation.Token));
         Assert.True(produced <= 2 * StorageCandidateSelector.BatchSize);
     }

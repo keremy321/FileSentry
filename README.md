@@ -440,7 +440,8 @@ A run ends after `MaximumRunMinutes`, so it cannot read from the disk for hours.
 the next run continues there, and all runs together form one check. The default of 30 minutes is half of
 the default pause between two runs. Small and medium installations finish within one run. A run
 can take longer than the limit by one step, such as hashing one file, checking 500 records, or listing one
-part of a directory (up to 1/256 of it). The position is kept in memory, so after a restart, an error, or
+part of a directory. A directory with up to 100,000 files is one part, one with up to 1,600,000 has 16
+parts, and a larger one 256. The position is kept in memory, so after a restart, an error, or
 a storage area that cannot be read, the check starts again. With many files, use a limit with which a check
 needs only a few runs.
 

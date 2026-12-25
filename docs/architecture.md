@@ -113,8 +113,9 @@ A run has a time limit, which it checks after each step. The next run then conti
 check. `StorageMaintenanceState`, a singleton, keeps the position in memory:
 
 - record passes continue after their last key;
-- quarantine and clean storage are listed in 1, 16, or 256 parts, depending on the number of entries. The
-  first characters of a name decide its part, so every entry belongs to exactly one;
+- quarantine and clean storage are listed in 1 part up to 100,000 entries, in 16 up to 1,600,000, and
+  otherwise in 256. Every part reads all names but only the entries of its own, so more parts cost more CPU
+  time in total. The first characters of a name decide its part, so every entry belongs to exactly one;
 - the temp pass always runs completely, in the first run of a check, and the purge is one transaction.
 
 An error, a stopped run, or an area that cannot be verified discards the state. A run that is skipped

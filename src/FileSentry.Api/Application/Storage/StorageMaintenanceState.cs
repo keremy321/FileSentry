@@ -9,9 +9,11 @@ namespace FileSentry.Api.Application.Storage;
 // nothing in here allows a removal: it only says where to look next. Each file or record is checked
 // again under its own locks directly before its removal, and a list of files to remove exists only
 // after the circuit breaker approved a complete listing.
-public sealed class StorageMaintenanceState(int entriesPerPartition = 10_000)
+public sealed class StorageMaintenanceState(int entriesPerPartition = 100_000)
 {
-    // The size of one step while an area is listed. An area with fewer entries is listed at once.
+    // About the largest step while an area is listed. An area with fewer entries is listed at once.
+    // Every step reads all names of the directory again, so many small steps would cost far more CPU
+    // time in total.
     internal int EntriesPerPartition { get; } = entriesPerPartition;
 
     // The last temp file of a pass that used all its attempts and left files unchecked. The next
@@ -90,6 +92,7 @@ internal sealed class StorageAreaProgress
     {
         FirstListing = [.. Listed.Candidates.Select(candidate => candidate.EntryName)];
         Listed = UnreferencedSelection.Empty;
+        UnexpectedEntries = 0;
         PartitionCount = 0;
         NextPartition = 0;
     }

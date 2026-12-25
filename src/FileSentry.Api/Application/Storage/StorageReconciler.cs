@@ -88,8 +88,8 @@ public sealed class StorageReconciler(
 
     // Finds unreferenced bytes in quarantine or clean storage and, in Enforce mode, removes
     // them under the per-file advisory lock. More candidates in the complete area than the limit
-    // per pass mean no action at all (circuit breaker against restores and wrong mounts). Both
-    // parts can go on in later runs of the same check. Returns false if the time limit ended this run
+    // per pass mean no action at all (circuit breaker against restores and wrong mounts). Listing
+    // and removing can both go on in later runs of the same check. Returns false if the time limit ended this run
     // early.
     internal async Task<bool> CheckEntriesAsync(
         StorageMaintenanceRun run,
@@ -179,11 +179,12 @@ public sealed class StorageReconciler(
             run.StartedAtUtc,
             run.MinimumAge,
             run.MaximumActionsPerPass,
-            (finding, objectId) =>
+            (finding, entryName, objectId) =>
             {
-                if (progress.FirstListing is not null)
+                // The first listing already counted the others. A file that was a candidate then has no
+                // finding yet.
+                if (progress.FirstListing?.Contains(entryName) == false)
                 {
-                    // Already counted by the first listing.
                     return;
                 }
 
@@ -206,7 +207,7 @@ public sealed class StorageReconciler(
     // The circuit breaker. It only ever sees the listing of the complete area.
     private void DecideOnListing(StorageMaintenanceRun run, StorageArea area, StorageAreaProgress progress)
     {
-        if (progress.UnexpectedEntries > 0 && progress.FirstListing is null)
+        if (progress.UnexpectedEntries > 0)
         {
             logger.LogWarning(
                 "Storage area {StorageArea} contains {Count} unexpected entries; they were left in place. CorrelationId={CorrelationId}",

@@ -8,13 +8,13 @@ public sealed class StoragePartitionsTests
 {
     [Theory]
     [InlineData(0, 1)]
-    [InlineData(10_000, 1)]
-    [InlineData(10_001, 16)]
-    [InlineData(160_000, 16)]
-    [InlineData(160_001, 256)]
+    [InlineData(100_000, 1)]
+    [InlineData(100_001, 16)]
+    [InlineData(1_600_000, 16)]
+    [InlineData(1_600_001, 256)]
     [InlineData(100_000_000, 256)]
     public void ChooseCount_KeepsSmallAreasInOnePart(long entries, int expected) =>
-        Assert.Equal(expected, StoragePartitions.ChooseCount(entries, entriesPerPartition: 10_000));
+        Assert.Equal(expected, StoragePartitions.ChooseCount(entries, entriesPerPartition: 100_000));
 
     [Theory]
     [InlineData("0f3a", 0, 15)]
@@ -55,7 +55,7 @@ public sealed class StoragePartitionsTests
                     DateTimeOffset.UtcNow,
                     TimeSpan.FromHours(1),
                     Limit,
-                    (_, _) => { },
+                    (_, _, _) => { },
                     CancellationToken.None),
                 Limit);
         }

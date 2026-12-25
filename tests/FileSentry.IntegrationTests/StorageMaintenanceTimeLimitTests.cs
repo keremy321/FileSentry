@@ -111,6 +111,129 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
         Assert.All(files, file => Assert.True(File.Exists(file)));
     }
 
+    // The second listing is almost finished, so its count stays within the limit.
+    [Fact]
+    public async Task FilesThatBecomeCandidatesDuringTheSecondListing_AreNotRemoved()
+    {
+        string[] files = CreateFilesInEachPartition(StorageArea.Quarantine, TimeSpan.Zero);
+        string inBothListings = CreateOrphan('0');
+        using WebApplicationFactory<Program> host = CreateHost(entriesPerPartition: 10);
+        for (int run = 0; run < RunsBeforeQuarantine + (2 * Partitions) - 1; run++)
+        {
+            Assert.Equal(0, (await RunOnceAsync(host, FilesPerPartition + 1)).TotalResolved);
+        }
+
+        Assert.All(files, file => SetAge(file, Old));
+
+        StorageMaintenanceReport last = (await RunCheckAsync(host, FilesPerPartition + 1))[^1];
+
+        Assert.Equal(0, last.Detected(StorageFinding.CircuitOpen));
+        Assert.Equal(FilesPerPartition + 1, last.Detected(StorageFinding.OrphanedFile));
+        Assert.Equal(1, last.TotalResolved);
+        Assert.False(File.Exists(inBothListings));
+        Assert.All(files, file => Assert.True(File.Exists(file)));
+    }
+
+    [Fact]
+    public async Task CandidatesThatChangeBeforeTheSecondListing_AreStillReported()
+    {
+        string hardLinked = CreateOrphan('1');
+        string touched = CreateOrphan('2');
+        string replacedByLink = CreateOrphan('3');
+        string unchanged = CreateOrphan('4');
+        string outside = Path.Combine(_context.OutsideRootPath, "outside");
+        using WebApplicationFactory<Program> host = CreateHost(entriesPerPartition: 1);
+        for (int run = 0; run < RunsBeforeQuarantine + Partitions; run++)
+        {
+            Assert.Equal(0, (await RunOnceAsync(host, 4)).TotalResolved);
+        }
+
+        CreateHardLink(hardLinked, outside);
+        SetAge(touched, TimeSpan.Zero);
+        File.Delete(replacedByLink);
+        File.CreateSymbolicLink(replacedByLink, outside);
+
+        StorageMaintenanceReport last = (await RunCheckAsync(host, 4))[^1];
+
+        Assert.Equal(1, last.Detected(StorageFinding.UnverifiableEntry));
+        Assert.Equal(1, last.Detected(StorageFinding.RecentEntry));
+        Assert.Equal(1, last.Detected(StorageFinding.UnexpectedEntry));
+        Assert.Equal(1, last.TotalResolved);
+        Assert.False(File.Exists(unchanged));
+        Assert.All([hardLinked, touched, replacedByLink, outside], file => Assert.True(File.Exists(file)));
+    }
+
+    [Fact]
+    public async Task AnAreaReplacedDuringTheRemovals_StopsThem()
+    {
+        string[] files = CreateFilesInEachPartition(StorageArea.Quarantine, Old);
+        string root = factory.QuarantineRootPath;
+        string moved = root + "-moved";
+        int processed = 0;
+        using WebApplicationFactory<Program> host = CreateHost(1000, new CommandPauseInterceptor(command =>
+        {
+            if (command.CommandText.Contains("pg_try_advisory_xact_lock", StringComparison.Ordinal)
+                && ++processed == 2)
+            {
+                Directory.Move(root, moved);
+                Directory.CreateSymbolicLink(root, moved);
+            }
+
+            return false;
+        }));
+        try
+        {
+            StorageMaintenanceReport run = await _context.EnforceAsync(
+                options => options.MaximumRunMinutes = 1440, host.Services);
+
+            Assert.Equal(StorageMaintenanceOutcome.Incomplete, run.Outcome);
+            Assert.Equal(1, run.Detected(StorageFinding.UnverifiableRoot));
+            Assert.Equal(1, run.TotalResolved);
+            // The files after the second one were not even looked at.
+            Assert.Equal(2, processed);
+            Assert.Equal(files.Length - 1, Directory.GetFiles(moved).Length);
+        }
+        finally
+        {
+            Directory.Delete(root);
+            Directory.Move(moved, root);
+        }
+    }
+
+    [Fact]
+    public async Task APartLeftUncheckedInAnEarlierRun_KeepsTheCheckIncomplete()
+    {
+        // The position behind this time stamp cannot be saved, so the cleanup of failed scans stops. A
+        // later run then finishes the check.
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord record = NewRecord(ownerId, FileRecordStatus.ScanFailed, FileStorageState.Quarantine);
+        record.ScanCompletedAtUtc = DateTimeOffset.UtcNow.AddDays(-3);
+        await _context.InsertAsync(record);
+        await using (DatabaseSession session = await _context.OpenSessionAsync())
+        {
+            await session.ExecuteAsync(
+                """UPDATE "FileRecords" SET "ScanCompletedAtUtc" = TIMESTAMPTZ '0001-01-01 00:00:00+00' WHERE "Id" = @id""",
+                ("id", record.Id));
+        }
+
+        using WebApplicationFactory<Program> host = CreateHost();
+        var runs = new List<StorageMaintenanceReport>();
+        do
+        {
+            Assert.InRange(runs.Count, 0, 20);
+            runs.Add(await RunOnceAsync(host, 10, configure: options => options.ScanFailedRetentionDays = 1));
+            Assert.Equal(StorageMaintenanceOutcome.Incomplete, runs[^1].Outcome);
+        }
+        while (!HasLogged(runs[^1], "the next run starts again"));
+
+        Assert.True(HasLogged(runs[^2], "cursor did not advance"));
+        Assert.False(HasLogged(runs[^1], "cursor did not advance"));
+
+        bool HasLogged(StorageMaintenanceReport run, string text) => factory.LogMessages.Any(message =>
+            message.Contains(run.CorrelationId, StringComparison.Ordinal)
+            && message.Contains(text, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ApprovedFiles_AreCheckedAgainDirectlyBeforeTheRemoval()
     {
@@ -290,6 +413,9 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
                     await other.ExecuteAsync(
                         "SELECT pg_advisory_lock(@key)", ("key", StorageLockKeys.MaintenanceRunKey));
                     Assert.Equal(StorageMaintenanceOutcome.Skipped, (await RunOnceAsync(host, 1)).Outcome);
+                    // PostgreSQL can end the session, and so release the lock, only after the client closed it.
+                    await other.ExecuteAsync(
+                        "SELECT pg_advisory_unlock(@key)", ("key", StorageLockKeys.MaintenanceRunKey));
                 }
 
                 break;
@@ -400,6 +526,9 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
         Assert.Equal(StorageMaintenanceOutcome.Complete, reports[^1].Outcome);
         return reports;
     }
+
+    private string CreateOrphan(char firstDigit) => WriteFile(
+        _context.QuarantinePath(Guid.ParseExact(firstDigit + Guid.NewGuid().ToString("N")[1..], "N")), 4, Old);
 
     private string[] CreateFilesInEachPartition(StorageArea area, TimeSpan age) =>
         [.. Enumerable.Range(0, Partitions * FilesPerPartition).Select(index =>
