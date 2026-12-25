@@ -192,5 +192,5 @@ check_new_upload service service-new.pdf
 log "Checking that $old_version tolerates a storage marker."
 marker=/var/lib/filesentry/clean/.filesentry-storage
 run_in_storage "echo unknown > $marker" > /dev/null 2>&1
-check_storage_maintenance UnexpectedEntry=1
+expect_findings UnexpectedEntry=1
 run_in_storage "test -f $marker" > /dev/null 2>&1 || fail "$old_version removed the storage marker."

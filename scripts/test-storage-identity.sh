@@ -161,7 +161,7 @@ restore_database > "$work_dir/run.log" 2>&1 || { cat "$work_dir/run.log" >&2; fa
 run_in_storage "touch --date '2 days ago' $storage/clean/${file_ids[later.pdf]//-/}.quarantine" > /dev/null 2>&1
 # Both have the ID of this installation, so only storage maintenance notices it. Nothing is deleted.
 start_api
-check_storage_maintenance OrphanedFile=1
+expect_findings OrphanedFile=1
 login alice
 as alice 404 GET "/api/v1/files/${file_ids[later.pdf]}"
 check_download alice report.pdf
@@ -197,7 +197,7 @@ accept_storage 0 "There is nothing to accept" "$code"
   || fail "The command changed more than the marker."
 
 start_api
-check_storage_maintenance MissingBytes=2
+expect_findings MissingBytes=2
 as alice 500 GET "/api/v1/files/${file_ids[report.pdf]}/download"
 [[ "$(body_value .code)" == FILE_CONTENT_UNAVAILABLE ]] || fail "A lost file failed with an unexpected code."
 as alice 200 GET "/api/v1/files/${file_ids[report.pdf]}"
