@@ -10,6 +10,7 @@ using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Files;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Scanning;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
@@ -683,6 +684,7 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
         var workflow = new FileScanWorkflowService(
             dbContext,
             scope.ServiceProvider.GetRequiredService<StoragePathProvider>(),
+            scope.ServiceProvider.GetRequiredService<StorageIdentityGate>(),
             scope.ServiceProvider.GetRequiredService<StorageCapacityGuard>(),
             scope.ServiceProvider.GetRequiredService<AuditEventWriter>(),
             Options.Create(new ScannerWorkerOptions

@@ -13,6 +13,7 @@ namespace FileSentry.Api.Application.Storage;
 public sealed class StorageMaintenanceRunner(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     StorageReconciler reconciler,
     StorageRetentionService retention,
     StorageMaintenanceMetrics metrics,
@@ -97,6 +98,14 @@ public sealed class StorageMaintenanceRunner(
         StorageMaintenanceOptions configured,
         CancellationToken cancellationToken)
     {
+        if (!storageIdentity.IsVerified())
+        {
+            logger.LogError(
+                "Storage maintenance run skipped because storage is not verified as the storage of this installation.");
+            report.Outcome = StorageMaintenanceOutcome.Skipped;
+            return;
+        }
+
         StorageMaintenanceCheck check = state.UnfinishedCheck ?? new StorageMaintenanceCheck();
         // Only a run that ends normally puts it back, so after an error the check starts again.
         state.UnfinishedCheck = null;
@@ -105,7 +114,7 @@ public sealed class StorageMaintenanceRunner(
             report.ContinueFrom(check.Report);
         }
 
-        var run = new StorageMaintenanceRun(report, check, configured, storagePaths, timeProvider, logger);
+        var run = new StorageMaintenanceRun(report, check, configured, storagePaths, storageIdentity, timeProvider, logger);
         logger.LogInformation(
             "Storage maintenance run {MaintenanceCorrelationId} started in {MaintenanceMode} mode.",
             run.CorrelationId,
@@ -124,6 +133,13 @@ public sealed class StorageMaintenanceRunner(
 
         while (check.Pass != StorageMaintenancePass.Finished)
         {
+            // Also for the passes that only change records.
+            if (!storageIdentity.IsVerified())
+            {
+                run.MarkIncomplete();
+                break;
+            }
+
             if (await RunPassAsync(run, check.Pass, cancellationToken))
             {
                 check.Pass++;

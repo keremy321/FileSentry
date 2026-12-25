@@ -20,6 +20,7 @@ internal sealed class StorageMaintenanceRun
     private readonly int[] _loggedLines = new int[Enum.GetValues<StorageFinding>().Length];
     private readonly HashSet<StorageArea> _unverifiableAreas = [];
     private readonly StoragePathProvider _storagePaths;
+    private readonly StorageIdentityGate _storageIdentity;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly long _startedTimestamp;
@@ -31,6 +32,7 @@ internal sealed class StorageMaintenanceRun
         StorageMaintenanceCheck check,
         StorageMaintenanceOptions options,
         StoragePathProvider storagePaths,
+        StorageIdentityGate storageIdentity,
         TimeProvider timeProvider,
         ILogger logger)
     {
@@ -44,6 +46,7 @@ internal sealed class StorageMaintenanceRun
         ScanFailedRetentionDays = options.ScanFailedRetentionDays;
         DeletedRecordRetentionDays = options.DeletedRecordRetentionDays;
         _storagePaths = storagePaths;
+        _storageIdentity = storageIdentity;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -100,7 +103,10 @@ internal sealed class StorageMaintenanceRun
         try
         {
             StorageInspector.VerifyRoot(GetRootPath(area));
-            return true;
+            // An area of another installation is not trusted, and neither is one that cannot be checked.
+            return _storageIdentity.IsVerified()
+                ? true
+                : throw new IOException("The storage identity is not verified.");
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)

@@ -16,6 +16,7 @@ namespace FileSentry.Api.Application.Storage;
 public sealed class StorageIdentityStartup(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate gate,
     TimeProvider timeProvider,
     ILogger<StorageIdentityStartup> logger,
     StorageDisk? storageDisk = null)
@@ -36,6 +37,7 @@ public sealed class StorageIdentityStartup(
             if (GetRecordState(identity) == StorageIdentityRecord.Complete)
             {
                 await EvaluateAsync(identity, cancellationToken);
+                gate.Open(identity!.InstallationId);
                 return;
             }
 
@@ -86,6 +88,7 @@ public sealed class StorageIdentityStartup(
         IReadOnlyList<StorageArea> missing = await EvaluateAsync(identity, cancellationToken);
         if (GetRecordState(identity) == StorageIdentityRecord.Complete)
         {
+            gate.Open(identity!.InstallationId);
             return;
         }
 
@@ -134,6 +137,7 @@ public sealed class StorageIdentityStartup(
 
         identity.MarkersCreatedAtUtc = timeProvider.GetUtcNow();
         await dbContext.SaveChangesAsync(cancellationToken);
+        gate.Open(identity.InstallationId);
         logger.LogInformation("The storage areas were marked as the storage of this installation.");
     }
 
@@ -256,11 +260,5 @@ public sealed class StorageIdentityStartup(
         _ => StorageIdentityRecord.Complete
     };
 
-    private string GetPath(StorageArea area) => area switch
-    {
-        StorageArea.Temp => storagePaths.TempRootPath,
-        StorageArea.Quarantine => storagePaths.QuarantineRootPath,
-        StorageArea.Clean => storagePaths.CleanRootPath,
-        _ => throw new ArgumentOutOfRangeException(nameof(area))
-    };
+    private string GetPath(StorageArea area) => storagePaths.GetAreaPath(area);
 }

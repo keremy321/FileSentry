@@ -67,6 +67,7 @@ public sealed class UploadMetricsTests : IDisposable
     [InlineData("STORAGE_QUOTA_EXCEEDED", "storage_quota_exceeded")]
     [InlineData("STORAGE_CAPACITY_EXCEEDED", "storage_capacity_exceeded")]
     [InlineData("SCAN_BACKLOG_FULL", "scan_backlog_full")]
+    [InlineData("STORAGE_NOT_VERIFIED", "storage_not_verified")]
     [InlineData("UPLOAD_FAILED", "upload_failed")]
     [InlineData("NOT_IN_THE_LIST", "other")]
     [InlineData("accepted", "other")]

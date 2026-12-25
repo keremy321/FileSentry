@@ -68,7 +68,7 @@ Issue [#75](https://github.com/keremy321/FileSentry/issues/75). The backlog limi
   - the error code of the response in lower case: `invalid_multipart`, `file_required`, `multiple_files`, `empty_file`,
     `file_too_large`, `unsupported_extension`, `invalid_docx`, `invalid_file_signature`, `file_type_mismatch`,
     `upload_timeout`, `upload_concurrency_limited`, `upload_rate_limited`, `storage_quota_exceeded`,
-    `storage_capacity_exceeded`, `scan_backlog_full`, and `upload_failed` for unexpected errors.
+    `storage_capacity_exceeded`, `scan_backlog_full`, `storage_not_verified`, and `upload_failed` for unexpected errors.
   - a client that stops sending without closing the connection gets the answer `INVALID_MULTIPART` after a few seconds and
     counts as `invalid_multipart`, not as `canceled`;
 - `filesentry.upload.step`:
@@ -147,7 +147,7 @@ Issue [#77](https://github.com/keremy321/FileSentry/issues/77), and
     - a storage area could not be trusted, or .NET file locking is disabled;
     - the cleanup of failed scans could not continue, because its position did not advance. The log then says so;
     - or the API stopped;
-  - `skipped`: another run holds the lock;
+  - `skipped`: another run holds the lock, or the storage could not be verified;
   - `failed`: an unexpected error ended the run.
 - `filesentry.maintenance.finding`: `unverifiable_root`, `unexpected_entry`, `unverifiable_entry`, `future_timestamp`,
   `recent_entry`, `in_flight_entry`, `record_busy`, `circuit_open`, `expired_temp_file`, `orphaned_file`,

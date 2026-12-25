@@ -1,5 +1,6 @@
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
@@ -17,6 +18,7 @@ namespace FileSentry.Api.Application.Scanning;
 public sealed class FileScanWorkflowService(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     StorageCapacityGuard capacityGuard,
     AuditEventWriter auditWriter,
     IOptions<ScannerWorkerOptions> options,
@@ -160,7 +162,7 @@ public sealed class FileScanWorkflowService(
         await dbContext.SaveChangesAsync(CancellationToken.None);
         await transaction.CommitAsync(CancellationToken.None);
         logger.LogInformation(
-            "File {FileRecordId} waits again because the connection to ClamAV failed before any content was sent ({FailureCode}). The attempt does not count. CorrelationId={CorrelationId}",
+            "File {FileRecordId} waits again because no content was sent to ClamAV ({FailureCode}). The attempt does not count. CorrelationId={CorrelationId}",
             record.Id,
             failureCode,
             record.CorrelationId);
@@ -414,6 +416,12 @@ public sealed class FileScanWorkflowService(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        if (!storageIdentity.IsVerified())
+        {
+            DeferPromotion(record, attempt, now);
+            return FinalizationOutcome.PromotionUnreadable;
+        }
+
         StoredFileStatus? quarantine = null;
         StoredFileStatus? clean = null;
         // Held until the original is removed, because both copies exist until then.
@@ -545,7 +553,9 @@ public sealed class FileScanWorkflowService(
                     cleanPath,
                     verified.SafeFileHandle);
                 promotionObserver?.Invoke(StoredFilePromotionStep.OriginalUnneeded);
-                if (!TryRemoveOriginal(record, original, quarantinePath))
+                // The new copy must be in the storage of this installation.
+                if (!storageIdentity.IsVerified()
+                    || !TryRemoveOriginal(record, original, quarantinePath))
                 {
                     DeferPromotion(record, attempt, now);
                     return FinalizationOutcome.PromotionUnreadable;
@@ -598,7 +608,7 @@ public sealed class FileScanWorkflowService(
             exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             int? storageError = StoredFilePromotion.GetStorageError(exception);
-            if (storageError is not null || !AreAreasAvailable())
+            if (storageError is not null || !AreAreasAvailable() || !storageIdentity.IsVerified())
             {
                 DeferPromotion(record, attempt, now);
                 logger.Log(
@@ -1077,6 +1087,12 @@ public sealed class FileScanWorkflowService(
 
     private bool TryDeleteStoredBytes(FileRecord record)
     {
+        // In other storage the bytes look deleted although they still exist.
+        if (!storageIdentity.IsVerified())
+        {
+            return false;
+        }
+
         try
         {
             StoredFileRemover.DeleteAndConfirmAbsent(

@@ -405,7 +405,7 @@ back_up() {
     sh -c 'pg_dump --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --format custom' \
     > "$backup/database.dump"
   "${compose[@]}" run --rm --no-deps -T --entrypoint tar api \
-    --create --directory /var/lib/filesentry quarantine clean \
+    --create --directory /var/lib/filesentry --exclude='*.tmp' quarantine clean temp \
     > "$backup/files.tar" 2> "$work_dir/run.log" || { cat "$work_dir/run.log" >&2; fail "The files could not be saved."; }
   "${compose[@]}" exec -T postgresql pg_restore --list < "$backup/database.dump" > /dev/null
   tar --list --file "$backup/files.tar" > /dev/null

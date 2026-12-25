@@ -13,7 +13,8 @@ See the [deployment guide](deployment.md) for everything else about running File
 | Users, file records, scan results, audit events | PostgreSQL, volume `postgres-data` | Yes, as `database.dump` |
 | Scanned files | volume `filesentry-clean` | Yes, in `files.tar` |
 | Files that wait for a scan or whose scan failed | volume `filesentry-quarantine` | Yes, in `files.tar` |
-| Unfinished uploads | volume `filesentry-temp` | No. They were never accepted |
+| Unfinished uploads | `*.tmp` in volume `filesentry-temp` | No. They were never accepted |
+| Storage markers | `.filesentry-storage` in each of the three volumes `filesentry-temp`, `filesentry-quarantine`, and `filesentry-clean` | Yes. Without them the restored API does not start |
 | Virus signatures | volume `clamav-signatures` | No. ClamAV downloads them again |
 | `deploy/.env` with all passwords and keys | host | **No. Keep it separately**, see below |
 | Your Compose override, proxy configuration, TLS key | host | **No. Keep them separately** |
@@ -56,6 +57,19 @@ FileSentry never repairs such differences. The simplest way to avoid them is to 
 the backup. Uploads, downloads, deletions, scans, and storage maintenance all run in the API
 process, so nothing changes while it is stopped. PostgreSQL keeps running for the dump.
 
+## Storage markers
+
+Since v1.2.0, the database holds a random ID of the installation, and each storage volume holds a small file
+`.filesentry-storage` with the same ID. The API does not start if they do not match, so a wrong or empty volume
+is noticed. The backup below contains the ID and all three markers, so a restore of both parts starts normally.
+
+- A backup from before v1.2.0 has neither the ID nor the markers. The first start creates them, as after an
+  upgrade.
+- A backup of v1.2.0 needs the marker in `temp` too. The command of older guides saved only `quarantine` and
+  `clean`. With such a backup the API reports that `Temp` does not belong to this installation.
+- **The markers do not notice a database and files from two different backups of the same installation**,
+  because both have the same ID. Only the comparison below and the report of storage maintenance show this.
+
 ## Preparation
 
 Run these commands in the repository directory, in every new shell:
@@ -96,7 +110,7 @@ and keep the older ones.
      > "$backup/database.dump"
 
    docker compose run --rm --no-deps -T --entrypoint tar api \
-     --create --directory /var/lib/filesentry quarantine clean \
+     --create --directory /var/lib/filesentry --exclude='*.tmp' quarantine clean temp \
      > "$backup/files.tar"
 
    git rev-parse HEAD > "$backup/version.txt"

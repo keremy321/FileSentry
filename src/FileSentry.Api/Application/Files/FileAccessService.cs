@@ -1,4 +1,5 @@
 using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
@@ -13,6 +14,7 @@ namespace FileSentry.Api.Application.Files;
 public sealed class FileAccessService(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     AuditEventWriter auditWriter,
     TimeProvider timeProvider,
     ILogger<FileAccessService> logger)
@@ -139,6 +141,7 @@ public sealed class FileAccessService(
             throw ContentUnavailable(record.Id);
         }
 
+        EnsureStorageIsVerified();
         try
         {
             string cleanPath = storagePaths.GetCleanPath(record.StorageName);
@@ -229,6 +232,8 @@ public sealed class FileAccessService(
             throw NotFound();
         }
 
+        // In other storage the bytes look deleted although they still exist.
+        EnsureStorageIsVerified();
         try
         {
             DeleteStoredBytes(record.StorageName);
@@ -296,6 +301,18 @@ public sealed class FileAccessService(
             previousStatus,
             FileRecordStatus.Deleted,
             correlationId);
+    }
+
+    private void EnsureStorageIsVerified()
+    {
+        if (!storageIdentity.IsVerified())
+        {
+            throw new FileAccessException(
+                StatusCodes.Status503ServiceUnavailable,
+                StorageIdentityGate.ErrorCode,
+                StorageIdentityGate.ErrorTitle,
+                StorageIdentityGate.ErrorDetail);
+        }
     }
 
     private void DeleteStoredBytes(string storageName)

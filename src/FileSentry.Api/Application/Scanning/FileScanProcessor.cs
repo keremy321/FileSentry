@@ -1,3 +1,4 @@
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
@@ -11,15 +12,19 @@ public sealed class FileScanProcessor(
     IClamAvClient clamAvClient,
     ClamAvAvailability availability,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     IOptions<ClamAvOptions> clamAvOptions,
     ILogger<FileScanProcessor> logger)
 {
-    public Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken) =>
-        workflow.PrepareDurableWorkAsync(cancellationToken);
+    // In storage that is not verified, files can look missing, so no work is done and no record changes.
+    public async Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken) =>
+        storageIdentity.IsVerified()
+            ? await workflow.PrepareDurableWorkAsync(cancellationToken)
+            : 0;
 
     public async Task<bool> ProcessNextAsync(CancellationToken cancellationToken)
     {
-        if (!await CanClaimAsync(cancellationToken))
+        if (!storageIdentity.IsVerified() || !await CanClaimAsync(cancellationToken))
         {
             return false;
         }
@@ -47,6 +52,13 @@ public sealed class FileScanProcessor(
                 clamAvOptions.Value.StreamChunkSizeBytes,
                 out FileStream? opened);
             await using FileStream? content = opened;
+            if (!storageIdentity.IsVerified())
+            {
+                // The storage changed after the claim. The file waits, and the attempt is given back.
+                await workflow.ReleaseClaimAsync(job, ScanFailureCode.StorageError);
+                return false;
+            }
+
             if (content is null)
             {
                 logger.LogError(

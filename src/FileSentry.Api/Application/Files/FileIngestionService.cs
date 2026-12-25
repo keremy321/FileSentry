@@ -23,6 +23,7 @@ namespace FileSentry.Api.Application.Files;
 public sealed class FileIngestionService(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     FileFormatValidator formatValidator,
     AuditEventWriter auditWriter,
     StorageQuotaService quotaService,
@@ -57,6 +58,9 @@ public sealed class FileIngestionService(
         // Held longer than everything below, so an owner's reservations never exceed the limit.
         using RateLimitLease uploadSlot = ownerUploads.TryAcquire(ownerId)
             ?? throw TooManyConcurrentUploads(ownerId, correlationId);
+
+        // Before the body is read and before anything is written.
+        EnsureStorageIsVerified();
 
         // The temp name is registered before its file exists and released only after the file
         // has been deleted, so temp retention never treats this upload as abandoned.
@@ -118,6 +122,8 @@ public sealed class FileIngestionService(
             // is taken. No file has the generated name yet.
             measurement?.Enter(UploadStep.Store);
             retainedBytes = record.SizeBytes;
+            // Receiving the body can take minutes.
+            EnsureStorageIsVerified();
             storedUpload = new StoredUpload(
                 storagePaths.GetQuarantinePath(storageName),
                 tempUpload.Content,
@@ -155,6 +161,8 @@ public sealed class FileIngestionService(
             // only while the file lock is held.
             measurement?.Enter(UploadStep.Store);
             await storedUpload.PublishAsync(cancellationToken);
+            // Accepted only if the bytes are in the storage of this installation.
+            EnsureStorageIsVerified();
             measurement?.Enter(UploadStep.Commit);
             TryReleaseTempFile(tempUpload);
             auditWriter.Add(
@@ -260,6 +268,19 @@ public sealed class FileIngestionService(
     // Bounds the total time a body may take, because a client that keeps sending slowly would
     // otherwise hold its reserved space for as long as it likes. The timeout exists only while
     // the body is read, so it can never cancel the database transaction or a commit.
+    private void EnsureStorageIsVerified()
+    {
+        if (!storageIdentity.IsVerified())
+        {
+            throw new FileIngestionException(
+                StatusCodes.Status503ServiceUnavailable,
+                StorageIdentityGate.ErrorCode,
+                StorageIdentityGate.ErrorTitle,
+                StorageIdentityGate.ErrorDetail,
+                StorageIdentityGate.RetryAfterSeconds);
+        }
+    }
+
     private async Task<UploadedTempFile> ReceiveBodyAsync(
         Stream requestBody,
         string? requestContentType,

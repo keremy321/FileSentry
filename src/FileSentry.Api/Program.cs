@@ -432,6 +432,7 @@ builder.Services.AddScoped<FileScanWorkflowService>();
 builder.Services.AddScoped<FileScanProcessor>();
 builder.Services.AddScoped<ServiceIdentityProvisioner>();
 builder.Services.AddScoped<DatabaseMigrationRunner>();
+builder.Services.AddSingleton<StorageIdentityGate>();
 builder.Services.AddScoped<StorageIdentityStartup>();
 builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
