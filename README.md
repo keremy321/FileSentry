@@ -246,6 +246,7 @@ The durable workflow is:
 PendingScan -> Scanning -> Clean
                         -> Infected
                         -> ScanFailed -> PendingScan (bounded retry)
+                        -> PendingScan (ClamAV was not reachable; no attempt is counted)
 
 PendingScan / Scanning / Clean / Infected / ScanFailed -> Deleted
 ```

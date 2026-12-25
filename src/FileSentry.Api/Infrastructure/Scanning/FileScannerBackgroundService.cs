@@ -1,3 +1,4 @@
+using System.Data.Common;
 using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Infrastructure.Options;
 using Microsoft.Extensions.Options;
@@ -46,11 +47,15 @@ public sealed class FileScannerBackgroundService(
             }
             catch (Exception exception)
             {
-                // Exception messages may contain paths, so only the type and code are logged.
+                // Exception messages may contain paths, so only the type and code are logged. The HResult
+                // of database errors is always the same, so they are named by their SQLSTATE.
+                object errorCode = exception.GetBaseException() is DbException { SqlState: { } sqlState }
+                    ? sqlState
+                    : exception.HResult;
                 logger.LogError(
                     "The durable file scanner worker iteration failed ({ExceptionType}, error {ErrorCode}).",
                     exception.GetType().Name,
-                    exception.HResult);
+                    errorCode);
                 await Task.Delay(pollingInterval, timeProvider, stoppingToken);
             }
         }

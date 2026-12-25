@@ -147,6 +147,7 @@ stateDiagram-v2
     Scanning --> Clean
     Scanning --> Infected
     Scanning --> ScanFailed
+    Scanning --> PendingScan: connection failed before any content was sent
     ScanFailed --> PendingScan: retryable and attempts remain
     PendingScan --> Deleted
     Scanning --> Deleted
