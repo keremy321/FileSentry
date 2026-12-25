@@ -191,6 +191,7 @@ do not reveal that a record exists.
 PendingScan -> Scanning -> Clean
                         -> Infected
                         -> ScanFailed -> PendingScan (bounded retry)
+                        -> PendingScan (connection failed before any content was sent)
 
 PendingScan / Scanning / Clean / Infected / ScanFailed -> Deleted
 ```
@@ -340,8 +341,11 @@ Follow-ups (several are now issues of v1.2.0):
   error that another process saw first. Not expected on the supported filesystems.
 - Show the paging parameters and error responses in the development OpenAPI document.
 - Add optional, operator-approved repair of misplaced or unpromoted copies.
-- Add maintenance metrics (`Meter`), a work or duration budget, a volume-identity check,
-  and directory-handle-relative deletion.
+- Add a time limit for a maintenance run (#81), a volume-identity check (#82), and
+  directory-handle-relative deletion.
+- Reject a clean answer that ClamAV sent before it had received the complete file. Today the answer is read only
+  after sending, so an early one is not noticed. The real clamd reports a file as clean only at the end, so this is
+  an additional protection.
 - Bind the PostgreSQL containers of the integration tests to loopback, like the ClamAV container.
   Testcontainers publishes ports on all interfaces of the test machine by default.
 

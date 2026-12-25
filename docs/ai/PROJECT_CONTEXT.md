@@ -120,7 +120,9 @@ streams quarantine bytes to ClamAV, records attempts, promotes clean files, dele
 infected bytes, retries bounded transient failures, and recovers stale scanning jobs
 after a crash. A clean-scanned file waits without using an attempt after a storage error that may
 concern all of storage, even if only this file is affected. Missing hard links still fail. This is
-deliberate; the table in `docs/architecture.md` ("Storage that cannot be used") decides.
+deliberate; the table in `docs/architecture.md` ("Storage that cannot be used") decides. While ClamAV
+does not answer a `PING`, no file is claimed. If the connection for a scan fails before any content was sent,
+the attempt is given back. Every other failed scan uses an attempt. See "Waiting for ClamAV" there.
 
 ### Metrics export
 
@@ -175,6 +177,7 @@ No upload directory is static web content.
 PendingScan -> Scanning -> Clean
                         -> Infected
                         -> ScanFailed -> PendingScan (bounded retry)
+                        -> PendingScan (connection failed before any content was sent)
 
 PendingScan / Scanning / Clean / Infected / ScanFailed -> Deleted
 ```
