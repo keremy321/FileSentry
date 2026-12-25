@@ -37,7 +37,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     // clamd has no authentication, and Testcontainers publishes ports on all interfaces.
     private static void BindPortsToLoopback(CreateContainerParameters parameters)
     {
-        foreach (PortBinding binding in parameters.HostConfig.PortBindings.Values.SelectMany(bindings => bindings))
+        foreach (PortBinding binding in parameters.HostConfig!.PortBindings!.Values.SelectMany(bindings => bindings))
         {
             binding.HostIP = IPAddress.Loopback.ToString();
         }

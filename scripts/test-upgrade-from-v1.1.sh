@@ -110,12 +110,12 @@ wait_for_all_scans
 
 # A scanner that does not answer keeps the worker busy with the first file for 30 seconds. In this
 # time the other files wait, and the API is killed.
-"${compose[@]}" pause clamav > /dev/null 2>&1
+"${compose[@]}" exec -T clamav pkill -STOP -x clamd
 create_file alice-interrupted.pdf
 wait_for_status alice alice-interrupted.pdf Scanning
 for owner in "${owners[@]}"; do create_file "$owner-waiting.pdf"; done
 "${compose[@]}" kill api > /dev/null 2>&1
-"${compose[@]}" unpause clamav > /dev/null 2>&1
+"${compose[@]}" exec -T clamav pkill -CONT -x clamd
 
 states="$(sql 'SELECT "OriginalFileName" || '"' '"' || "Status" FROM "FileRecords"' | LC_ALL=C sort)"
 [[ "$states" == "\
