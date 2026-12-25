@@ -619,9 +619,11 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
     // ------------------------------------------------------------------ cost of the check
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Check_UsesTheExistingIndexes_AndStopsAtTheLimit(bool withStatistics)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Check_UsesTheExistingIndexes_AndStopsAtTheLimit(bool withStatistics, bool withReusedPlans)
     {
         Guid ownerId = await _context.CreateOwnerAsync();
         await using DatabaseSession session = await _context.OpenSessionAsync();
@@ -629,6 +631,18 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
         int limit = maximumConnections + 200;
         // Statistics of an empty table are as wrong as they can be.
         await session.ExecuteAsync("""VACUUM ANALYZE "FileRecords";""");
+        if (withReusedPlans)
+        {
+            // A connection can keep the plan of a prepared statement, here from the empty table.
+            await session.ExecuteAsync($"""
+                SET plan_cache_mode = force_generic_plan;
+                PREPARE early AS {LastStatement(ScanBacklogService.CreateEarlyCheck(limit - 1))};
+                PREPARE shared AS {LastStatement(ScanBacklogService.CreateSharedCheck(limit))};
+                PREPARE exclusive AS {LastStatement(ScanBacklogService.CreateExclusiveCheck(limit))};
+                """);
+            await AssertEntriesReadAsync(early: 0, shared: 0, exclusive: 0);
+        }
+
         // Many finished files, failed ones without a planned attempt, and 180 waiting ones.
         await SeedManyAsync(session, ownerId, FileRecordStatus.Clean, 20_000);
         await SeedManyAsync(session, ownerId, FileRecordStatus.ScanFailed, 2_000);
@@ -641,6 +655,10 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
         // Above it, each count stops one entry after the number that it allows.
         await SeedManyAsync(session, ownerId, FileRecordStatus.PendingScan, 720);
         await AssertEntriesReadAsync(early: limit, shared: 201, exclusive: limit + 1);
+        if (withReusedPlans)
+        {
+            await session.ExecuteAsync("DEALLOCATE early; DEALLOCATE shared; DEALLOCATE exclusive;");
+        }
 
         // Every batch runs as in an upload, only with EXPLAIN in front of its last statement. So the
         // count is planned after the settings of the same batch were changed.
@@ -651,23 +669,31 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
                 await session.ExecuteAsync("""ANALYZE "FileRecords";""");
             }
 
-            Assert.Equal(early, await ExplainAsync(ScanBacklogService.CreateEarlyCheck(limit - 1)));
+            Assert.Equal(early, await ExplainAsync("early", ScanBacklogService.CreateEarlyCheck(limit - 1)));
             await session.BeginAsync();
-            Assert.Equal(shared, await ExplainAsync(ScanBacklogService.CreateSharedCheck(limit)));
+            Assert.Equal(shared, await ExplainAsync("shared", ScanBacklogService.CreateSharedCheck(limit)));
             Assert.Equal(1, await _context.CountAdvisoryLocksAsync(StorageLockKeys.ScanBacklogKey, granted: true));
-            Assert.Equal(exclusive, await ExplainAsync(ScanBacklogService.CreateExclusiveCheck(limit)));
+            Assert.Equal(exclusive, await ExplainAsync("exclusive", ScanBacklogService.CreateExclusiveCheck(limit)));
             await session.RollbackAsync();
         }
 
-        async Task<int> ExplainAsync(NpgsqlBatch batch)
+        async Task<int> ExplainAsync(string name, NpgsqlBatch batch)
         {
             await using (batch)
             {
                 NpgsqlBatchCommand count = batch.BatchCommands[^1];
+                if (withReusedPlans)
+                {
+                    count.CommandText = $"EXECUTE {name}({count.Parameters[0].Value})";
+                    count.Parameters.Clear();
+                }
+
                 count.CommandText = "EXPLAIN (ANALYZE, FORMAT JSON) " + count.CommandText;
                 return CountEntriesRead(await session.LastValueAsync(batch));
             }
         }
+
+        static string LastStatement(NpgsqlBatch batch) => batch.BatchCommands[^1].CommandText;
     }
 
     // ------------------------------------------------------------------ helpers
