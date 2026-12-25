@@ -38,6 +38,10 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         Assert.True(result.ExitCode == 0, result.Stderr);
     }
 
+    // The file is a "cvd" after a full download and a "cld" after an incremental update.
+    public async Task<string> ReadDailySignatureHeaderAsync() =>
+        (await _container.ExecAsync(["sh", "-c", "head -c 100 /var/lib/clamav/daily.c?d"])).Stdout;
+
     public Task InitializeAsync() => _container.StartAsync();
 
     public Task DisposeAsync() => _container.DisposeAsync().AsTask();

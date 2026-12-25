@@ -556,6 +556,16 @@ operator sets an OTLP endpoint, the API sends the allowed metrics there in the b
 collected or sent. No new service is required, and no decision about a file depends on a metric. The
 [metrics document](metrics.md) lists every metric and the rules for them.
 
+Some values come from the database or from ClamAV. Reading a metric must not wait for them, so background tasks
+measure them and keep the last result in memory. A failed or old result is not reported.
+
+- **`DatabaseSampler`** runs only while metrics are exported. It reads the backlog every minute and the totals of all files
+  every 10 minutes, one query after the other on one connection. All queries use existing indexes, and PostgreSQL
+  stops them after 5 seconds. The definition of a waiting file is shared with `ScanBacklogService`.
+- **`SignatureMonitor`** sends `VERSION` to ClamAV once per hour, also without metrics, because it logs a warning about old
+  signatures. The answer is limited in length and time and is read strictly: anything unexpected counts as unknown, never
+  as current. Only the version number and the date leave the parser. They change neither a scan nor readiness.
+
 ## Request security pipeline
 
 1. Correlation middleware validates one supplied `X-Correlation-ID` or generates

@@ -759,7 +759,7 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
             NewRecord(ownerId, FileRecordStatus.Deleted, FileStorageState.Deleted));
     }
 
-    private static Task SeedManyAsync(
+    internal static Task SeedManyAsync(
         DatabaseSession session,
         Guid ownerId,
         FileRecordStatus status,
@@ -855,7 +855,7 @@ public sealed class ScanBacklogTests(AuthenticationApiFactory factory) : IAsyncL
 
     // The number of index entries that the scans of a plan read. Every scan must find its files with
     // the index alone, without filtering out others.
-    private static int CountEntriesRead(string plan)
+    internal static int CountEntriesRead(string plan)
     {
         using JsonDocument document = JsonDocument.Parse(plan);
         int entries = 0;

@@ -25,6 +25,14 @@ internal static class MetricAllowList
         new(FileSentryMeter.Name, "filesentry.maintenance.last_complete"),
 
         // Backlog, stored bytes, and signatures
+        new(FileSentryMeter.Name, "filesentry.files", "filesentry.file.status"),
+        new(FileSentryMeter.Name, "filesentry.backlog.files"),
+        new(FileSentryMeter.Name, "filesentry.backlog.limit"),
+        new(FileSentryMeter.Name, "filesentry.backlog.oldest.age"),
+        new(FileSentryMeter.Name, "filesentry.storage.used"),
+        new(FileSentryMeter.Name, "filesentry.signatures.age"),
+        new(FileSentryMeter.Name, "filesentry.signatures.version"),
+        new(FileSentryMeter.Name, "filesentry.sample.age", "filesentry.sample"),
 
         // Metrics of the platform
         new("Microsoft.AspNetCore.Hosting", "http.server.request.duration",
