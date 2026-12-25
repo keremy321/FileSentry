@@ -27,6 +27,11 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
         return string.Equals(response, "PONG", StringComparison.Ordinal);
     }
 
+    // The answer to VERSION as ClamAV sent it, or null if no complete one arrives in time. It is not
+    // checked any further.
+    public Task<string?> GetVersionAsync(CancellationToken cancellationToken) =>
+        TrySendCommandAsync(VersionCommand, MaximumVersionLength, cancellationToken);
+
     public async Task<ClamAvScanResult> ScanAsync(
         Stream content,
         CancellationToken cancellationToken)

@@ -181,19 +181,36 @@ Issue [#78](https://github.com/keremy321/FileSentry/issues/78). A background tas
 | `filesentry.files` | Gauge, `{file}` | `filesentry.file.status` | 6 | How many files are in each state? |
 | `filesentry.backlog.files` | Gauge, `{file}` | - | 1 | How many files wait for a result? |
 | `filesentry.backlog.limit` | Gauge, `{file}` | - | 1 | At which backlog are uploads rejected? |
-| `filesentry.backlog.oldest.age` | Gauge, `s` | - | 1 | How long has the oldest one waited? `0` if none waits |
+| `filesentry.backlog.oldest.age` | Gauge, `s` | - | 1 | How long has the oldest one waited since its upload? `0` if none waits |
 | `filesentry.storage.used` | Gauge, `By` | - | 1 | How many bytes are charged to all owners? |
 | `filesentry.signatures.age` | Gauge, `s` | - | 1 | How old are the virus signatures? |
 | `filesentry.signatures.version` | Gauge, `{version}` | - | 1 | Which daily signature version is loaded? |
-| `filesentry.sample.age` | Gauge, `s` | `filesentry.sample` | 2 | Are the values above still measured? |
+| `filesentry.sample.age` | Gauge, `s` | `filesentry.sample` | 3 | Are the values above still measured? |
 
 - `filesentry.file.status`: `pending_scan`, `scanning`, `clean`, `infected`, `scan_failed`, `deleted`.
 - `filesentry.backlog.files` is the number that #85 limits: files that are `pending_scan` or `scanning`, and `scan_failed`
-  files for which another attempt is planned.
-- `filesentry.sample`: `database`, `signatures`. The age is the time since the last successful measurement. If one fails, its
-  values disappear, and only the age keeps growing. Before the first success, the age counts from the start of the API.
-- If counting all states is too slow on a large installation, `filesentry.files` is limited to the waiting states or left
-  out. This table then changes.
+  files for which another attempt is planned. Counting stops at 100,001, which is only possible without a limit. The age of the
+  oldest file is then missing.
+- `filesentry.backlog.limit` is missing if the limit is off.
+- `filesentry.sample` names a measurement:
+
+  | Value | Metrics | Measured |
+  |---|---|---|
+  | `backlog` | `filesentry.backlog.files`, `filesentry.backlog.oldest.age` | Every minute |
+  | `totals` | `filesentry.files`, `filesentry.storage.used` | Every 10 minutes, because it reads an index entry of every file |
+  | `signatures` | `filesentry.signatures.*` | Every hour, and every minute while ClamAV does not answer |
+
+- `filesentry.sample.age` is the time since the last successful measurement. If one fails, its values disappear, and only the
+  age keeps growing. Before the first success, the age counts from the start of the API. An alert should allow at least twice
+  the time in the table.
+- PostgreSQL stops a query of these measurements after 5 seconds. On a very large installation or a slow disk, `totals` can
+  therefore be missing. Its next try is 10 minutes later.
+- **Several API processes** measure the same database and the same ClamAV, so all of them report the same values. Do not add
+  them up. Use the highest value, for example `max` in Prometheus, and the lowest one for `filesentry.sample.age`. The
+  API exports no instance ID, so the collector must give each process an own label.
+- An unknown version or date of the signatures is missing, never `0`. The date has no time zone, and the API reads it as UTC.
+  That is right for the official ClamAV image, unless `TZ` is changed there. A date more than 14 hours in the future counts as
+  unknown.
 
 ## Metrics of the platform
 
