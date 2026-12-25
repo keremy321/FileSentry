@@ -79,6 +79,61 @@ data/
 Paths combine those roots only with generated names. Original filenames are safe
 display/download metadata. Storage is not exposed by static-file middleware.
 
+### Storage identity
+
+A wrong or empty volume must never look like the storage of this installation. The table `StorageIdentities`
+holds one row with a random installation ID, and each area holds the file `.filesentry-storage` with the
+format version, the name of the area, and the same ID. `StorageIdentityStartup` compares them after the
+configuration is validated and before anything else uses storage. `StorageIdentityPolicy` decides for each area:
+
+| ID in the database | Marker | Stored files | Result |
+|---|---|---|---|
+| Cannot be read | any | not asked | Uncertain |
+| any | Cannot be read, a link, not a regular file, or invalid | not asked | Uncertain |
+| any | Of another installation or another area | not asked | Mismatch |
+| None | Any valid marker | not asked | Mismatch, because the ID is always stored first |
+| Stored | Matches | not asked | Start |
+| Stored, all markers were created once | Missing | not asked | Mismatch |
+| None, or creation not finished | Missing | The database lists none for this area, or one was found | Create the marker |
+| None, or creation not finished | Missing | Some are listed, and none was found | Mismatch |
+| None, or creation not finished | Missing | One could not be checked, and none was found | Uncertain |
+
+The API starts only if no area is a mismatch or uncertain. Both stop the start, with different messages that
+name the area but no path or ID. A refused start changes nothing. Only the first start looks for stored files: at
+most 500 records of each area in the order of their random IDs, until one file is found. The database lists no temp
+files, so a wrong `temp` volume without a marker cannot be noticed at the first start.
+
+**First start.** Under a PostgreSQL advisory lock, so that several API processes do this one after the other:
+
+1. check all areas;
+2. commit the ID;
+3. create the missing markers. Each is written and flushed without a name, then gets its name in one step that never
+   replaces anything, then the directory is flushed. Without hard links or unnamed files, a temporary file is renamed;
+4. read all markers again;
+5. commit `MarkersCreatedAtUtc`.
+
+| Crash after step | What is left | Next start |
+|---|---|---|
+| 1 | Nothing | Starts from the beginning |
+| 2 | The ID without markers | Same check, also for stored files, then creates the markers |
+| 3, partly | The ID and complete markers in some areas | Creates the others |
+| 3 or 4 | The ID and all markers | Commits step 5 |
+| 5 | Everything | Normal start |
+
+**While the API runs,** `StorageIdentityGate` reads all three markers again:
+
+- before an upload is received, before its bytes go to quarantine, and before its commit;
+- before a download opens its file, and before a delete removes bytes;
+- before each step of the worker, after a claim, before a promotion, and before it removes the original;
+- before a maintenance run, before each of its passes, and before each removal in quarantine and clean storage.
+
+There is no stored result that could become old, and work continues once the markers match again. Requests
+get `503 STORAGE_NOT_VERIFIED`. The ID itself is read from the database only at the start. A volume that is replaced
+between the check and the next access is noticed by the next check only. A file that is already open stays readable.
+
+The markers detect mistakes with volumes. They do not protect against someone who can write to private
+storage, and they do not detect a database and files from different backups of the same installation.
+
 ### Storage maintenance
 
 A second `BackgroundService` runs `StorageMaintenanceRunner` on an interval. A run
@@ -119,7 +174,7 @@ check. `StorageMaintenanceState`, a singleton, keeps the position in memory:
 - the temp pass always runs completely, in the first run of a check, and the purge is one transaction.
 
 An error, a stopped run, or an area that cannot be verified discards the state. A run that is skipped
-because another process holds the lock keeps it. The state allows no removal, so runs of other processes
+because another process holds the lock, or because storage is not verified, keeps it. The state allows no removal, so runs of other processes
 in between are harmless: each removal follows the checks under locks described below, with
 the time stamps of the current run.
 
