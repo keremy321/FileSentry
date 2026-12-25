@@ -29,6 +29,10 @@ public static class StorageLockKeys
     public static long StorageIdentityKey { get; } =
         ReadKey(SHA256.HashData("FileSentry.StorageIdentity.v1"u8));
 
+    // Shared by every running API process, exclusive for the command --accept-storage.
+    public static long StorageUseKey { get; } =
+        ReadKey(SHA256.HashData("FileSentry.StorageUse.v1"u8));
+
     // Ingestion holds this transaction-scoped lock from before a file's bytes enter quarantine
     // until its record commits or rolls back. Maintenance only acts on bytes of a file
     // identifier after acquiring it.

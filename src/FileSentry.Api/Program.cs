@@ -433,7 +433,10 @@ builder.Services.AddScoped<FileScanProcessor>();
 builder.Services.AddScoped<ServiceIdentityProvisioner>();
 builder.Services.AddScoped<DatabaseMigrationRunner>();
 builder.Services.AddSingleton<StorageIdentityGate>();
+builder.Services.AddScoped<StorageIdentityReader>();
 builder.Services.AddScoped<StorageIdentityStartup>();
+builder.Services.AddScoped<StorageAcceptCommand>();
+builder.Services.AddSingleton<StorageUseLock>();
 builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
 builder.Services.AddScoped<StorageMaintenanceRunner>();
@@ -450,6 +453,8 @@ if (exportsMetrics)
     builder.Services.AddHostedService(services => services.GetRequiredService<StorageSpaceSampler>());
 }
 
+// Before the services that use storage, so that it stops after them.
+builder.Services.AddHostedService(services => services.GetRequiredService<StorageUseLock>());
 builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
 
@@ -483,6 +488,15 @@ if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordina
     await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
     var migrationRunner = scope.ServiceProvider.GetRequiredService<DatabaseMigrationRunner>();
     await migrationRunner.RunAsync(CancellationToken.None);
+    return;
+}
+
+int acceptArgument = Array.IndexOf(args, StorageAcceptCommand.CommandArgument);
+if (acceptArgument >= 0)
+{
+    await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+    Environment.ExitCode = await scope.ServiceProvider.GetRequiredService<StorageAcceptCommand>()
+        .RunAsync(args.ElementAtOrDefault(acceptArgument + 1), Console.Out, CancellationToken.None);
     return;
 }
 

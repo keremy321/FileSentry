@@ -126,14 +126,17 @@ public static class StorageInspector
         }
     }
 
-    // Reads only the directory, not its entries.
+    // Reads only the directory, not its entries. Counts exactly the entries that EnumerateEntries lists.
     public static long CountEntries(string root, CancellationToken cancellationToken)
     {
         long count = 0;
         foreach (byte _ in new FileSystemEnumerable<byte>(
             root,
             (ref FileSystemEntry _) => 0,
-            EntryEnumerationOptions))
+            EntryEnumerationOptions)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) => !StorageMarker.IsMarkerName(entry.FileName)
+        })
         {
             cancellationToken.ThrowIfCancellationRequested();
             count++;

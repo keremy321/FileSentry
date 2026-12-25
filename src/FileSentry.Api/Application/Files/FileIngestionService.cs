@@ -122,8 +122,6 @@ public sealed class FileIngestionService(
             // is taken. No file has the generated name yet.
             measurement?.Enter(UploadStep.Store);
             retainedBytes = record.SizeBytes;
-            // Receiving the body can take minutes.
-            EnsureStorageIsVerified();
             storedUpload = new StoredUpload(
                 storagePaths.GetQuarantinePath(storageName),
                 tempUpload.Content,
@@ -161,7 +159,8 @@ public sealed class FileIngestionService(
             // only while the file lock is held.
             measurement?.Enter(UploadStep.Store);
             await storedUpload.PublishAsync(cancellationToken);
-            // Accepted only if the bytes are in the storage of this installation.
+            // Receiving the body can take minutes. The upload is accepted only if the storage that now has
+            // its bytes is the storage of this installation.
             EnsureStorageIsVerified();
             measurement?.Enter(UploadStep.Commit);
             TryReleaseTempFile(tempUpload);

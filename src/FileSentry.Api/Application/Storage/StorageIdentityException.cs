@@ -1,3 +1,6 @@
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
+
 namespace FileSentry.Api.Application.Storage;
 
 // The storage is not, or may not be, the storage of this installation. The message has no path and no
@@ -18,6 +21,10 @@ public sealed class StorageIdentityException(string message, bool isConfirmed)
             isConfirmed: true),
         _ => Uncertain($"The storage area {area} could not be checked")
     };
+
+    public static bool IsDatabaseFailure(Exception exception) =>
+        exception is DbException or DbUpdateException or TimeoutException
+        || exception is InvalidOperationException { InnerException: DbException or TimeoutException };
 
     public static StorageIdentityException Uncertain(string reason) => new(
         $"{reason}, so it is uncertain whether the storage belongs to this installation. Nothing in storage was accepted. The next start checks again.",

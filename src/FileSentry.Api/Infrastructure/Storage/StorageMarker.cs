@@ -36,64 +36,69 @@ public static class StorageMarker
     // Without an ID in the database, every valid marker is foreign.
     public static StorageMarkerStatus Read(string areaPath, StorageArea area, Guid? installationId)
     {
+        (StoredFileStatus status, byte[]? content) = ReadContent(areaPath);
+        if (content is null)
+        {
+            return status == StoredFileStatus.Missing ? StorageMarkerStatus.Missing : StorageMarkerStatus.Unreadable;
+        }
+
+        if (installationId is Guid expectedId && content.AsSpan().SequenceEqual(Format(area, expectedId)))
+        {
+            return StorageMarkerStatus.Matches;
+        }
+
+        return IsValid(content) ? StorageMarkerStatus.Foreign : StorageMarkerStatus.Unreadable;
+    }
+
+    // Null if there is no content of an allowed length.
+    internal static (StoredFileStatus Status, byte[]? Content) ReadContent(string areaPath)
+    {
         StoredFileStatus status = StoredFileOpener.TryOpenRead(
             Path.Combine(areaPath, FileName),
             expectedSizeBytes: null,
             bufferSize: 0,
-            out FileStream? content);
-        using (content)
+            out FileStream? file);
+        using (file)
         {
-            if (status != StoredFileStatus.Available || content is null)
+            if (file is null)
             {
-                return status == StoredFileStatus.Missing
-                    ? StorageMarkerStatus.Missing
-                    : StorageMarkerStatus.Unreadable;
+                return (status, null);
             }
 
             try
             {
                 // One byte more than allowed, so that a longer file is noticed.
-                byte[] buffer = new byte[MaximumLength + 1];
-                int length = content.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
-                return Parse(buffer.AsSpan(0, length)) switch
-                {
-                    null => StorageMarkerStatus.Unreadable,
-                    (StorageArea markedArea, Guid markedId)
-                        when markedArea == area && markedId == installationId => StorageMarkerStatus.Matches,
-                    _ => StorageMarkerStatus.Foreign
-                };
+                Span<byte> buffer = stackalloc byte[MaximumLength + 1];
+                int length = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+                return length > MaximumLength
+                    ? (StoredFileStatus.UnexpectedSize, null)
+                    : (status, buffer[..length].ToArray());
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                return StorageMarkerStatus.Unreadable;
+                return (StoredFileStatus.Unreadable, null);
             }
         }
     }
 
-    // Creates the marker so that it is complete and on disk, or not there at all. Call it only for a
-    // missing marker, while holding StorageLockKeys.StorageIdentityKey. Read the marker again
-    // afterwards: another installation can have created its own in between.
+    // Creates the marker so that it is complete and on disk, or not there at all. It never replaces one.
+    // Call it only while holding StorageLockKeys.StorageIdentityKey, and read the marker again afterwards.
     public static void Create(string areaPath, StorageArea area, Guid installationId, StorageDisk disk)
     {
         byte[] content = Format(area, installationId);
-        string path = Path.Combine(areaPath, FileName);
-        if (!TryCreateLinked(areaPath, path, content, disk))
+        if (!TryCreateLinked(areaPath, content, disk))
         {
-            string temporaryPath = Path.Combine(areaPath, TemporaryFileName);
-            // Left by a crash. Creating fails if anything has the name, so no link is followed.
-            File.Delete(temporaryPath);
-            using (var file = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write))
-            {
-                file.Write(content);
-                file.Flush();
-                disk.Flush(file.SafeFileHandle);
-            }
-
-            // One rename. Without overwriting, .NET links and unlinks, and a crash in between would leave
-            // a marker with two names, which is never opened.
-            File.Move(temporaryPath, path, overwrite: true);
+            RenameInto(areaPath, content, disk);
         }
 
+        StoredFilePromotion.FlushDirectory(areaPath, disk);
+    }
+
+    // For the command of the operator: also replaces a marker of another installation, a damaged one, or a
+    // link, without following it.
+    public static void Replace(string areaPath, StorageArea area, Guid installationId, StorageDisk disk)
+    {
+        RenameInto(areaPath, Format(area, installationId), disk);
         StoredFilePromotion.FlushDirectory(areaPath, disk);
     }
 
@@ -101,29 +106,35 @@ public static class StorageMarker
         Encoding.ASCII.GetBytes($"filesentry-storage 1 {GetName(area)} {installationId:N}\n");
 
     // Accepts only exactly what Format produces.
-    private static (StorageArea Area, Guid InstallationId)? Parse(ReadOnlySpan<byte> content)
+    private static bool IsValid(byte[] content)
     {
-        string text = Encoding.ASCII.GetString(content);
-        string[] parts = text.TrimEnd('\n').Split(' ');
-        if (parts.Length != 4 || !Guid.TryParseExact(parts[3], "N", out Guid installationId))
+        string[] parts = Encoding.ASCII.GetString(content).TrimEnd('\n').Split(' ');
+        return parts.Length == 4
+            && Guid.TryParseExact(parts[3], "N", out Guid installationId)
+            && StorageIdentityPolicy.Areas.Any(area => content.AsSpan().SequenceEqual(Format(area, installationId)));
+    }
+
+    // One rename, so a crash leaves the old marker or the new one, and at most a temporary file.
+    private static void RenameInto(string areaPath, byte[] content, StorageDisk disk)
+    {
+        string temporaryPath = Path.Combine(areaPath, TemporaryFileName);
+        // Left by a crash. Creating fails if anything has the name, so no link is followed.
+        File.Delete(temporaryPath);
+        using (var file = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write))
         {
-            return null;
+            file.Write(content);
+            file.Flush();
+            disk.Flush(file.SafeFileHandle);
         }
 
-        foreach (StorageArea area in StorageIdentityPolicy.Areas)
-        {
-            if (content.SequenceEqual(Format(area, installationId)))
-            {
-                return (area, installationId);
-            }
-        }
-
-        return null;
+        // Without overwriting, .NET links and unlinks, and a crash in between would leave a marker with
+        // two names, which is never opened.
+        File.Move(temporaryPath, Path.Combine(areaPath, FileName), overwrite: true);
     }
 
     // A file without a name gets its name in one step that never replaces anything. False means that
     // the filesystem does not support this.
-    private static bool TryCreateLinked(string areaPath, string path, byte[] content, StorageDisk disk)
+    private static bool TryCreateLinked(string areaPath, byte[] content, StorageDisk disk)
     {
         if (disk.TryCreateUnnamedFile(areaPath) is not SafeFileHandle handle)
         {
@@ -136,7 +147,7 @@ public static class StorageMarker
             disk.Flush(handle);
             try
             {
-                return StoredFilePromotion.TryLink(handle, path)
+                return StoredFilePromotion.TryLink(handle, Path.Combine(areaPath, FileName))
                     ? true
                     : throw new IOException("A storage marker appeared while it was being created.");
             }
