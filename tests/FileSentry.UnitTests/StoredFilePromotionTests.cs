@@ -314,6 +314,64 @@ public sealed class StoredFilePromotionTests : IDisposable
         Assert.Equal(unsupported, StorageErrors.IsHardLinkUnsupported(error));
     }
 
+    // EPERM, EIO, EACCES, ENOSPC, EROFS, and EDQUOT. Every other code keeps failing the promotion.
+    [Fact]
+    public void StorageErrors_AreRecognisedByTheirErrorCode()
+    {
+        int[] waiting = [1, 5, 13, 28, 30, 122];
+        foreach (int error in Enumerable.Range(0, 200))
+        {
+            int? expected = waiting.Contains(error) ? error : null;
+            var exception = new IOException("Simulated failure.", error);
+
+            Assert.Equal(expected, StoredFilePromotion.GetStorageError(exception));
+            Assert.Equal(
+                expected,
+                StoredFilePromotion.GetStorageError(new UnauthorizedAccessException("Simulated.", exception)));
+        }
+    }
+
+    // EPERM is among the codes of this exception, but waiting does not add hard links.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(31)]
+    [InlineData(38)]
+    [InlineData(95)]
+    public void MissingHardLinks_AreNoStorageErrorToWaitFor(int error) =>
+        Assert.Null(StoredFilePromotion.GetStorageError(new HardLinksNotSupportedException(error)));
+
+    [Fact]
+    public void ErrorsWithoutACode_AreNoStorageErrors()
+    {
+        Assert.Null(StoredFilePromotion.GetStorageError(new IOException("Other content.")));
+        Assert.Null(StoredFilePromotion.GetStorageError(new FileNotFoundException()));
+        Assert.Null(StoredFilePromotion.GetStorageError(new UnauthorizedAccessException()));
+        Assert.Null(StoredFilePromotion.GetStorageError(new InvalidOperationException()));
+    }
+
+    // The exception that .NET really throws, not a simulated one.
+    [Fact]
+    public async Task CopyIntoADirectoryWithoutWritePermission_ReportsAStorageError()
+    {
+        if (!OperatingSystem.IsLinux() || Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        UnixFileMode mode = File.GetUnixFileMode(_root);
+        File.SetUnixFileMode(_root, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Exception exception = await Assert.ThrowsAnyAsync<Exception>(() => CopyAsync());
+
+            Assert.Equal(13, StoredFilePromotion.GetStorageError(exception));
+        }
+        finally
+        {
+            File.SetUnixFileMode(_root, mode);
+        }
+    }
+
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private async Task<bool> CopyAsync(StoredFilePromotionObserver? observer = null)
