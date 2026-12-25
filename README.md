@@ -35,7 +35,8 @@ storage, a durable background scanner, Docker Compose, and GitHub Actions.
 See [architecture](docs/architecture.md) and the [threat model](docs/threat-model.md)
 for the trust boundaries and residual risks.
 To run FileSentry in production, follow the [deployment guide](docs/deployment.md) and
-the [backup and restore guide](docs/backup-restore.md).
+the [backup and restore guide](docs/backup-restore.md). The optional
+[monitoring guide](docs/monitoring.md) adds Prometheus with alerts and needs Docker 28 or newer.
 
 ## Implemented architecture
 

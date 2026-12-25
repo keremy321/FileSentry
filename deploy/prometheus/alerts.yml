@@ -1,0 +1,236 @@
+# Alert rules for the metrics in docs/metrics.md. docs/monitoring.md explains each alert and what to do.
+# Test cases are in tests/prometheus/alerts.test.yml.
+#
+# - Prometheus keeps showing the last value for 5 minutes after a metric has disappeared.
+# - A counter first appears with its first event, and "increase" does not see that one. So the rules use
+#   the whole value of a counter that did not exist at the start of the time range. After a pause of
+#   Prometheus, such an alert can therefore come once too often.
+# - "increase" estimates the whole time range, so 2 events become about 2.03. Where the number of events
+#   matters, "round" corrects that.
+# - "max by (job)" and "min by (job)" also give one alert if several API processes report the same.
+groups:
+  - name: filesentry
+    rules:
+      - alert: FileSentryNoMetrics
+        # This metric exists as long as the API runs.
+        expr: absent(filesentry_sample_age_seconds)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: FileSentry is down, or its metrics do not arrive.
+          description: No other alert works now. Look at "docker compose ps --all" and "docker compose logs --tail 50 api".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrynometrics
+
+      - alert: FileSentryWorkerStuck
+        expr: max by (job, filesentry_worker) (filesentry_worker_stalled) == 1
+        # After a pause of the whole process, one export can be faster than the worker.
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: The background worker "{{ $labels.filesentry_worker }}" of FileSentry hangs.
+          description: Look for errors of the disk and the database, then run "docker compose restart api". No file is lost.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryworkerstuck
+
+      - alert: FileSentryClamAvUnavailable
+        # Only 0 counts. A missing value means unknown. Loading signatures with the low-resource profile
+        # normally takes less than 5 minutes.
+        expr: min by (job) (filesentry_scanner_available) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: ClamAV does not answer, so files wait.
+          description: Look at "docker compose ps clamav". Docker does not restart an unhealthy container, so run "docker compose restart clamav".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryclamavunavailable
+
+      - alert: FileSentryFilesWaitTooLong
+        expr: max by (job) (filesentry_backlog_oldest_age_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A file has waited for its result for {{ $value | humanizeDuration }}.
+          description: Another alert often names the cause. Otherwise look at "docker compose logs --tail 100 api".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryfileswaittoolong
+
+      - alert: FileSentryBacklogNearLimit
+        expr: max by (job) (filesentry_backlog_files) >= on (job) 0.8 * min by (job) (filesentry_backlog_limit)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} files wait for a scan. That is at least 80% of the limit."
+          description: Uploads are rejected at the limit. Check whether ClamAV answers, and whether more files arrive than it can scan.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrybacklognearlimit
+
+      - alert: FileSentryBacklogFull
+        # The backlog is measured once a minute, so rejected uploads count too.
+        expr: |
+          max by (job) (filesentry_backlog_files) >= on (job) min by (job) (filesentry_backlog_limit)
+          or
+          sum by (job) (
+              (filesentry_uploads_total{filesentry_upload_outcome="scan_backlog_full"}
+                unless filesentry_uploads_total offset 5m)
+              or increase(filesentry_uploads_total{filesentry_upload_outcome="scan_backlog_full"}[5m])
+          ) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Too many files wait for a scan, so FileSentry rejects uploads.
+          description: Check whether ClamAV answers. Uploads are accepted again as soon as files are finished.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrybacklogfull
+
+      - alert: FileSentryBacklogUnknown
+        # Measured every minute. While it fails, the metrics of the backlog are missing.
+        expr: min by (job) (filesentry_sample_age_seconds{filesentry_sample="backlog"}) > 300
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: FileSentry could not read the backlog from PostgreSQL for {{ $value | humanizeDuration }}.
+          description: The alerts for waiting files do not work now. Look at "docker compose ps postgresql" and "docker compose logs --tail 50 postgresql".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrybacklogunknown
+
+      - alert: FileSentryManyFailedScans
+        # Files with a final result, not single attempts.
+        expr: |
+          round(sum by (job) (
+              (filesentry_scan_files_total{filesentry_file_status="scan_failed"}
+                unless filesentry_scan_files_total offset 1h)
+              or increase(filesentry_scan_files_total{filesentry_file_status="scan_failed"}[1h])
+          )) > 4
+        labels:
+          severity: warning
+        annotations:
+          summary: The scans of {{ $value | printf "%.0f" }} files failed for good within one hour.
+          description: They stay locked. Look for the reason with "docker compose logs --since 2h api" before users upload them again.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrymanyfailedscans
+
+      - alert: FileSentrySignaturesOld
+        # The second part: the API runs, but ClamAV has named no valid date of its signatures.
+        expr: |
+          min by (job) (filesentry_signatures_age_seconds) > 7 * 86400
+          or
+          min by (job) (filesentry_sample_age_seconds{filesentry_sample="signatures"})
+            unless on (job) filesentry_signatures_age_seconds
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: The virus signatures are older than 7 days, or their age is unknown.
+          description: ClamAV can miss new malware. Look for errors of freshclam in "docker compose logs clamav".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrysignaturesold
+
+      - alert: FileSentryLowDiskSpace
+        # 1 GiB above the space that must stay free. A little above that space, uploads are rejected.
+        expr: min by (job) (filesentry_storage_free_bytes) < on (job) max by (job) (filesentry_storage_free_minimum_bytes) + 1073741824
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The disk of FileSentry is almost full. Free: {{ $value | humanize1024 }}B."
+          description: Uploads are rejected soon, or already. Free some space or make the disk larger.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrylowdiskspace
+
+      - alert: FileSentryStorageUnreadable
+        expr: min by (job, filesentry_storage_area) (filesentry_storage_readable) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The free space of the storage area "{{ $labels.filesentry_storage_area }}" cannot be measured.
+          description: The disk is missing or hangs, and uploads are rejected. Check the disk and the mounts of the host.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrystorageunreadable
+
+      - alert: FileSentryFilesWaitForStorage
+        # A waiting file counts at every try, at least once a minute. Only with "storage_not_verified" the
+        # worker stops trying, so a lasting problem causes FileSentryUploadsFail or FileSentryMaintenanceSkipped.
+        expr: |
+          sum by (job, filesentry_promotion_reason) (
+              (filesentry_promotion_deferrals_total unless filesentry_promotion_deferrals_total offset 5m)
+              or increase(filesentry_promotion_deferrals_total[5m])
+          ) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: Scanned files cannot be stored. The reason is "{{ $labels.filesentry_promotion_reason }}".
+          description: Look at the disk, its free space, and its permissions. The files continue by themselves afterwards.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryfileswaitforstorage
+
+      - alert: FileSentryUploadsFail
+        # Only outcomes that are not the fault of the client.
+        expr: |
+          round(sum by (job, filesentry_upload_outcome) (
+              (filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded|storage_not_verified"}
+                unless filesentry_uploads_total offset 1h)
+              or increase(filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded|storage_not_verified"}[1h])
+          )) > 2
+        labels:
+          severity: critical
+        annotations:
+          summary: FileSentry could not accept uploads. The outcome is "{{ $labels.filesentry_upload_outcome }}".
+          description: Look for the reason with "docker compose logs --since 1h api".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryuploadsfail
+
+      - alert: FileSentryMaintenanceSkipped
+        # Finds storage that is not verified also without uploads. Maintenance runs once an hour. One skipped
+        # run alone can be normal after a restart, while PostgreSQL still holds the lock of the old process.
+        expr: |
+          round(sum by (job) (
+              (filesentry_maintenance_runs_total{filesentry_maintenance_outcome="skipped"}
+                unless filesentry_maintenance_runs_total offset 3h)
+              or increase(filesentry_maintenance_runs_total{filesentry_maintenance_outcome="skipped"}[3h])
+          )) > 1
+        labels:
+          severity: critical
+        annotations:
+          summary: Storage maintenance was skipped {{ $value }} times within 3 hours.
+          description: Probably storage is not verified, and nothing is accepted, scanned, or downloaded. Look for "Storage is not verified" in "docker compose logs --since 3h api".
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrymaintenanceskipped
+
+      - alert: FileSentryStorageFindings
+        # Not the findings that are normal while files are written, and not the ones of the next alert or
+        # of the retention periods. A finding of a later version fires too.
+        expr: |
+          max by (job, filesentry_maintenance_finding) (
+            filesentry_maintenance_findings{filesentry_maintenance_finding!~"recent_entry|in_flight_entry|record_busy|expired_temp_file|orphaned_file|deleted_record_file|interrupted_promotion|expired_failed_scan|expired_deleted_record"}
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Storage maintenance found {{ $value }} times "{{ $labels.filesentry_maintenance_finding }}".
+          description: The files and the database do not agree. Keep or set FILESENTRY_STORAGE_MAINTENANCE_MODE=ReportOnly and delete nothing until you know why.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrystoragefindings
+
+      - alert: FileSentryLeftoverFiles
+        # In the mode Enforce, the next runs remove them.
+        expr: |
+          max by (job, filesentry_maintenance_finding) (
+            filesentry_maintenance_findings{filesentry_maintenance_finding=~"expired_temp_file|orphaned_file|deleted_record_file|interrupted_promotion"}
+          ) > 0
+        for: 1d
+        labels:
+          severity: warning
+        annotations:
+          summary: Storage has had {{ $value }} leftover files ("{{ $labels.filesentry_maintenance_finding }}") for a day.
+          description: They only use disk space. Review the maintenance report before you let FileSentry remove them.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryleftoverfiles
+
+      - alert: FileSentryMaintenanceNotComplete
+        # Maintenance is on, and was already on 3 days ago, but no complete check ended since then. The API
+        # forgets the last check at a restart, so this uses the values that Prometheus has stored.
+        expr: |
+          max by (job) (filesentry_worker_stalled{filesentry_worker="maintenance"})
+          and on (job) present_over_time(filesentry_worker_stalled{filesentry_worker="maintenance"}[1h] offset 3d)
+          unless on (job) max_over_time(filesentry_maintenance_last_complete_seconds[3d]) > time() - 3 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: No complete check of the stored files has ended for 3 days.
+          description: Look at "docker compose logs api | grep 'Storage maintenance'". With very many files, let each run take longer.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrymaintenancenotcomplete
