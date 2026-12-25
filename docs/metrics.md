@@ -62,18 +62,26 @@ Issue [#75](https://github.com/keremy321/FileSentry/issues/75). The backlog limi
 | `filesentry.storage.readable` | Gauge, `{state}` | `filesentry.storage.area` | 3 | Can the free space be measured (`1`) or not (`0`)? |
 
 - `filesentry.upload.outcome`:
-  - `accepted`; `canceled` (the client went away); `commit_unknown` (it is not known whether the database stored the
-    upload); `other`;
+  - `accepted`; `canceled` (the client went away, or the API stopped, before the upload ended); `commit_unknown` (it is not
+    known whether the database stored the upload; the client gets `UPLOAD_FAILED`); `other` (for example a response
+    without an error code);
   - the error code of the response in lower case: `invalid_multipart`, `file_required`, `multiple_files`, `empty_file`,
     `file_too_large`, `unsupported_extension`, `invalid_docx`, `invalid_file_signature`, `file_type_mismatch`,
     `upload_timeout`, `upload_concurrency_limited`, `upload_rate_limited`, `storage_quota_exceeded`,
-    `storage_capacity_exceeded`, `scan_backlog_full` (planned in #85), and `upload_failed` for unexpected errors.
+    `storage_capacity_exceeded`, `scan_backlog_full`, and `upload_failed` for unexpected errors.
 - `filesentry.upload.step`:
   - `receive`: reading the body into the temp file;
   - `validate`: checking the file format;
   - `store`: writing, checking, and flushing the file in quarantine, wherever this happens in the code;
   - `commit`: the database transaction without the time of `store`.
-- `filesentry.storage.area`: `temp`, `quarantine`, `clean`.
+- Only accepted uploads have a duration, a size, and steps, so the steps can be compared with
+  `filesentry.upload.duration`. That starts after authentication and ends with the response. The rest belongs to no step:
+  the checks before the body, which read the database and the free space, the cleanup, and sending the response.
+- `filesentry.storage.area`: `temp`, `quarantine`, `clean`. Areas on the same disk report the same free space, so do not add
+  them up. The reserved space can be added up.
+- The free space is measured in the background every 30 seconds. `filesentry.storage.free` is missing if the last measurement
+  failed or is older than two minutes. `filesentry.storage.readable` is `0` in both cases, and missing only before the first
+  measurement. Uploads do not use these values. They measure the free space themselves.
 - Uploads are rejected somewhat above `filesentry.storage.free.minimum`, because running work, the new upload, and one
   promotion must fit as well. The outcome `storage_capacity_exceeded` shows the real rejections.
 - Each upload request that passed authentication counts exactly once, also if it is rejected before its body is read.

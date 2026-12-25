@@ -55,6 +55,10 @@ public sealed class StorageCapacityGuard(
         }
     }
 
+    // Without the lock, which is held while the disk is read. Only for the metrics: two areas read one
+    // after the other can belong to different moments.
+    public long ReadReservedBytes(StorageArea area) => Volatile.Read(ref _reservedByArea[(int)area]);
+
     // Returns null when the space is not available or cannot be determined.
     public Reservation? TryReserveUpload() => TryReserve(
         tempBytes: FileIngestionService.MaximumFileSizeBytes,
