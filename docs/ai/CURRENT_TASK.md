@@ -11,7 +11,7 @@ its issue, preserves the security invariants in `AGENTS.md`, passed an independe
 required checks are green. All other rules in `AGENTS.md` still apply, such as merging one at a time.
 Tags, releases, and publishing always need the owner.
 
-Merged so far (2026-12-25): #71, #72, #73, #74, #79, #80, and #85. The issues and the pull requests on GitHub
+Merged so far (2026-12-25): #71 to #75, #77, #79, #80, #85, and #86. The issues and the pull requests on GitHub
 have the current state.
 
 ## Where the work is defined
@@ -33,12 +33,14 @@ file does not repeat them.
 - The scan backlog is limited to 1,000 waiting files by default. The benchmark of #74 supports this number.
   Uploads may be slower in the last 100 places before the limit, because the limit is exact.
 - Files wait while ClamAV is unavailable. Everything that a file itself can cause still counts as an
-  attempt.
+  attempt. `docs/architecture.md` ("Waiting for ClamAV") lists each case.
 - With a wrong or uncertain storage volume, the API does not start. If this is found while it runs, all
   file operations and maintenance stop until a check succeeds. Nothing is served or deleted.
 - The default deployment must stay within the resource budgets in `docs/performance.md`, which are compared
   with v1.1.0. A change that can use more memory, CPU time, or time per file needs a measurement.
   With metrics on, the separate budget in the same document applies, compared with metrics off.
+- Single benchmark runs vary by several percent, also on GitHub machines. A value close to its budget needs at
+  least three complete runs. The median of all runs counts, including the ones that broke a budget.
 - `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in
   `MetricAllowList`.
 - Only #82 may add an EF Core migration.
