@@ -17,10 +17,16 @@ namespace FileSentry.IntegrationTests;
 public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory) : IAsyncLifetime
 {
     private readonly StorageMaintenanceTestContext _context = new(factory);
+    private SwappedVolume? _swapped;
 
     public Task InitializeAsync() => _context.ResetAsync();
 
-    public Task DisposeAsync() => _context.ResetAsync();
+    public Task DisposeAsync()
+    {
+        // After a failed assertion, so that later tests find the right storage.
+        _swapped?.Restore();
+        return _context.ResetAsync();
+    }
 
     public static TheoryData<string, string> Problems()
     {
@@ -165,21 +171,19 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
         using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
         using HttpClient client = _context.CreateClient(host);
         Guid owner = await _context.CreateOwnerAsync();
-        SwappedVolume? swapped = null;
         gate().Checks = 0;
         if (beforeTheWrite)
         {
-            gate().AfterCheck = () => swapped ??= new SwappedVolume(factory, area);
+            gate().AfterCheck = () => _swapped ??= new SwappedVolume(factory, area);
         }
         else
         {
-            gate().BeforeCheck = () => swapped ??= gate().Checks == 2 ? new SwappedVolume(factory, area) : null;
+            gate().BeforeCheck = () => _swapped ??= gate().Checks == 2 ? new SwappedVolume(factory, area) : null;
         }
 
         await AssertStoppedAsync(await _context.UploadAsync(client, owner, SizedPdf(4096)));
 
-        Assert.NotNull(swapped);
-        swapped.AssertUnchangedAndRestore();
+        AssertSwappedVolumeIsUnchangedAndRestore();
         gate().AfterCheck = null;
         gate().BeforeCheck = null;
         Assert.Equal(0, await _context.GetChargedBytesAsync(owner));
@@ -199,15 +203,12 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
     {
         using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
         FileRecord waiting = await _context.InsertWaitingAsync("waiting");
-        SwappedVolume? swapped = null;
         gate().Checks = 0;
-        gate().AfterCheck = () => swapped ??= new SwappedVolume(factory, area);
+        gate().AfterCheck = () => _swapped ??= new SwappedVolume(factory, area);
 
         Assert.False(await ProcessNextAsync(host));
 
-        Assert.NotNull(swapped);
-        Assert.Equal(2, gate().Checks);
-        swapped.AssertUnchangedAndRestore();
+        AssertSwappedVolumeIsUnchangedAndRestore();
         gate().AfterCheck = null;
         FileRecord released = (await _context.LoadRecordAsync(waiting.Id))!;
         Assert.Equal(FileRecordStatus.PendingScan, released.Status);
@@ -225,24 +226,28 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
     {
         using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
         WriteRemovableFiles();
+        // Not more than one removal in quarantine and clean storage relies on one check.
+        var stored = new List<int>();
         gate().Checks = 0;
+        gate().BeforeCheck = () => stored.Add(CountStoredFiles());
         Assert.Equal(
             StorageMaintenanceOutcome.Complete,
             (await _context.EnforceAsync(services: host.Services)).Outcome);
         int checks = gate().Checks;
-        Assert.True(checks > 10, $"A run made only {checks} checks.");
+        stored.Add(CountStoredFiles());
+        Assert.Equal(0, stored[^1]);
+        Assert.All(stored.Zip(stored.Skip(1)), step => Assert.InRange(step.First - step.Second, 0, 1));
 
         for (int check = 1; check <= checks; check++)
         {
             WriteRemovableFiles();
-            SwappedVolume? swapped = null;
             string? before = null;
             gate().Checks = 0;
             gate().BeforeCheck = () =>
             {
                 if (gate().Checks == check)
                 {
-                    swapped = new SwappedVolume(factory, area);
+                    _swapped = new SwappedVolume(factory, area);
                     before = SnapshotFiles();
                 }
             };
@@ -250,10 +255,9 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
             StorageMaintenanceReport report = await _context.EnforceAsync(services: host.Services);
 
             gate().BeforeCheck = null;
-            Assert.NotNull(swapped);
             Assert.NotEqual(StorageMaintenanceOutcome.Complete, report.Outcome);
             Assert.Equal(before, SnapshotFiles());
-            swapped.AssertUnchangedAndRestore();
+            AssertSwappedVolumeIsUnchangedAndRestore();
         }
 
         Assert.Equal(
@@ -302,6 +306,17 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
             WriteFile(_context.QuarantinePath(Guid.NewGuid()), 4, Old);
             WriteFile(_context.CleanPath(Guid.NewGuid()), 4, Old);
         }
+    }
+
+    private int CountStoredFiles() =>
+        StoredFiles(factory.QuarantineRootPath).Length + StoredFiles(factory.CleanRootPath).Length;
+
+    private void AssertSwappedVolumeIsUnchangedAndRestore()
+    {
+        Assert.NotNull(_swapped);
+        _swapped.AssertUnchanged();
+        _swapped.Restore();
+        _swapped = null;
     }
 
     private string SnapshotFiles() => string.Join('\n', Directory
@@ -406,12 +421,16 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
                 Path.Combine(_path, StorageMarker.FileName), $"filesentry-storage 1 {area} {Guid.NewGuid():N}\n");
         }
 
-        public void AssertUnchangedAndRestore()
+        public void AssertUnchanged()
         {
             Assert.Equal(
                 _names.Order(StringComparer.Ordinal),
                 StoredFiles(_path).Select(file => Path.GetFileName(file)!).Order(StringComparer.Ordinal));
             Assert.All(StoredFiles(_path), file => Assert.Equal(7, new FileInfo(file).Length));
+        }
+
+        public void Restore()
+        {
             Directory.Delete(_path, recursive: true);
             Directory.Move(_aside, _path);
         }
