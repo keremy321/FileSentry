@@ -72,13 +72,18 @@ send() {
 # Usage: count_uploads <pattern for the status>
 count_uploads() { awk -F '\t' -v status="^($1)\$" '$3 ~ status { count++ } END { print count + 0 }' "$uploads"; }
 
-# Usage: check_all_accepted. Every upload of this scenario until now.
-check_all_accepted() {
-  [[ "$(count_uploads '.*')" == "$(count_uploads 202)" ]] || fail "Not every upload was accepted: $(describe_uploads)"
+# Usage: check_answers [pattern]. Every upload of this scenario until now must be accepted, or have an answer that
+# matches the pattern: the status and the error code, or 000.
+check_answers() {
+  if answers | grep --invert-match --line-regexp --extended-regexp "202|${1:-202}" > /dev/null; then
+    fail "Uploads got other answers than expected: $(describe_uploads)."
+  fi
 }
 
+answers() { awk -F '\t' '{ print $3 ($3 ~ /^(202|000)$/ ? "" : " " $4) }' "$uploads"; }
+
 describe_uploads() {
-  awk -F '\t' '{ print $3 ($3 ~ /^(202|000)$/ ? "" : " " $4) }' "$uploads" | sort | uniq --count \
+  answers | sort | uniq --count \
     | awk '{ printf "%s%d x %s%s", (NR > 1 ? ", " : ""), $1, $2, ($3 ? " " $3 : "") }'
 }
 
@@ -145,7 +150,7 @@ last_long_enough() {
   log "The failure lasted $((SECONDS - outage_start)) seconds."
 }
 
-scan_is_running() { [[ "$(sql 'SELECT count(*) FROM "ScanAttempts" WHERE "CompletedAtUtc" IS NULL')" != 0 ]]; }
+scan_is_running() { [[ "$(sql 'SELECT count(*) FROM "ScanAttempts" WHERE "CompletedAtUtc" IS NULL')" =~ ^[1-9] ]]; }
 
 start_slow_scan() {
   send slow
@@ -258,13 +263,13 @@ check_files() {
         accepted[$answer]=true
         ;;
       # The client does not know whether the file was stored.
-      000 | 500) unanswered[$sha]=true ;;
+      000) unanswered[$sha]=true ;;
     esac
   done < "$uploads"
 
   for id in "${!status_of[@]}"; do
     sha="${sha_of[$id]}"
-    [[ -n "${accepted[$id]:-}" || -n "${unanswered[$sha]:-}" ]] \
+    [[ -n "${accepted[$id]:-}" || -n "${unanswered[$sha]:-}" ]] || commit_is_unknown "$id" \
       || fail "The file $id is stored, but its upload was rejected or never sent."
     case "${content_of[$sha]}:${status_of[$id]}" in
       good:Clean)
@@ -282,11 +287,19 @@ check_files() {
   log "${#status_of[@]} files have the right result, and the $clean clean ones the right content. Uploads: $(describe_uploads)."
 }
 
-# Usage: find_leftovers. Sets REPLY to the findings that the files without a record explain. Only an upload whose
-# client got no answer may leave such files, one in temp and one in quarantine. The one in temp can be incomplete, so
-# only the number is compared there.
+# Usage: commit_is_unknown <file ID, also without its dashes>. The API logged that the database did not confirm the
+# upload. The client got 500, and the API keeps the file in quarantine, because the database may have its record.
+commit_is_unknown() {
+  "${compose[@]}" logs --no-color --no-log-prefix api < /dev/null \
+    | sed --quiet 's/.*Commit outcome of upload \([0-9a-f-]*\) is unknown.*/\1/p' | tr --delete - > "$work_dir/unknown-commits"
+  grep --quiet --line-regexp --fixed-strings "${1//-/}" "$work_dir/unknown-commits"
+}
+
+# Usage: find_leftovers. Sets REPLY to the findings that the files without a record explain. Only two kinds of uploads
+# may leave such files: one that a killed API did not answer, in temp and in quarantine, and one with an unknown
+# commit, only in quarantine. The file in temp can be incomplete, so only the number is compared there.
 find_leftovers() {
-  local sha name temporary orphans=0 unanswered
+  local sha name id answer temporary orphans=0 unanswered
   # Maintenance reports only files that are older than its grace period.
   in_storage "find /storage -type f ! -name .filesentry-storage -exec touch --date '2 days ago' {} +"
   temporary="$(in_storage 'ls /storage/temp | wc --lines')"
@@ -294,11 +307,13 @@ find_leftovers() {
   in_storage 'cd /storage && find quarantine clean -type f ! -name .filesentry-storage -exec sha256sum {} +' > "$work_dir/stored"
   while read -r sha name; do
     if grep --quiet --line-regexp --fixed-strings "${name##*/}" "$work_dir/recorded"; then continue; fi
-    grep --quiet --perl-regexp "^\w+\t$sha\t(000|500)\t" "$uploads" "$work_dir/earlier-uploads" \
+    answer="$(awk -F '\t' -v sha="$sha" '$2 == sha { print $3 }' "$uploads" "$work_dir/earlier-uploads")"
+    id="${name##*/}"
+    [[ "$answer" == 000 ]] || { [[ "$answer" == 500 ]] && commit_is_unknown "${id%.quarantine}"; } \
       || fail "The stored file $name has no record, and no interrupted upload explains it."
     orphans=$((orphans + 1))
   done < "$work_dir/stored"
-  unanswered="$(count_uploads '000|500')"
+  unanswered="$(count_uploads 000)"
   ((temporary - old_temporary <= unanswered)) \
     || fail "$((temporary - old_temporary)) files were left behind in temp, but only $unanswered uploads had no answer."
   old_temporary=$temporary
@@ -318,10 +333,12 @@ check_maintenance() {
 # counters are 0.
 wait_for_new_counters() { wait_for_metric 30 'absent(filesentry_uploads_total) and on() filesentry_backlog_limit'; }
 
-# After each scenario. The files are deleted then, because the volumes are small. The API starts again for the
+# Usage: check_everything [pattern]. After each scenario. Without the pattern for check_answers, every upload must have
+# been accepted. The files are deleted then, because the volumes are small. The API starts again for the
 # maintenance, so every scenario begins with new counters.
 check_everything() {
   local id
+  check_answers "$@"
   check_files 240
   check_maintenance
   cut --fields=1 "$work_dir/listed" | while read -r id; do as bob 204 DELETE "/api/v1/files/$id"; done
@@ -351,7 +368,7 @@ run_checks() {
   local good infected good_path
   send small
   send infected
-  check_all_accepted
+  check_answers
   check_files 240
   good="$(awk -F '\t' '$1 == "good" { print $4 }' "$uploads")"
   infected="$(awk -F '\t' '$1 == "infected" { print $4 }' "$uploads")"
@@ -381,12 +398,19 @@ run_checks() {
   log "Taking the accepted file for a rejected one."
   sed --in-place "s/\t202\t$good/\t507\tSTORAGE_CAPACITY_EXCEEDED/" "$uploads"
   expect_failure 'its upload was rejected' check_files 240
-  expect_failure 'Not every upload was accepted' check_all_accepted
+  expect_failure 'other answers than expected' check_answers
+  expect_failure 'other answers than expected' check_answers '503 SCAN_BACKLOG_FULL'
   cp "$work_dir/uploads.copy" "$uploads"
 
   log "Leaving files in storage."
   expect_failure 'files were left behind' check_maintenance # the copy from above
+  # Also after an error of the database.
+  sed --in-place "s/\t202\t$good/\t500\tUPLOAD_FAILED/" "$uploads"
+  expect_failure 'files were left behind' check_maintenance
   in_storage 'mv /storage/temp/copy /storage/quarantine/0123456789abcdef0123456789abcdef.quarantine'
+  expect_failure 'no interrupted upload explains it' check_maintenance
+  expect_failure 'its upload was rejected' check_files 240
+  cp "$work_dir/uploads.copy" "$uploads"
   expect_failure 'no interrupted upload explains it' check_maintenance
   in_storage "mv /storage/quarantine/0123456789abcdef0123456789abcdef.quarantine $good_path.promoting"
   expect_failure 'no interrupted upload explains it' check_maintenance
@@ -414,8 +438,8 @@ fill() {
 
 check_full() {
   local free
-  free="$(in_storage "df --output=avail /storage/$1 | tail -n 1")"
-  ((free == 0)) || fail "The disk of '$1' is not full."
+  free="$(in_storage "df --output=avail /storage/$1 | tail -n 1 | tr -d ' '")"
+  [[ "$free" == 0 ]] || fail "The disk of '$1' is not full."
 }
 
 empty() { in_storage "rm /storage/$1/ballast"; }
@@ -456,14 +480,15 @@ run_full_disk_uploads() {
     send infected
     [[ "$(tail --lines=2 "$uploads" | cut --fields=3 | sort --unique)" == 202 ]] || fail "Uploads are still rejected."
     wait_for_metric 45 "$(storage_free "$area") > $minimum_free_bytes"
-    check_everything
+    check_everything '507 STORAGE_CAPACITY_EXCEEDED'
   done
 }
 
 uploads_ended() { [[ "$(count_uploads '.*')" == "$1" ]]; }
 
 run_full_disk_promotions() {
-  local deferrals='filesentry_promotion_deferrals_total{filesentry_promotion_reason="low_space"}' copied complete
+  local deferrals='filesentry_promotion_deferrals_total{filesentry_promotion_reason="low_space"}'
+  local copied complete=$((8 * 1024 * 1024 + 8)) space=$((4 * 1024 * 1024))
   log "Filling the disk of clean storage in the middle of a promotion."
   "${compose[@]}" pause clamav > /dev/null 2>&1
   send big
@@ -471,15 +496,16 @@ run_full_disk_promotions() {
   # shellcheck disable=SC2016
   watch_storage 'clean/*.promoting' '
     dd if=/dev/zero of=/storage/clean/ballast bs=1M 2>&1 | grep "No space left"
+    truncate --size=-'"$space"' /storage/clean/ballast
     echo "copied $(stat --format %s "$1") bytes"
     kill -CONT "$api"'
   "${compose[@]}" unpause clamav > /dev/null 2>&1
   begin_outage
   wait_for_watcher 'No space left'
-  copied="$(sed --quiet 's/^copied \([0-9]*\) bytes$/\1/p' "$work_dir/watcher")"
-  complete=$((8 * 1024 * 1024 + 8))
-  ((copied < complete)) || fail "The file was already copied when the disk was filled."
-  log "The disk was full after $copied of $complete bytes."
+  copied="$(sed --quiet 's/^copied \([0-9][0-9]*\) bytes$/\1/p' "$work_dir/watcher")"
+  [[ -n "$copied" ]] || fail "The size of the copy is unknown: $(< "$work_dir/watcher")"
+  ((copied + space < complete)) || fail "The disk was filled too late, after $copied of $complete bytes."
+  log "The API had copied $copied of $complete bytes, and there is space for $space more."
   wait_for 120 "The clean files do not wait for space." promotions_wait 4
   # The incomplete copy was removed.
   fill clean
@@ -495,7 +521,6 @@ run_full_disk_promotions() {
   wait_for_metric 45 "$(storage_free clean) > $minimum_free_bytes"
   wait_for 120 "Files still wait for a result." nothing_waits
   has_attempts '= 1' || fail "The full disk used a scan attempt."
-  check_all_accepted
   check_everything
 }
 
@@ -523,7 +548,7 @@ run_postgresql_stopped() {
   wait_for 240 "Files still wait for a result." nothing_waits
   # The result of the scan that was running is lost.
   has_attempts '= 2' || fail "The outage did not interrupt a scan, or it used more than one attempt of a file."
-  check_everything
+  check_everything '500 UPLOAD_FAILED|503 STORAGE_NOT_VERIFIED'
 }
 
 run_clamav_stopped() {
@@ -545,7 +570,7 @@ run_clamav_stopped() {
   # Only the scan that was running when ClamAV stopped counts.
   has_attempts '= 2' || fail "The outage did not interrupt a scan, or it used more than one attempt of a file."
   wait_for_metric 75 'filesentry_backlog_files == 0'
-  check_everything
+  check_everything '503 SCAN_BACKLOG_FULL'
 }
 
 signatures_were_loaded() {
@@ -570,13 +595,14 @@ run_signature_reload() {
   stop_lanes
   wait_for_metric 60 'filesentry_scanner_available == 1'
   wait_for_metric 60 "sum($clean) > $before"
-  # With it, the backlog can also reach its limit.
+  # With that profile, the backlog can also reach its limit.
   if [[ "$profile" != low-resource ]]; then
     metric_exists "min_over_time(filesentry_scanner_available[$((SECONDS - start))s]) == 1" \
       || fail "Files had to wait for ClamAV during the reload."
-    check_all_accepted
+    check_everything
+  else
+    check_everything '503 SCAN_BACKLOG_FULL'
   fi
-  check_everything
 }
 
 run_full_backlog() {
@@ -600,7 +626,7 @@ run_full_backlog() {
   send infected
   [[ "$(tail --lines=2 "$uploads" | cut --fields=3 | sort --unique)" == 202 ]] || fail "Uploads are still rejected."
   wait_for_metric 75 'filesentry_backlog_files == 0'
-  check_everything
+  check_everything '503 SCAN_BACKLOG_FULL'
 }
 
 # --- The API is killed ----------------------------------------------------------------------------------
@@ -633,7 +659,7 @@ run_killed_during_uploads() {
   [[ "$(tail --lines=2 "$uploads" | cut --fields=3 | sort --unique)" == 202 ]] || fail "Uploads are rejected after the restart."
   wait_for_metric 20 'filesentry_upload_active == 0'
   wait_for_metric 20 "sum($(upload_outcome accepted)) == 2"
-  check_everything
+  check_everything 000
 }
 
 run_killed_during_scan() {
@@ -670,7 +696,6 @@ run_killed_during_promotion() {
   # The answer of ClamAV was already stored.
   has_attempts '= 1' || fail "The interrupted promotion used a scan attempt."
   wait_for_metric 20 'sum(filesentry_scan_files_total{filesentry_file_status="clean"}) == 3'
-  check_all_accepted
   check_everything
 }
 
@@ -698,7 +723,6 @@ run_read_only_storage() {
   wait_for 120 "Files still wait for a result." nothing_waits
   has_attempts '= 1' || fail "Read-only storage used a scan attempt."
   wait_for_metric 20 'sum(filesentry_scan_files_total{filesentry_file_status="clean"}) == 3'
-  check_all_accepted
   check_everything
 }
 
@@ -740,7 +764,7 @@ run_collector() {
     wait_for_metric 20 'absent(filesentry_backlog_limit)'
     wait_for 30 "The API did not log that the collector failed." collector_failure_is_logged "$since"
     for kind in small big infected small; do send "$kind"; done
-    check_all_accepted
+    check_answers
     # Less than the 10 seconds after which an export ends.
     awk -F '\t' '$5 > 5 { exit 1 }' "$uploads" || fail "An upload waited for the collector."
     wait_for 60 "Files still wait for a result." nothing_waits
@@ -859,7 +883,9 @@ upload alice report.pdf
 upload alice image.png
 wait_for_status alice report.pdf Clean
 wait_for_status alice image.png Clean
-register_user bob # sends all files of the scenarios
+# Sends all files of the scenarios. Not the service key: while PostgreSQL is down, an upload with it already fails when
+# the key is checked (issue #118), and never reaches the code that stores files.
+register_user bob
 check_storage_maintenance
 wait_for_new_counters
 
