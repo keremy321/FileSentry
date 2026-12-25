@@ -41,10 +41,10 @@ public sealed class UnchargedStorageMeasurement(
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
             long unchargedBytes = await ListAsync(dbContext, stopping);
-            // A volume or the database can have been replaced meanwhile. The result is then wrong for this storage.
+            // The database can have been replaced meanwhile. The result is then wrong for this storage.
             return await storageIdentity.IsVerifiedAsync(dbContext, stopping)
                 ? unchargedBytes
-                : throw new IOException("Storage was not verified after it was listed.");
+                : throw NotVerified();
         }
         catch (Exception exception) when (!stopping.IsCancellationRequested)
         {
@@ -59,6 +59,9 @@ public sealed class UnchargedStorageMeasurement(
 
     // Lists all three areas once. A file that is being committed or promoted at that moment can
     // be counted although it is not a leftover; the next measurement corrects that.
+    //
+    // While a volume is gone, its files look deleted, and the result would be too low. The volume can be back at
+    // the end, so storage is checked after every area too, and after every batch of quarantine and clean storage.
     private async Task<long> ListAsync(
         FileSentryDbContext dbContext,
         CancellationToken cancellationToken)
@@ -75,6 +78,7 @@ public sealed class UnchargedStorageMeasurement(
             }
         }
 
+        ThrowIfNotVerified();
         unchargedBytes += await ListAsync(
             dbContext,
             storagePaths.QuarantineRootPath,
@@ -88,7 +92,7 @@ public sealed class UnchargedStorageMeasurement(
         return unchargedBytes;
     }
 
-    private static async Task<long> ListAsync(
+    private async Task<long> ListAsync(
         FileSentryDbContext dbContext,
         string root,
         FileStorageState chargedState,
@@ -115,10 +119,26 @@ public sealed class UnchargedStorageMeasurement(
                     0,
                     ReadLength(root, name) - chargedSizes.GetValueOrDefault(name));
             }
+
+            ThrowIfNotVerified();
         }
 
+        // An area that was gone when its listing began has no batch.
+        ThrowIfNotVerified();
         return unchargedBytes;
     }
+
+    // Reads only the three markers. The database is compared at the end: a wrong one has no records for these
+    // files, so the result would be too high and not too low.
+    private void ThrowIfNotVerified()
+    {
+        if (!storageIdentity.IsVerified())
+        {
+            throw NotVerified();
+        }
+    }
+
+    private static IOException NotVerified() => new("Storage was not verified while it was listed.");
 
     private static IEnumerable<StorageEntry> EnumerateFiles(string root) =>
         StorageInspector.EnumerateEntries(root).Where(entry =>
