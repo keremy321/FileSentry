@@ -299,17 +299,6 @@ public sealed class ReplacedDatabaseTests(AuthenticationApiFactory factory) : St
         Assert.NotNull(stored.NextScanAttemptAtUtc);
     }
 
-    // The lock keeps its connection, but does not look at the database again.
-    private sealed class WithoutLockChecks : TimeProvider
-    {
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
-            base.CreateTimer(
-                callback,
-                state,
-                dueTime == TimeSpan.FromSeconds(10) ? Timeout.InfiniteTimeSpan : dueTime,
-                period);
-    }
-
     // Runs once, after the first query with this text was answered and before its caller continues.
     private sealed class ActionAfterQuery(string text, string secondText, Func<Task> action) : DbCommandInterceptor
     {

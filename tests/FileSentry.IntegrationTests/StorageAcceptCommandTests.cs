@@ -341,7 +341,8 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
     public async Task DatabaseReplacedDuringMaintenance_StopsTheRunBeforeTheNextRemoval()
     {
         await using WebApplicationFactory<Program> host =
-            StorageMaintenanceTestContext.WithControlledGate(CreateHost(), out Func<ControlledStorageGate> gate);
+            StorageMaintenanceTestContext.WithControlledGate(
+                CreateHost(time: new WithoutLockChecks()), out Func<ControlledStorageGate> gate);
         _ = host.Services;
         StorageIdentity identity = await ReadIdentityAsync();
         var original = new StorageInstallation(identity.InstallationId, identity.MarkersCreatedAtUtc!.Value);
