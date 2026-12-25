@@ -144,7 +144,8 @@ groups:
           runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentrystorageunreadable
 
       - alert: FileSentryFilesWaitForStorage
-        # A waiting file counts at every try, at least once a minute.
+        # A waiting file counts at every try, at least once a minute. Only with "storage_not_verified" the
+        # worker stops trying, so a lasting problem causes FileSentryUploadsFail or FileSentryFilesWaitTooLong.
         expr: |
           sum by (job, filesentry_promotion_reason) (
               (filesentry_promotion_deferrals_total unless filesentry_promotion_deferrals_total offset 5m)
@@ -162,9 +163,9 @@ groups:
         # Only outcomes that are not the fault of the client.
         expr: |
           sum by (job, filesentry_upload_outcome) (
-              (filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded"}
+              (filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded|storage_not_verified"}
                 unless filesentry_uploads_total offset 1h)
-              or increase(filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded"}[1h])
+              or increase(filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|commit_unknown|storage_capacity_exceeded|storage_not_verified"}[1h])
           ) > 2
         labels:
           severity: critical

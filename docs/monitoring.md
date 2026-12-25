@@ -12,7 +12,14 @@ API --metrics, once a minute--> Prometheus <--only reading-- small proxy <--127.
 
 ## Start
 
-This needs Docker 28 or newer. `docker version` shows yours. See [Security](#security) for the reason.
+**This needs Docker 28 or newer. Check it before you start:**
+
+```bash
+docker version --format '{{.Server.Version}}'
+```
+
+Docker 27 refuses to start this example. Docker 26 and older start it without a warning, but do not keep other programs on the host away
+from Prometheus. Update Docker first. [Security](#security) explains the reason.
 
 Follow the [deployment guide](deployment.md) first. All commands run in the repository directory, with its two variables
 `COMPOSE_ENV_FILES` and `COMPOSE_FILE`. Append the file for monitoring to the second one, and start the stack again:
@@ -125,7 +132,13 @@ All alerts except the first one need metrics. If the API stops, they end after 5
 **Critical.** For 10 minutes, no metrics arrived. The API is down, or it cannot send them. Prometheus cannot see the difference.
 
 1. `docker compose ps --all`. If `api` does not run or restarts again and again, `docker compose logs --tail 50 migrate api` shows
-   the reason. An invalid setting is a common one.
+   the reason:
+   - `does not belong to this installation`, `none of them was found`, or `could not be checked`: a storage volume is wrong, empty, or not
+     readable. The API does not start then, and changed nothing. Follow [A volume is lost](backup-restore.md#a-volume-is-lost).
+     Do not accept the storage before you looked for the right volume.
+   - `because the database could not be used to check the storage`: look at `docker compose logs --tail 50 postgresql migrate`. The API
+     starts by itself when the database works.
+   - Otherwise an invalid setting is a common reason.
 2. If it runs, `curl --fail http://127.0.0.1:8080/health/ready` shows whether it works.
 3. If it works, look for `Metrics could not be sent to the collector` in its log. If it is there, look at
    `docker compose logs --tail 50 prometheus`. If the log does not say `Metrics export is on`, the API was started without
@@ -160,7 +173,9 @@ causes no alert.
 
 **Warning.** The oldest file has waited for its result for more than 30 minutes.
 
-1. Look for another alert first: a stuck worker, ClamAV, or storage.
+1. Look for another alert first: a stuck worker, ClamAV, or storage. Without uploads, no other alert shows storage that is not verified, so
+   also run `docker compose logs --since 1h api | grep -E 'Storage is not verified|uses the storage was lost'`. If it prints something, follow
+   [Storage is not verified](#storage-is-not-verified).
 2. Without one, compare `filesentry_backlog_files` over the last hours. If it falls, a burst of uploads is being worked off. If it
    grows, more files arrive than ClamAV can scan.
 3. If only a few files wait, look for errors in `docker compose logs --tail 100 api`.
@@ -234,6 +249,7 @@ label `filesentry_promotion_reason` names the cause:
 | `not_writable` | Storage is read-only or belongs to another user. After an error, Linux can make a disk read-only: look at `sudo dmesg`. See [Host permissions](deployment.md#host-permissions) |
 | `flush_failed`, `unreadable` | The disk reports errors. Make a backup and replace it |
 | `locked` | Another program uses the files, for example a backup or a virus scanner on the host |
+| `storage_not_verified` | A volume or the database changed while a file was moved. This reason alone rarely causes this alert, because the scanner then stops trying. See [Storage is not verified](#storage-is-not-verified) |
 | `other` | Look for `Promotion of clean-scanned file` in the log of the API |
 
 ### FileSentryUploadsFail
@@ -241,9 +257,25 @@ label `filesentry_promotion_reason` names the cause:
 **Critical.** At least 3 uploads failed within one hour, and not because of the client. The label `filesentry_upload_outcome` names the kind:
 
 - `storage_capacity_exceeded`: the disk is almost full, or `FILESENTRY_MAXIMUM_TOTAL_BYTES` is reached.
+- `storage_not_verified`: see [Storage is not verified](#storage-is-not-verified).
 - `upload_failed` and `commit_unknown`: an unexpected error, usually of the database or the disk. `docker compose logs --since 1h api` names it.
 
 The alert can stay for up to one hour after the last failed upload.
+
+#### Storage is not verified
+
+FileSentry compares a [marker in each storage volume](backup-restore.md#storage-markers) with the database. If this fails, uploads,
+downloads, deletions, scans, and maintenance stop, and nothing is deleted. `/health/ready` does not show it.
+`docker compose logs --since 1h api` names the cause:
+
+| Message | What to do |
+|---|---|
+| `Storage is not verified: the storage area ... does not belong to this installation` | A wrong or empty volume is mounted. Follow [A volume is lost](backup-restore.md#a-volume-is-lost) |
+| `Storage is not verified: it is uncertain ...` | The marker cannot be read. Look for errors of the disk with `sudo dmesg \| tail -50`, and check the [permissions](deployment.md#host-permissions) |
+| `Storage is not verified: the database was replaced, or other storage was accepted ...` | Check that the right database runs, then run `docker compose restart api` |
+| `The lock that shows that this API uses the storage was lost` | The API lost its connection to PostgreSQL. Look at `docker compose logs --tail 50 postgresql`. It continues by itself |
+
+The log repeats a message at most every 10 minutes. `Storage was verified again` means that everything continues.
 
 ### FileSentryStorageFindings
 
@@ -253,6 +285,8 @@ The alert can stay for up to one hour after the last failed upload.
    deleted then.
 2. `docker compose logs api | grep "Storage maintenance"` names the files.
 3. Compare the label `filesentry_maintenance_finding` with the table of [findings after a restore](backup-restore.md#5-review-the-maintenance-report).
+   `unverifiable_root` means that a storage area could not be used. If the log also says `Storage is not verified`, repair
+   [that](#storage-is-not-verified) first. The finding stays until the next complete run.
    `circuit_open` means that there were more unknown files than one run may delete. Almost always a wrong volume or backup is the reason.
 4. If files are missing or damaged, restore them from a [backup](backup-restore.md).
 
@@ -273,7 +307,9 @@ The alert can stay for up to one hour after the last failed upload.
    `FILESENTRY_STORAGE_MAINTENANCE_MAXIMUM_RUN_MINUTES`. If a check always needs more than 3 days on your server, change both `3d` and the
    `3` in the rule instead.
 3. An API that restarts often begins again each time. Find the reason for the restarts.
-4. A run that failed or could not read an area names the error.
+4. `skipped because storage is not verified`, or a run that stopped for this reason: see [Storage is not verified](#storage-is-not-verified).
+   The next run after the repair starts a new check.
+5. A run that failed or could not read an area names the error.
 
 ## Change the rules
 

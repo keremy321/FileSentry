@@ -335,6 +335,27 @@ tests:
           - labels: 'ALERTS{alertname="FileSentryUploadsFail", alertstate="firing", job="filesentry-api", filesentry_upload_outcome="storage_capacity_exceeded", severity="critical"}'
             value: 1
 
+  - name: The storage is not verified, and uploads are rejected
+    input_series:
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="storage_not_verified"}'
+        values: _x10 1 3x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 10m
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryUploadsFail", alertstate="firing", job="filesentry-api", filesentry_upload_outcome="storage_not_verified", severity="critical"}'
+            value: 1
+
+  - name: Uploads were rejected before and continue now
+    input_series:
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="storage_not_verified"}'
+        values: 5x100
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 70m
+
   - name: Clients make mistakes, and one upload failed
     input_series:
       - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="file_too_large"}'
