@@ -238,12 +238,12 @@ check_waiting_files() {
   log "None of the $count waiting or infected files can be downloaded."
 }
 
-# Usage: check_files [seconds]. Compares the files of this scenario with what the clients sent and with the
-# answers they got.
+# Usage: check_files <seconds>. Waits at most this long for the results. Then compares the files of this scenario
+# with what the clients sent and with the answers they got.
 check_files() {
   local content sha status answer id clean=0
   local -A status_of=() sha_of=() content_of=() accepted=() unanswered=()
-  wait_for "${1:-240}" "Files still wait for a result." nothing_waits
+  wait_for "$1" "Files still wait for a result." nothing_waits
   as bob 200 GET /api/v1/files
   jq --raw-output '.[] | select(.status != "Deleted") | [.fileId, .status, .sha256] | @tsv' "$work_dir/body" > "$work_dir/listed"
   while IFS=$'\t' read -r id status sha; do
@@ -322,7 +322,7 @@ wait_for_new_counters() { wait_for_metric 30 'absent(filesentry_uploads_total) a
 # maintenance, so every scenario begins with new counters.
 check_everything() {
   local id
-  check_files
+  check_files 240
   check_maintenance
   cut --fields=1 "$work_dir/listed" | while read -r id; do as bob 204 DELETE "/api/v1/files/$id"; done
   cat "$uploads" >> "$work_dir/earlier-uploads"
@@ -352,7 +352,7 @@ run_checks() {
   send small
   send infected
   check_all_accepted
-  check_files
+  check_files 240
   good="$(awk -F '\t' '$1 == "good" { print $4 }' "$uploads")"
   infected="$(awk -F '\t' '$1 == "infected" { print $4 }' "$uploads")"
   good_path="/storage/clean/${good//-/}.quarantine"
@@ -360,27 +360,27 @@ run_checks() {
 
   log "Damaging a stored file."
   in_storage "cp --archive $good_path /storage/temp/copy && printf '\\000\\000' | dd of=$good_path bs=1 seek=100 conv=notrunc status=none"
-  expect_failure 'has another SHA-256' check_files
+  expect_failure 'has another SHA-256' check_files 240
   in_storage "cp --archive /storage/temp/copy $good_path"
   log "Hiding an accepted file from its owner."
   sql "UPDATE \"FileRecords\" SET \"OwnerId\" = (SELECT \"OwnerId\" FROM \"FileRecords\" WHERE \"Id\" = '${file_ids[report.pdf]}') WHERE \"Id\" = '$good'"
-  expect_failure 'is lost' check_files
+  expect_failure 'is lost' check_files 240
   sql "UPDATE \"FileRecords\" SET \"OwnerId\" = (SELECT \"OwnerId\" FROM \"FileRecords\" WHERE \"Id\" = '$infected') WHERE \"Id\" = '$good'"
   log "Letting a good file fail."
   sql "UPDATE \"FileRecords\" SET \"Status\" = 'ScanFailed' WHERE \"Id\" = '$good'"
-  expect_failure "The good file .* is 'ScanFailed'" check_files
+  expect_failure "The good file .* is 'ScanFailed'" check_files 240
   log "Letting a file wait forever."
   sql "UPDATE \"FileRecords\" SET \"Status\" = 'PendingScan', \"NextScanAttemptAtUtc\" = now() + interval '1 day' WHERE \"Id\" = '$good'"
   expect_failure 'still wait' check_files 3
   sql "UPDATE \"FileRecords\" SET \"Status\" = 'Clean', \"NextScanAttemptAtUtc\" = NULL WHERE \"Id\" = '$good'"
   log "Taking the clean file for an infected one."
   sed --in-place 's/^good/infected/' "$uploads"
-  expect_failure "The infected file .* is 'Clean'" check_files
+  expect_failure "The infected file .* is 'Clean'" check_files 240
   cp "$work_dir/uploads.copy" "$uploads"
   expect_failure 'returned HTTP 200 instead of 409' check_not_downloadable "$good"
   log "Taking the accepted file for a rejected one."
   sed --in-place "s/\t202\t$good/\t507\tSTORAGE_CAPACITY_EXCEEDED/" "$uploads"
-  expect_failure 'its upload was rejected' check_files
+  expect_failure 'its upload was rejected' check_files 240
   expect_failure 'Not every upload was accepted' check_all_accepted
   cp "$work_dir/uploads.copy" "$uploads"
 
@@ -829,7 +829,7 @@ services:
     volumes: ["$work_dir/collector:/collector:ro"]
     healthcheck: { disable: true } # the one of ClamAV
   prometheus:
-    image: prom/prometheus:v3.13.7-distroless@sha256:48b64edc324c1b4120066d9ebb27d9378568418efc2da198dfd121654756078c
+    image: $(awk '/image: prom/ { print $2 }' "$checkout/deploy/docker-compose.monitoring.yml")
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
