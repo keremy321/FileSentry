@@ -2,7 +2,12 @@ using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Storage;
 using FileSentry.Api.Infrastructure.Storage;
+using FileSentry.Api.Persistence;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace FileSentry.IntegrationTests;
 
@@ -44,6 +49,25 @@ public sealed class StorageIdentityStartupTests(AuthenticationApiFactory factory
         Assert.Equal(interrupted.InstallationId, identity.InstallationId);
         Assert.NotNull(identity.MarkersCreatedAtUtc);
         AssertMarkers(identity.InstallationId);
+    }
+
+    // Building the model takes a large part of the time until the API is ready, and the start waits for this check.
+    [Fact]
+    public async Task NormalStart_DoesNotBuildTheModelOfEntityFramework()
+    {
+        Start();
+        await using WebApplicationFactory<Program> api = CreateHost().WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.ConfigureDbContext<FileSentryDbContext>(
+                options => options.ReplaceService<IModelCustomizer, CountingModelCustomizer>())));
+        int before = CountingModelCustomizer.Models;
+
+        _ = api.Services;
+
+        Assert.Equal(before, CountingModelCustomizer.Models);
+        // The first query does, so the test would notice it.
+        await using AsyncServiceScope scope = api.Services.CreateAsyncScope();
+        Assert.True(await scope.ServiceProvider.GetRequiredService<FileSentryDbContext>().StorageIdentities.AnyAsync());
+        Assert.Equal(before + 1, CountingModelCustomizer.Models);
     }
 
     // The crash was after the last marker and before the note in the database.
@@ -279,5 +303,17 @@ public sealed class StorageIdentityStartupTests(AuthenticationApiFactory factory
         Start();
 
         AssertMarkers((await ReadIdentityAsync()).InstallationId);
+    }
+
+    private sealed class CountingModelCustomizer(ModelCustomizerDependencies dependencies)
+        : RelationalModelCustomizer(dependencies)
+    {
+        public static int Models;
+
+        public override void Customize(ModelBuilder modelBuilder, DbContext context)
+        {
+            Interlocked.Increment(ref Models);
+            base.Customize(modelBuilder, context);
+        }
     }
 }

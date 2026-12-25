@@ -195,8 +195,16 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
     public async Task ConnectionPoolIsNotNamedAfterTheConnectionString()
     {
         await using var receiver = new OtlpReceiver();
-        using WebApplicationFactory<Program> api = factory.WithWebHostBuilder(builder =>
-            builder.UseSetting("Telemetry:Endpoint", receiver.Endpoint));
+        // Tells the pools of this host from those of other hosts of this test process.
+        string applicationName = $"pool-{Guid.NewGuid():N}";
+        var connectionString = new NpgsqlConnectionStringBuilder(DatabaseConnectionString)
+        {
+            ApplicationName = applicationName
+        };
+        using WebApplicationFactory<Program> api = factory.WithWebHostBuilder(builder => builder
+            .UseSetting("Telemetry:Endpoint", receiver.Endpoint)
+            .ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["ConnectionStrings:PostgreSql"] = connectionString.ToString() })));
         using HttpClient client = api.CreateClient();
         (await client.GetAsync("/health/ready")).EnsureSuccessStatusCode();
 
@@ -222,8 +230,9 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
         listener.Start();
         listener.RecordObservableInstruments();
 
-        // Other hosts of this test process have pools with the default name.
         Assert.Contains("filesentry", poolNames);
+        Assert.DoesNotContain(
+            poolNames, name => name?.Contains(applicationName, StringComparison.Ordinal) == true);
     }
 
     [Theory]
