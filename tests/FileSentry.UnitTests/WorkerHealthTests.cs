@@ -130,12 +130,17 @@ public sealed class WorkerHealthTests : IDisposable
     public async Task PauseOfTheWholeProcess_CausesNoWarning()
     {
         await _watchdog.StartAsync(default);
-        _health.Scanner.WaitFor(TimeSpan.FromSeconds(10));
-        _clock.Advance(TimeSpan.FromHours(1));
-        Assert.True(_health.Scanner.IsStalled);
 
-        _health.Scanner.Beat();
-        Pass(WorkerWatchdog.CheckInterval);
+        // The first pause must not count for the second one.
+        for (int pause = 1; pause <= 2; pause++)
+        {
+            _health.Scanner.WaitFor(TimeSpan.FromSeconds(10));
+            _clock.Advance(TimeSpan.FromHours(1));
+            Assert.True(_health.Scanner.IsStalled);
+
+            _health.Scanner.Beat();
+            Pass(WorkerWatchdog.CheckInterval);
+        }
 
         Assert.Empty(_logger.Entries);
     }

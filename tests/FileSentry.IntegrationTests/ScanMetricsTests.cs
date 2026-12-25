@@ -82,6 +82,33 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
         Assert.Empty(metrics.Take());
     }
 
+    // The clock moves only at these points: in each of the three commits, in the answer of ClamAV, and in
+    // the promotion.
+    [Fact]
+    public async Task EachStep_HasItsOwnTime()
+    {
+        using WebApplicationFactory<Program> host = CreateHost(
+            services => services.AddSingleton<StoredFilePromotionObserver>(step =>
+            {
+                if (step == StoredFilePromotionStep.OriginalUnneeded)
+                {
+                    _clock.Advance(TimeSpan.FromSeconds(4));
+                }
+            }),
+            new SlowCommits(_clock, 1, 8, 16));
+        using var metrics = new Recorder(host);
+        _clamd.Answer = _ =>
+        {
+            _clock.Advance(TimeSpan.FromSeconds(2));
+            return "stream: OK";
+        };
+        await _context.InsertWaitingAsync("clean");
+
+        Assert.True(await ProcessNextAsync(host));
+
+        Assert.Equal(["claim 1", "scan 2", "finalize 24", "copy 4"], metrics.TakeSteps());
+    }
+
     [Theory]
     [InlineData(null, "malformed_response")]
     [InlineData("stream: leaked ERROR", "scanner_error")]
@@ -123,25 +150,34 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
 
     // ------------------------------------------------------------------ lost connections
 
-    // The connection is really gone when the worker commits its claim, the result of ClamAV, or the
-    // final result. The recovery then finishes or repeats the scan.
+    // The connection is really gone when the worker commits the result of ClamAV (2) or the final result (3).
+    // The recovery then repeats or finishes the scan. In the last case, the recovery also loses its connection
+    // when it commits that the first attempt was interrupted.
     [Theory]
-    [InlineData(2, 2)]
-    [InlineData(3, 1)]
-    public async Task ConnectionLostBeforeACommit_CountsTheFinalResultOnce(int commit, int scans)
+    [InlineData(new[] { 2 }, 2)]
+    [InlineData(new[] { 3 }, 1)]
+    [InlineData(new[] { 2, 3 }, 2)]
+    public async Task ConnectionLostBeforeACommit_CountsTheFinalResultOnce(int[] commits, int scans)
     {
-        var connection = new BreakingConnection(commit, afterCommit: false, _context.GetConnectionStringAsync);
+        var connection = new BreakingConnection(commits, afterCommit: false, _context.GetConnectionStringAsync);
         using WebApplicationFactory<Program> host = CreateHost(interceptors: connection);
         using var metrics = new Recorder(host);
         FileRecord file = await _context.InsertWaitingAsync("clean");
 
         await Assert.ThrowsAnyAsync<Exception>(() => ProcessNextAsync(host));
-        Assert.True(connection.WasLost);
+        Assert.Equal(1, connection.Losses);
         Assert.Empty(metrics.TakeCounts());
+        if (commits.Length > 1)
+        {
+            _clock.Advance(2 * RetryDelay);
+            await Assert.ThrowsAnyAsync<Exception>(() => PrepareAsync(host));
+            Assert.Equal(2, connection.Losses);
+            Assert.Empty(metrics.TakeCounts());
+        }
 
         await FinishAsync(host, file);
         Assert.Equal(
-            commit == 2
+            commits[0] == 2
                 ? ["scan.attempts failed worker_interrupted", "scan.retries", "scan.attempts clean", "scan.files clean", "scan.time_to_result"]
                 : ["scan.attempts clean", "scan.files clean", "scan.time_to_result"],
             metrics.TakeCounts());
@@ -153,13 +189,13 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
     [Fact]
     public async Task ConnectionLostAfterTheFinalCommit_NeverCountsTwice()
     {
-        var connection = new BreakingConnection(3, afterCommit: true, _context.GetConnectionStringAsync);
+        var connection = new BreakingConnection([3], afterCommit: true, _context.GetConnectionStringAsync);
         using WebApplicationFactory<Program> host = CreateHost(interceptors: connection);
         using var metrics = new Recorder(host);
         FileRecord file = await _context.InsertWaitingAsync("clean");
 
         await Assert.ThrowsAnyAsync<Exception>(() => ProcessNextAsync(host));
-        Assert.True(connection.WasLost);
+        Assert.Equal(1, connection.Losses);
         Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(file.Id))!.Status);
         await FinishAsync(host, file);
 
@@ -474,6 +510,7 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
                 UseClock<WorkerHealth>(target);
                 UseClock<ScanWakeUpSignal>(target);
                 UseClock<ClamAvAvailability>(target);
+                UseClock<ScanMetrics>(target);
                 target.AddScoped(provider =>
                     ActivatorUtilities.CreateInstance<FileScanWorkflowService>(provider, _clock));
                 services?.Invoke(target);
@@ -542,14 +579,30 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
             Task.FromResult(ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable));
     }
 
-    // Ends the connection of the worker on the server directly before the given commit of its next file, or
-    // loses the answer to that commit.
-    private sealed class BreakingConnection(int commit, bool afterCommit, Func<Task<string>> getConnectionString)
+    // Each commit of the worker takes the next number of seconds.
+    private sealed class SlowCommits(TimerClock clock, params int[] seconds) : DbTransactionInterceptor
+    {
+        private int _commits;
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default)
+        {
+            clock.Advance(TimeSpan.FromSeconds(seconds[_commits++]));
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    // Ends the connection of the worker on the server directly before the given commits, counted from the
+    // claim, or loses the answers to them.
+    private sealed class BreakingConnection(int[] commits, bool afterCommit, Func<Task<string>> getConnectionString)
         : DbTransactionInterceptor
     {
         private int _commits;
 
-        public bool WasLost { get; private set; }
+        public int Losses { get; private set; }
 
         public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
             DbTransaction transaction,
@@ -557,7 +610,7 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
             InterceptionResult result,
             CancellationToken cancellationToken = default)
         {
-            if (++_commits == commit && !afterCommit)
+            if (commits.Contains(++_commits) && !afterCommit)
             {
                 await BreakAsync((NpgsqlConnection)transaction.Connection!);
             }
@@ -570,9 +623,9 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
             TransactionEndEventData eventData,
             CancellationToken cancellationToken = default)
         {
-            if (_commits == commit && afterCommit)
+            if (commits.Contains(_commits) && afterCommit)
             {
-                WasLost = true;
+                Losses++;
                 throw new NpgsqlException("Simulated lost acknowledgement.");
             }
 
@@ -585,7 +638,8 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
             await using var other = new NpgsqlConnection(await getConnectionString());
             await other.OpenAsync();
             await using var command = new NpgsqlCommand($"SELECT pg_terminate_backend({process}, 5000)", other);
-            WasLost = (bool)(await command.ExecuteScalarAsync())!;
+            Assert.True((bool)(await command.ExecuteScalarAsync())!);
+            Losses++;
         }
     }
 
@@ -633,6 +687,7 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
         private readonly Lock _lock = new();
         private readonly MeterListener _listener = new();
         private readonly List<string> _values = [];
+        private readonly List<string> _steps = [];
         private readonly List<string> _gauges = [];
 
         public Recorder(WebApplicationFactory<Program> host)
@@ -660,6 +715,17 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
                 List<string> values = [.. _values];
                 _values.Clear();
                 return values;
+            }
+        }
+
+        // The steps since the last call, with their seconds.
+        public List<string> TakeSteps()
+        {
+            lock (_lock)
+            {
+                List<string> steps = [.. _steps];
+                _steps.Clear();
+                return steps;
             }
         }
 
@@ -693,6 +759,10 @@ public sealed class ScanMetricsTests(AuthenticationApiFactory factory) : IAsyncL
 
                 Assert.True(instrument is Histogram<double> || value is 1L, name);
                 _values.Add(name);
+                if (instrument.Name == "filesentry.scan.step.duration")
+                {
+                    _steps.Add($"{tags[0].Value} {value.ToString(null, CultureInfo.InvariantCulture)}");
+                }
             }
         }
     }
