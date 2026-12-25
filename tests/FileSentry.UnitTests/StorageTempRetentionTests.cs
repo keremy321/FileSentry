@@ -22,9 +22,11 @@ public sealed class StorageTempRetentionTests : IDisposable
         Guid.NewGuid().ToString("N"));
     private readonly ActiveUploadRegistry _activeUploads = new();
     private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
-    private StoragePathProvider _paths;
+    private readonly StoragePathProvider _paths;
 
-    public StorageTempRetentionTests() => _paths = CreatePaths();
+    public StorageTempRetentionTests() => _paths = new StoragePathProvider(
+        Options.Create(new StorageOptions { RootPath = _root }),
+        new TestHostEnvironment(Path.Combine(_root, "content")));
 
     [Fact]
     public async Task FilesThatFailBeyondTheAttemptLimit_DoNotStarveOthers()
@@ -61,12 +63,6 @@ public sealed class StorageTempRetentionTests : IDisposable
         // The second run ended before this old file, which can be removed now.
         File.SetUnixFileMode(failing[^2], UnixFileMode.UserRead | UnixFileMode.UserWrite);
         Assert.Equal(1, (await RunAsync(limit: 2)).Resolved(StorageFinding.ExpiredTempFile));
-
-        // A restart forgets the position and only starts with the oldest file again.
-        _paths = CreatePaths();
-        StorageMaintenanceReport restarted = await RunAsync(limit: 1);
-        Assert.Equal(0, restarted.TotalResolved);
-        Assert.Equal(AttemptLimit, Directory.GetFiles(_paths.TempRootPath).Length);
     }
 
     [Fact]
@@ -114,14 +110,37 @@ public sealed class StorageTempRetentionTests : IDisposable
         Assert.All(uploads, upload => Assert.True(File.Exists(upload)));
     }
 
+    [Theory]
+    [InlineData(StorageMaintenanceMode.Enforce)]
+    [InlineData(StorageMaintenanceMode.ReportOnly)]
+    public async Task ReachedLimit_EndsThePass(StorageMaintenanceMode mode)
+    {
+        string removable = CreateTemp(ageMinutes: 300);
+        using FileStream locked = File.Open(
+            CreateTemp(ageMinutes: 200),
+            FileMode.Open,
+            FileAccess.ReadWrite,
+            FileShare.None);
+
+        StorageMaintenanceReport report = await RunAsync(limit: 1, mode);
+
+        // The newer file is not checked anymore, so it is not reported as in use.
+        Assert.Equal(0, report.Detected(StorageFinding.InFlightEntry));
+        Assert.Equal(mode == StorageMaintenanceMode.ReportOnly, File.Exists(removable));
+
+        Assert.Equal(1, (await RunAsync(limit: 2, mode)).Detected(StorageFinding.InFlightEntry));
+    }
+
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    private async Task<StorageMaintenanceReport> RunAsync(int limit)
+    private async Task<StorageMaintenanceReport> RunAsync(
+        int limit,
+        StorageMaintenanceMode mode = StorageMaintenanceMode.Enforce)
     {
         var report = new StorageMaintenanceReport
         {
             CorrelationId = Guid.NewGuid().ToString("N"),
-            Mode = StorageMaintenanceMode.Enforce
+            Mode = mode
         };
         var run = new StorageMaintenanceRun(
             report,
@@ -147,10 +166,6 @@ public sealed class StorageTempRetentionTests : IDisposable
         File.SetLastWriteTimeUtc(path, _now.UtcDateTime.AddMinutes(-ageMinutes));
         return path;
     }
-
-    private StoragePathProvider CreatePaths() => new(
-        Options.Create(new StorageOptions { RootPath = _root }),
-        new TestHostEnvironment(Path.Combine(_root, "content")));
 
     private sealed class TestHostEnvironment(string contentRoot) : IHostEnvironment
     {

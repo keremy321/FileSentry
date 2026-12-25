@@ -122,11 +122,14 @@ attempts, not inspections, so missing, mismatched, unverifiable, or locked recor
 cannot starve newer ones. A verified record whose unlink keeps failing still uses
 part of the budget on every run. The cursor must strictly advance in PostgreSQL's
 `(timestamptz, uuid)` order, so anomalous timestamps that do not round-trip stop
-the pass instead of repeating pages. Temp retention
-passes over locked or unreadable files too. It checks at most 10,000 expired files per run,
-oldest first, and removes at most `MaximumActionsPerPass` of them. If it reaches the first
-limit, the next run continues with the files behind the last checked one. This position is only
-in memory and decides nothing but the order.
+the pass instead of repeating pages.
+
+Temp retention passes over locked or unreadable files too. It checks at most 10,000 expired
+files per run, oldest first, and removes at most `MaximumActionsPerPass` of them. If a run
+checks all it may without reaching the limit for removals, the next run continues behind the
+last checked file. Otherwise the next run starts with the oldest file again. So with 10,000 or
+more files that always fail, only every second run may remove something. The position is only in
+memory and decides nothing but the order.
 
 ### ClamAV
 
