@@ -20,6 +20,7 @@ rounds=1
 default=false
 output=""
 uploads_pid=""
+signatures="" # their number, which must be the same after every update
 
 while (($# > 0)); do
   case "$1" in
@@ -38,6 +39,29 @@ while (($# > 0)); do
   esac
   shift
 done
+
+# Ends the uploads before the directory they use is removed.
+stop_and_clean_up() {
+  local exit_code=$?
+  trap '' INT TERM
+  set +e
+  if [[ -n "$uploads_pid" ]]; then
+    touch "$work_dir/stop"
+    wait "$uploads_pid" 2> /dev/null
+  fi
+  (exit "$exit_code")
+  cleanup
+}
+
+# Usage: wait_for <seconds> <message> <command...>. Repeats the command until it succeeds.
+wait_for() {
+  local deadline=$((SECONDS + $1)) message="$2"
+  shift 2
+  until "$@"; do
+    ((SECONDS < deadline)) || fail "$message"
+    sleep 1
+  done
+}
 
 # Different files, because ClamAV remembers files it has seen: small and large ones that cannot be
 # compressed, and a document that becomes 100 MB when ClamAV unpacks it.
@@ -90,9 +114,11 @@ stop_uploads() {
   local count
   touch "$work_dir/stop"
   wait "$uploads_pid"
+  uploads_pid=""
   count="$(sort "$work_dir/uploads" | uniq --count | tr --squeeze-repeats ' \n' ' ')"
   log "Uploads (number and status):$count"
   if grep --quiet --invert-match '^202$' "$work_dir/uploads"; then fail "Not all uploads were accepted."; fi
+  (($(wc --lines < "$work_dir/uploads") >= 15)) || fail "There were too few uploads for a load."
 }
 
 start_memory_samples() {
@@ -144,6 +170,20 @@ wait_for_scans() {
 # Usage: clamav_logged <since> <text>
 clamav_logged() { [[ "$("${compose[@]}" logs --no-color --since "$1" clamav 2>&1)" == *"$2"* ]]; }
 
+# Usage: signatures_loaded <since> <update or reload>. True after ClamAV has loaded all signatures. After
+# an update, only a load counts that came after the last downloaded file.
+signatures_loaded() {
+  local lines
+  lines="$("${compose[@]}" logs --no-color --since "$1" clamav 2>&1)"
+  if [[ "$2" != reload ]]; then
+    [[ "$lines" == *"Clamd successfully notified"* ]] || return 1
+    lines="${lines##*Clamd successfully notified}"
+  fi
+  [[ "$lines" =~ correctly\ reloaded\ \(([0-9]+)\ signatures\) ]] || return 1
+  signatures="${signatures:-${BASH_REMATCH[1]}}"
+  [[ "${BASH_REMATCH[1]}" == "$signatures" ]] || fail "ClamAV loaded ${BASH_REMATCH[1]} instead of $signatures signatures."
+}
+
 # Usage: measure <what> <command in the ClamAV container>. The command makes ClamAV load signatures.
 measure() {
   local what="$1" command="$2" since start
@@ -153,11 +193,7 @@ measure() {
   since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
   start=$SECONDS
   "${compose[@]}" exec -T clamav sh -c "$command" > /dev/null
-  until clamav_logged "$since" 'Database correctly reloaded'; do
-    ((SECONDS - start < 600)) || fail "ClamAV did not load the signatures."
-    if clamav_logged "$since" "Can't download"; then fail "ClamAV could not download the signatures."; fi
-    sleep 1
-  done
+  wait_for 600 "ClamAV did not load the signatures." signatures_loaded "$since" "$what"
   start=$((SECONDS - start))
   sleep 10
   stop_memory_samples "$what" "$start"
@@ -210,6 +246,7 @@ use_mirror() {
 require_commands docker git curl jq python3
 if [[ "$default" == false ]]; then export FILESENTRY_TEST_PROFILE=low-resource; fi
 start_test low-resource
+trap stop_and_clean_up EXIT
 clone_repository
 git -C "$checkout" checkout --quiet --detach "$(git -C "$repository_root" rev-parse HEAD)"
 cp "$checkout/deploy/.env.example" "$checkout/deploy/.env"
@@ -265,10 +302,12 @@ log "Stopping ClamAV for lack of memory."
 container="$("${compose[@]}" ps --quiet clamav)"
 docker update --memory 300m --memory-swap 300m "$container" > /dev/null
 find_cgroup clamav
-until grep --quiet '^oom_kill [1-9]' "$REPLY/memory.events"; do
+clamav_cgroup="$REPLY"
+clamav_was_killed() {
   "${compose[@]}" exec -T clamav clamdscan --reload > /dev/null 2>&1 || true
-  sleep 1
-done
+  grep --quiet '^oom_kill [1-9]' "$clamav_cgroup/memory.events"
+}
+wait_for 60 "ClamAV was not stopped." clamav_was_killed
 upload alice report.pdf
 upload alice infected.pdf
 sleep 60
@@ -283,22 +322,28 @@ wait_for_status alice report.pdf Clean
 check_download alice report.pdf
 check_unavailable alice infected.pdf Infected
 
-# With this profile, ClamAV has no signatures at all after a failed load. It must not answer "clean" then.
+# With this profile, ClamAV has no signatures at all after a failed load. It must not answer "clean" then,
+# and it must be started again. It does not start with broken signatures, so files wait.
 log "Giving ClamAV signatures that it cannot load."
+container="$("${compose[@]}" ps --quiet clamav)"
+clamav_was_restarted() { (($(docker inspect --format '{{.RestartCount}}' "$container") > 0)); }
 since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
 "${compose[@]}" exec -T clamav sh -c 'echo broken > /var/lib/clamav/broken.ndb && clamdscan --reload' > /dev/null
-until clamav_logged "$since" 'Database load failed'; do sleep 1; done
+wait_for 120 "ClamAV did not try to load the signatures." clamav_logged "$since" 'Database load failed'
+wait_for 60 "ClamAV was not started again." clamav_was_restarted
+create_infected_pdf "$samples/infected-again.pdf"
 upload alice pending.pdf
-upload alice other-user.pdf
-wait_for_status alice pending.pdf ScanFailed
-check_unavailable alice pending.pdf ScanFailed
-check_unavailable alice other-user.pdf ScanFailed
+upload alice infected-again.pdf
+sleep 60
+for file in pending.pdf infected-again.pdf; do
+  as alice 200 GET "/api/v1/files/${file_ids[$file]}"
+  [[ "$(body_value .status)" == PendingScan ]] || fail "$file is '$(body_value .status)' without a scanner."
+  as alice 409 GET "/api/v1/files/${file_ids[$file]}/download"
+done
 
 log "Repairing the signatures."
-since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
-"${compose[@]}" exec -T clamav sh -c 'rm /var/lib/clamav/broken.ndb && clamdscan --reload' > /dev/null
-until clamav_logged "$since" 'Database correctly reloaded'; do sleep 1; done
-check_new_upload alice new.pdf
-create_infected_pdf "$samples/infected-again.pdf"
-upload alice infected-again.pdf
+"${compose[@]}" exec -T clamav rm /var/lib/clamav/broken.ndb
+"${compose[@]}" restart clamav > /dev/null 2>&1
+wait_for_status alice pending.pdf Clean
+check_download alice pending.pdf
 check_unavailable alice infected-again.pdf Infected
