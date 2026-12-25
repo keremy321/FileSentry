@@ -151,9 +151,9 @@ of PostgreSQL, for the time until `Clean`, and for the upload, scan, and through
 so no run has shown yet that they can fail.
 
 The reports of the GitHub machines are attached to
-[this workflow run](https://github.com/keremy321/FileSentry/actions/runs/51691852912) until March 2027. The
-separate budgets for the memory of PostgreSQL and the CPU time of the API were added after the runs and
-calculated from their results.
+[this workflow run](https://github.com/keremy321/FileSentry/actions/runs/51691852912) until March 2027. Some
+budgets were added or made stricter after the runs, so the attached reports show other limits. All results were
+checked again with the budgets of this document.
 
 The reasons:
 
@@ -289,14 +289,15 @@ server with half the speed, the times double.
 
 ## Limits of the method
 
-**A run within all budgets does not prove that nothing became slower.** It only excludes changes larger than the
-budgets. For example, these changes pass:
+**A run within all budgets does not prove that nothing became slower.** It only makes changes unlikely that are
+clearly larger than the budgets. Noise can hide a change somewhat above a budget, and the short run does not check
+latencies at all. For example, these changes pass a full run:
 
 - up to 20% more time from the upload to `Clean`. That is about 150 ms on the machine above, and it does not
   show in the CPU time if the worker only waits;
 - up to 20% more CPU time in the API for each large file, or 10% for each small file;
 - more CPU time in PostgreSQL, as long as the sum of all containers stays within its budget;
-- a few MiB in a single container, or slower p95 values, which have no budget.
+- a few MiB in a single container, or slower p95 values of uploads and scans, which have no budget.
 
 So read the whole report, also the rows without a budget, and compare several runs before drawing a conclusion from
 a small difference.
