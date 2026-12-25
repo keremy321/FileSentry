@@ -207,6 +207,17 @@ public abstract class StorageInstallationTests : IAsyncLifetime
         return builder.ToString();
     }
 
+    // The lock keeps its connection, but does not look at the database again.
+    protected sealed class WithoutLockChecks : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(
+                callback,
+                state,
+                dueTime == TimeSpan.FromSeconds(10) ? Timeout.InfiniteTimeSpan : dueTime,
+                period);
+    }
+
     // Fails to create a marker after the given number of markers, like a full disk or a crash.
     protected sealed class FailingDisk(int finishedMarkers) : StorageDisk
     {

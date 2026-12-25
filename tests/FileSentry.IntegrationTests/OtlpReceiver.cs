@@ -35,8 +35,9 @@ internal sealed class OtlpReceiver : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();
-        _listener.Stop();
+        // First, because a listener that has stopped does not accept that it is asked for another connection.
         await _acceptTask;
+        _listener.Stop();
         _stop.Dispose();
     }
 
