@@ -564,7 +564,8 @@ So it is enough that uploads cannot pass the limit.
   the API sends nothing for 10 seconds. If a frozen process has several uploads that already wait for the
   exclusive lock, each of them gets it in turn and holds it for up to 10 seconds. These uploads fail with `500`,
   and their files are removed when the process continues, or by maintenance.
-- **Cost.** One round trip before the body, one at the commit, and one more close to the limit. A count is
+- **Cost.** One round trip before the body, one at the commit, and one more close to the limit. The statements
+  are prepared, so each of the three needs a second round trip on its first use of a connection. A count is
   one statement over the existing indexes on `Status`. It stops at the limit, so it reads at most that many
   entries of waiting files, and at the commit also the upload's own. Other plans are switched off for this
   transaction, because they could read more if the statistics are missing or old. PostgreSQL can also visit dead
