@@ -1,0 +1,48 @@
+name: Monitoring test
+
+# Starts the optional deploy/docker-compose.monitoring.yml, uploads files, and causes the problems that the
+# alerts are for. This is too slow for every pull request, so it runs weekly, on demand, and for
+# changes of the monitoring or the metrics. CI checks the alert rules without a stack on every pull request.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/monitoring.yml
+      - deploy/docker-compose.yml
+      - deploy/docker-compose.monitoring.yml
+      - deploy/nginx/prometheus.conf
+      - deploy/prometheus/**
+      - scripts/lib/stack-test.sh
+      - scripts/test-monitoring.sh
+      - src/FileSentry.Api/**/*Metrics.cs
+      - src/FileSentry.Api/Infrastructure/Health/**
+      - src/FileSentry.Api/Infrastructure/Telemetry/**
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: monitoring-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  monitoring:
+    name: Metrics and alerts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the monitoring with a real stack
+        run: scripts/test-monitoring.sh

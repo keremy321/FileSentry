@@ -1,0 +1,17 @@
+# Used by deploy/docker-compose.monitoring.yml. The API sends its metrics, so nothing is scraped.
+global:
+  evaluation_interval: 1m
+
+rule_files:
+  - alerts.yml
+
+otlp:
+  # The default, but the alert rules depend on it: "filesentry.uploads" becomes "filesentry_uploads_total".
+  translation_strategy: UnderscoreEscapingWithSuffixes
+
+storage:
+  tsdb:
+    # Whatever is reached first. The size does not include the newest hours.
+    retention:
+      time: 15d
+      size: 512MB

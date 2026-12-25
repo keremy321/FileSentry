@@ -78,7 +78,11 @@ jobs:
           docker compose -f deploy/docker-compose.yml config --quiet
           docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.low-resource.yml config --quiet
 
-      # The Compose file is the only place that names the image versions. Variables are
+      # Also runs the test cases of the alert rules with the pinned Prometheus image.
+      - name: Check the optional monitoring
+        run: scripts/check-monitoring.sh
+
+      # deploy/docker-compose.yml is the only place that names these image versions. Variables are
       # not interpolated, so an image that depends on the environment is rejected too.
       # The tag patterns keep each image in the release series its test tag stands for;
       # moving to a new series means changing them and the test fixtures deliberately.
