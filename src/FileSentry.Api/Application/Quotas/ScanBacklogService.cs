@@ -189,6 +189,9 @@ public sealed class ScanBacklogService(
     {
         batch.Connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
         batch.Transaction = (NpgsqlTransaction?)transaction?.GetDbTransaction();
+        // Every upload runs these statements, so PostgreSQL keeps them for the lifetime of the connection
+        // instead of parsing and planning them each time. Every run still takes its own snapshot.
+        await batch.PrepareAsync(cancellationToken);
         await using NpgsqlDataReader reader = await batch.ExecuteReaderAsync(cancellationToken);
         bool fits = false;
         do
