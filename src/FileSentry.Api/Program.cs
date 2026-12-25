@@ -428,6 +428,7 @@ builder.Services.AddScoped<DatabaseMigrationRunner>();
 builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
 builder.Services.AddScoped<StorageMaintenanceRunner>();
+builder.Services.AddSingleton<StorageMaintenanceMetrics>();
 builder.Services.AddSingleton<FileSentryMeter>();
 if (exportsMetrics)
 {

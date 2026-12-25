@@ -108,6 +108,7 @@ public sealed class StorageRetentionService(
             // Without advisory file locking an exclusive open proves nothing about other
             // processes, so temp retention runs report-only (fail closed).
             run.Count(StorageFinding.UnverifiableEntry, selection.OldestCandidates.Count);
+            run.MarkIncomplete();
             if (Interlocked.Exchange(ref s_fileLockingWarningLogged, 1) == 0)
             {
                 logger.LogWarning(
@@ -224,6 +225,7 @@ public sealed class StorageRetentionService(
             // otherwise repeat a page or alternate between pages forever.
             if (!IsAfter(page[^1], lastCompletedAt, lastId))
             {
+                run.MarkIncomplete();
                 logger.LogWarning(
                     "Failed-scan retention stopped because its keyset cursor did not advance. CorrelationId={CorrelationId}",
                     run.CorrelationId);

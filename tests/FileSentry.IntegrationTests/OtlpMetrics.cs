@@ -38,9 +38,15 @@ internal sealed class OtlpMetrics
 
     public List<Point> Points { get; } = [];
 
-    // Instrument is "Histogram", "Counter", "UpDownCounter", or "Gauge", as in docs/metrics.md.
+    // Instrument is "Histogram", "Counter", "UpDownCounter", or "Gauge", as in docs/metrics.md. The value
+    // of a histogram is its number of measurements.
     internal sealed record Point(
-        string Name, string Unit, string Instrument, Dictionary<string, string> Attributes, bool HasExemplar);
+        string Name,
+        string Unit,
+        string Instrument,
+        Dictionary<string, string> Attributes,
+        double Value,
+        bool HasExemplar);
 
     private void ReadMetric(byte[] metric)
     {
@@ -64,10 +70,23 @@ internal sealed class OtlpMetrics
                     var values = new Dictionary<string, string>();
                     ReadAttributes(point, attributes, values);
                     Points.Add(new Point(
-                        name, unit, getInstrument(item), values, Messages(point, exemplars).Any()));
+                        name,
+                        unit,
+                        getInstrument(item),
+                        values,
+                        ReadValue(point, isHistogram: attributes == 9),
+                        Messages(point, exemplars).Any()));
                 }
             }
         }
+    }
+
+    // Field 4 is the count of a histogram. Otherwise it is a number as a double, and field 6 one as an integer.
+    private static double ReadValue(byte[] point, bool isHistogram)
+    {
+        (int number, ulong value, byte[] _) = Fields(point)
+            .Single(field => field.Number == 4 || (field.Number == 6 && !isHistogram));
+        return number == 6 || isHistogram ? (long)value : BitConverter.UInt64BitsToDouble(value);
     }
 
     private static void ReadAttributes(byte[] message, int field, Dictionary<string, string> target)
