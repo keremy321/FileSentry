@@ -3,13 +3,15 @@
 #
 # Everything a test creates carries one disposable Compose project name: containers, volumes,
 # networks, the API image tag, and a temporary directory. The tests refuse to start when the
-# project already exists, and cleanup removes only what carries that name.
+# project already exists, and cleanup removes only what carries that name. A test that runs
+# several stacks at once has one project per stack, with the same prefix.
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 project=""
+projects=()
 work_dir=""
 checkout=""
 compose=()
@@ -37,12 +39,14 @@ require_commands() {
 
 random_hex() { od --address-radix=n --format=x1 --read-bytes="$1" /dev/urandom | tr -d ' \n'; }
 
-# Usage: start_test <name>. FILESENTRY_TEST_PROJECT may set the project name, but only within
-# the test prefix, so a real deployment such as "filesentry" can never be selected.
+# Usage: start_test <name> [stack...]. FILESENTRY_TEST_PROJECT may set the project name, but only
+# within the test prefix, so a real deployment such as "filesentry" can never be selected.
 start_test() {
   project="${FILESENTRY_TEST_PROJECT:-filesentry-test-$1-$(random_hex 4)}"
   [[ "$project" =~ ^filesentry-test-[a-z0-9-]+$ ]] \
     || fail "FILESENTRY_TEST_PROJECT must match 'filesentry-test-[a-z0-9-]+'."
+  shift
+  if (($# > 0)); then projects=("${@/#/$project-}"); else projects=("$project"); fi
 
   # With FILESENTRY_TEST_IMAGE, the current version runs from that published image, for example a
   # release candidate, instead of a local build. The pulled image is not removed.
@@ -58,14 +62,16 @@ start_test() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  local existing
+  local existing name
   existing="$(
-    docker ps --all --quiet --filter "label=com.docker.compose.project=$project"
-    docker ps --all --format '{{.Names}}' | grep "^${project}[-_]" || true
-    docker volume ls --quiet --filter "label=com.docker.compose.project=$project"
-    docker volume ls --quiet | grep "^${project}_" || true
-    docker network ls --quiet --filter "label=com.docker.compose.project=$project"
-    docker network ls --format '{{.Name}}' | grep "^${project}_" || true
+    for name in "${projects[@]}"; do
+      docker ps --all --quiet --filter "label=com.docker.compose.project=$name"
+      docker ps --all --format '{{.Names}}' | grep "^${name}[-_]" || true
+      docker volume ls --quiet --filter "label=com.docker.compose.project=$name"
+      docker volume ls --quiet | grep "^${name}_" || true
+      docker network ls --quiet --filter "label=com.docker.compose.project=$name"
+      docker network ls --format '{{.Name}}' | grep "^${name}_" || true
+    done
     docker image ls --quiet "filesentry-api:$project"
   )"
   [[ -z "$existing" ]] || fail "Project '$project' already exists. Nothing was changed."
@@ -97,17 +103,20 @@ cleanup() {
     fi
 
     log "Removing the project '$project'."
-    local label="label=com.docker.compose.project=$project"
-    docker ps --all --quiet --filter "$label" | xargs --no-run-if-empty docker rm --force --volumes > /dev/null
-    docker volume ls --quiet --filter "$label" | xargs --no-run-if-empty docker volume rm > /dev/null
-    docker network ls --quiet --filter "$label" | xargs --no-run-if-empty docker network rm > /dev/null
+    local name label remaining=""
+    for name in "${projects[@]}"; do
+      label="label=com.docker.compose.project=$name"
+      docker ps --all --quiet --filter "$label" | xargs --no-run-if-empty docker rm --force --volumes > /dev/null
+      docker volume ls --quiet --filter "$label" | xargs --no-run-if-empty docker volume rm > /dev/null
+      docker network ls --quiet --filter "$label" | xargs --no-run-if-empty docker network rm > /dev/null
+      remaining+="$(docker ps --all --quiet --filter "$label"; docker volume ls --quiet --filter "$label")"
+    done
     if [[ -n "$(docker image ls --quiet "filesentry-api:$project")" ]]; then
       docker image rm "filesentry-api:$project" > /dev/null
     fi
     rm --recursive --force -- "$work_dir"
 
-    if [[ -e "$work_dir" ]] \
-      || [[ -n "$(docker ps --all --quiet --filter "$label"; docker volume ls --quiet --filter "$label")" ]]; then
+    if [[ -e "$work_dir" || -n "$remaining" ]]; then
       printf "FAILED: Cleanup of project '%s' is incomplete.\n" "$project" >&2
       ((exit_code != 0)) || exit_code=1
     fi
