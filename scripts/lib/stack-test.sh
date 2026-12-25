@@ -356,10 +356,11 @@ check_ownership() {
   done
 }
 
+# Usage: check_storage_maintenance [expected findings]. The default is none.
 # A run starts right after the API starts, because the override removes the delay. The start and
 # the end must have the same id, because the log can also show the end of the run before the restart.
 check_storage_maintenance() {
-  local since deadline=$((SECONDS + 60)) log_lines="" run
+  local expected_findings="${1:-none}" since deadline=$((SECONDS + 60)) log_lines="" run
   run='run ([0-9a-f]+) started in ReportOnly mode\..*run \1 completed in [0-9]+ ms: [^=]* Findings=([^[:space:]]+)'
   since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
   "${compose[@]}" restart api > /dev/null 2>&1
@@ -368,7 +369,8 @@ check_storage_maintenance() {
     sleep 1
     log_lines="$("${compose[@]}" logs --no-color --no-log-prefix --since "$since" api | grep 'Storage maintenance run' || true)"
   done
-  [[ "${BASH_REMATCH[2]}" == none ]] || fail "Storage maintenance reported findings: ${BASH_REMATCH[2]}"
+  [[ "${BASH_REMATCH[2]}" == "$expected_findings" ]] \
+    || fail "Storage maintenance reported the findings '${BASH_REMATCH[2]}' instead of '$expected_findings'."
   find_api_port
   wait_until_ready
 }

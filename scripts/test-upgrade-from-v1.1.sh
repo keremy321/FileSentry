@@ -187,3 +187,10 @@ unset 'expected[alice-new.pdf]' 'file_ids[alice-new.pdf]' 'file_owners[alice-new
 expected[alice-clean.pdf]=Clean
 check_all_files
 check_new_upload service service-new.pdf
+
+# The marker of a newer version is only an unknown file for v1.1.0. It reports the file and keeps it.
+log "Checking that $old_version tolerates a storage marker."
+marker=/var/lib/filesentry/clean/.filesentry-storage
+run_in_storage "echo unknown > $marker" > /dev/null 2>&1
+check_storage_maintenance UnexpectedEntry=1
+run_in_storage "test -f $marker" > /dev/null 2>&1 || fail "$old_version removed the storage marker."
