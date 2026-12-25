@@ -22,17 +22,25 @@ release_image=ghcr.io/keremy321/filesentry-api@sha256:92f6b7c112674ff324bf86f123
 sides=(baseline candidate)
 containers=(api clamav postgresql)
 declare -A version=([baseline]=v1.1.0 [candidate]=local) override=() image=() cgroup=() cpu_before=()
-command_line="scripts/benchmark.sh $*"
+command_line="scripts/benchmark.sh"
 output=""
 mode=full
 fault=false
 
 while (($# > 0)); do
   case "$1" in
-    --short) mode=short ;;
-    --fault) fault=true ;;
+    --short | --fault)
+      if [[ "$1" == --short ]]; then mode=short; else fault=true; fi
+      command_line+=" $1"
+      ;;
     --baseline | --candidate | --baseline-override | --candidate-override | --output)
       [[ -n "${2:-}" ]] || fail "$1 needs a value."
+      # The report can be published, so it shows no local paths.
+      case "$1" in
+        --output) ;;
+        *-override) command_line+=" $1 ${2##*/}" ;;
+        *) command_line+=" $1 $2" ;;
+      esac
       case "$1" in
         --output) output="$(realpath --canonicalize-missing "$2")" ;;
         *-override)
@@ -49,11 +57,15 @@ while (($# > 0)); do
   shift
 done
 
+# The number of rounds must be even: the side that is measured second has a small disadvantage, and
+# the median cancels it only if each side is second equally often.
+rounds=4
 if [[ "$mode" == full ]]; then
-  rounds=5 idle_seconds=60 single_files=20 small_files=200 large_files=15 backlog_files=1000
+  idle_seconds=60 single_files=30 small_files=200 large_files=15 backlog_files=1000
 else
-  rounds=3 idle_seconds=30 single_files=10 small_files=200 large_files=15 backlog_files=0
+  idle_seconds=30 single_files=15 small_files=200 large_files=10 backlog_files=0
 fi
+reload_rounds=2 # a reload takes long, and its memory hardly varies
 settle_seconds=20
 small_bytes=100000
 large_bytes=$((8 * 1024 * 1024))
@@ -77,14 +89,14 @@ resolve_image() {
   docker image inspect "${image[$side]}" > /dev/null 2>&1 || docker pull --quiet "${image[$side]}" > /dev/null
 }
 
-# The same application with unoptimized code, more memory before a garbage collection, more
-# frequent polling, and 20 MB more to download.
+# The same application without precompiled and optimized code, with more memory before a garbage
+# collection, more frequent polling, and 20 MB more to download.
 build_fault_image() {
   log "Building a slower and larger v1.1.0. This test must now fail."
   image[candidate]="filesentry-api:$project"
   docker build --quiet --tag "${image[candidate]}" - > /dev/null << DOCKERFILE
 FROM $release_image
-ENV DOTNET_JITMinOpts=1 DOTNET_ReadyToRun=0 DOTNET_GCgen0size=8000000 ScannerWorker__PollingIntervalMilliseconds=100
+ENV DOTNET_ReadyToRun=0 DOTNET_TC_CallCountingDelayMs=7FFFFFFF DOTNET_GCgen0size=8000000 ScannerWorker__PollingIntervalMilliseconds=100
 RUN head -c 20000000 /dev/urandom > /app/ballast
 DOCKERFILE
 }
@@ -139,6 +151,21 @@ download_signatures() {
     --volume "$project-baseline_clamav-signatures:/from:ro" clamav \
     -c 'cp -a /from/. /var/lib/clamav/' > "$work_dir/up.log" 2>&1 \
     || { tail --lines=40 "$work_dir/up.log" >&2; fail "The signatures were not copied."; }
+  use_side baseline
+  signatures="$(signature_version)"
+}
+
+signature_version() { "${compose[@]}" exec -T clamav clamdscan --version | tr -d '\r'; }
+
+# ClamAV looks for new signatures by itself. Other signatures need other time and memory.
+check_signatures() {
+  local side current
+  for side in "${sides[@]}"; do
+    use_side "$side"
+    current="$(signature_version)"
+    [[ "$current" == "$signatures" ]] \
+      || fail "The signatures of the $side changed from '$signatures' to '$current'. Run the benchmark again."
+  done
 }
 
 # --- Measurements -----------------------------------------------------------------------------
@@ -154,17 +181,18 @@ sql() {
 
 milliseconds() { printf '%s\n' "$((${EPOCHREALTIME/[.,]/} / 1000))"; }
 
-# Records the seconds since the given time once the API is ready.
-record_ready() {
-  local side="$1" metric="$2" start="$3" deadline=$((SECONDS + 120))
+# Waits until the API is ready and sets REPLY to the seconds since the given time.
+wait_for_api() {
+  local side="$1" start="$2" end deadline=$((SECONDS + 120))
   find_api_port
   until curl -q --silent --fail --noproxy '*' --max-time 10 --output /dev/null "$base_url/health/ready"; do
     ((SECONDS < deadline)) || fail "The API did not become ready."
     sleep 0.05
   done
-  record "$side" "$metric" "$(jq --null-input "($(milliseconds) - $start) / 1000")"
+  end="$(milliseconds)"
   printf '%s' "$base_url" > "$work_dir/$side/url"
   find_cgroups "$side"
+  REPLY="$(jq --null-input "($end - $start) / 1000")"
 }
 
 # The numbers come from the files of the kernel for each container. They are read on the host, so
@@ -180,10 +208,23 @@ find_cgroups() {
   done
 }
 
+# A container that was stopped for lack of memory, also only in part, makes the numbers useless.
+check_containers() {
+  local side="$1" container
+  use_side "$side"
+  for container in "${containers[@]}"; do
+    [[ "$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$("${compose[@]}" ps --all --quiet "$container")")" == "running 0" ]] \
+      || fail "The container '$container' of the $side stopped by itself."
+    grep --quiet '^oom_kill 0$' "${cgroup[$side.$container]}/memory.events" \
+      || fail "The container '$container' of the $side ran out of memory."
+  done
+}
+
 # Sets REPLY to the memory of a container in KiB that the system cannot take back: without the
-# file cache, but with the shared memory of PostgreSQL and the memory of the kernel.
+# file cache, but with the shared memory of PostgreSQL, the memory of the kernel, and swap.
 read_memory() {
   local key value sum=0
+  if [[ -r "$1/memory.swap.current" ]]; then read -r sum < "$1/memory.swap.current"; fi
   while read -r key value; do
     case "$key" in
       anon | shmem | kernel) sum=$((sum + value)) ;;
@@ -227,6 +268,7 @@ record_memory() {
       record "$side" "$metric.memory.${names[column]}" "$median"
       record "$side" "$metric.peak.${names[column]}" "$highest"
     done
+    check_containers "$side"
   done
 }
 
@@ -258,6 +300,7 @@ record_cpu() {
 }
 
 # Usage: create_files <count> <bytes>. Random content, because ClamAV remembers files it has seen.
+# Writes them to the disk at once, so that this does not slow down the first side.
 create_files() {
   local number
   rm --recursive --force "$work_dir/files"
@@ -265,6 +308,7 @@ create_files() {
   for ((number = 0; number < $1; number++)); do
     { printf '\x89PNG\r\n\x1a\n'; head --bytes="$2" /dev/urandom; } > "$work_dir/files/$number.png"
   done
+  sync
 }
 
 # Usage: upload_files <side> <metric> <parallel uploads> <file>...
@@ -308,16 +352,22 @@ measure_start() {
   start="$(milliseconds)"
   "${compose[@]}" up --detach --quiet-pull > "$work_dir/up.log" 2>&1 \
     || { tail --lines=40 "$work_dir/up.log" >&2; fail "The stack did not start."; }
-  record_ready "$1" start "$start"
+  wait_for_api "$1" "$start"
+  record "$1" start "$REPLY"
 }
 
-measure_restart() {
+restart_api() {
   local start container
   use_side "$1"
   container="$("${compose[@]}" ps --quiet api)"
   start="$(milliseconds)"
   docker restart "$container" > /dev/null
-  record_ready "$1" restart "$start"
+  wait_for_api "$1" "$start"
+}
+
+measure_restart() {
+  restart_api "$1"
+  record "$1" restart "$REPLY"
 }
 
 # Both sides at the same time, so they see the same conditions.
@@ -333,17 +383,20 @@ measure_idle() {
   record_memory idle "${order[@]}"
 }
 
-# One file at a time. The worker looks for work every second, so the pauses differ.
+# One file at a time. The worker sleeps for one second after each file and each look for work. With
+# an upload every 1.4 seconds, the uploads spread evenly over that second.
 measure_single_files() {
-  local side number since
+  local side number since start pause
   create_files "$single_files" "$small_bytes"
   since="$(sql 'SELECT now()')" # both databases use the clock of this host
+  start="$(milliseconds)"
   for ((number = 0; number < single_files; number++)); do
+    pause=$((start + number * 1400 - $(milliseconds)))
+    if ((pause > 0)); then sleep "$(printf '%d.%03d' $((pause / 1000)) $((pause % 1000)))"; fi
     for side in "${order[@]}"; do
       use_side "$side"
       upload_files "$side" single.upload 1 "$work_dir/files/$number.png"
     done
-    sleep "1.$((RANDOM % 10))"
   done
   for side in "${order[@]}"; do
     use_side "$side"
@@ -393,8 +446,6 @@ measure_reload() {
 
 # --- Report -----------------------------------------------------------------------------------
 
-signature_version() { "${compose[@]}" exec -T clamav clamdscan --version | tr -d '\r'; }
-
 # shellcheck disable=SC2016
 describe_side() {
   local side="$1" id
@@ -403,7 +454,7 @@ describe_side() {
   printf -- '- %s: `%s`, image `%s`' "${side^}" "${version[$side]}" "$id"
   if [[ -n "${override[$side]:-}" ]]; then printf ', with `%s`' "${override[$side]##*/}"; fi
   if [[ "$side" == candidate && "$fault" == true ]]; then printf ', made slower and larger on purpose'; fi
-  printf '\n  - %s\n' "$(signature_version)"
+  printf '\n'
   "${compose[@]}" config --format json \
     | jq --raw-output '.services | to_entries[] | select(.key == "clamav" or .key == "postgresql") | "  - `\(.value.image)`"'
 }
@@ -426,12 +477,16 @@ write_report() {
     "$(jq --null-input "1000 * ($steal - $steal_before) / ($total - $total_before) | round / 10")"
   describe_side baseline
   describe_side candidate
-  printf -- '- Rounds: %s, each with %s single files, %s files of 100 KB, and %s files of 8 MiB\n\n' \
-    "$rounds" "$single_files" "$small_files" "$large_files"
+  printf -- '- Signatures of both sides during the whole run: %s\n' "$signatures"
+  printf -- '- %s rounds, each with %s single files, %s files of 100 KB, and %s files of 8 MiB. %s signature reloads.' \
+    "$rounds" "$single_files" "$small_files" "$large_files" "$reload_rounds"
+  if ((backlog_files > 0)); then printf ' One backlog of %s files of 100 KB.' "$backlog_files"; fi
+  printf '\n\n'
 }
 
 # --- Run --------------------------------------------------------------------------------------
 
+((rounds % 2 == 0 && reload_rounds % 2 == 0)) || fail "The number of rounds must be even."
 require_commands docker git curl jq python3
 start_test benchmark "${sides[@]}"
 load_average="$(cut --delimiter=' ' --fields=1-3 /proc/loadavg)"
@@ -463,6 +518,7 @@ for ((round = 1; round <= rounds; round++)); do
     register_user "$side-$round"
     login "$side-$round"
   done
+  check_signatures
   # Now both APIs have the same age, and their first storage maintenance comes after the loads.
   for side in "${order[@]}"; do measure_restart "$side"; done
   measure_idle
@@ -471,16 +527,23 @@ for ((round = 1; round <= rounds; round++)); do
   for side in "${order[@]}"; do measure_load "$side" small; done
   create_files "$large_files" "$large_bytes"
   for side in "${order[@]}"; do measure_load "$side" large; done
-  for side in "${order[@]}"; do measure_reload "$side"; done
+  if ((round <= reload_rounds)); then
+    for side in "${order[@]}"; do measure_reload "$side"; done
+  fi
 done
 
 if ((backlog_files > 0)); then
   round=$rounds
   log "Scanning a backlog of $backlog_files files."
   create_files "$backlog_files" "$small_bytes"
-  for side in "${order[@]}"; do measure_restart "$side"; done
-  for side in "${order[@]}"; do measure_load "$side" backlog; done
+  for side in "${order[@]}"; do
+    # Both APIs have the same age and a fresh login, although the first load takes minutes.
+    restart_api "$side"
+    login "$side-$round"
+    measure_load "$side" backlog
+  done
 fi
+check_signatures
 
 status=0
 write_report > "$work_dir/report.md"

@@ -39,7 +39,9 @@ jobs:
 
       - name: Show the report
         if: always()
-        run: cat "$RUNNER_TEMP/benchmark/report.md" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          report="$RUNNER_TEMP/benchmark/report.md"
+          if [ -f "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Keep the single values
         if: always()

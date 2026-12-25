@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Quick checks that the default deployment stays lightweight: the same services as v1.1.0, no
 # telemetry unless the operator sets it up, and an API image of about the same size. Starts nothing
-# and measures no time, so the result depends only on the commit and the image.
-# docs/performance.md gives the reason for each limit.
+# and measures no time, so the same image always gives the same result.
+#
+# The size of the application changes only with a commit. The complete image also contains the
+# Ubuntu updates of the day it was built, so its limit leaves more room. docs/performance.md gives
+# the reason for each limit and says what to do when one is reached.
 #
 # Usage: scripts/check-default-deployment.sh <API image>
 

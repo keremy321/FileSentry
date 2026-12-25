@@ -1,8 +1,9 @@
 """Compares the results of scripts/benchmark.sh with the budgets and prints a Markdown table.
 
 Every round gives one value per side. The change is the median of the changes within the rounds,
-because both sides of a round are measured directly after each other. Exits with 1 when a budget is
-broken or a value is missing. docs/performance.md gives the reason for each budget.
+because both sides of a round are measured directly after each other. A few values need more files
+than one round has. For them, the files of all rounds are compared at once. Exits with 1 when a
+budget is broken or a value is missing. docs/performance.md gives the reason for each budget.
 
 Usage: python3 -I scripts/lib/benchmark-report.py <results.tsv> full|short
 """
@@ -14,6 +15,7 @@ from collections import defaultdict
 from statistics import median
 from typing import Callable, NamedTuple
 
+SIDES = ("baseline", "candidate")
 CONTAINERS = {"api": "API", "clamav": "ClamAV", "postgresql": "PostgreSQL", "total": "all containers"}
 
 
@@ -32,6 +34,8 @@ class Row(NamedTuple):
     short_budget: float | str | None = None
     # How the values of one round are summarized.
     summary: Callable = median
+    # Compares all files of all rounds at once.
+    pooled: bool = False
 
 
 def per_container(metric, name, unit, **budgets):
@@ -44,31 +48,31 @@ def per_container(metric, name, unit, **budgets):
 ROWS = [
     Row("image.application", "Download size, application", "MB", 3.0, 3.0),
     Row("image.total", "Download size, complete API image", "MB", 10.0, 10.0),
-    *per_container("idle.memory", "Memory, idle", "MiB"),
-    *per_container("small.memory", "Memory, small files", "MiB"),
-    *per_container("small.peak", "Peak memory, small files", "MiB"),
-    *per_container("large.memory", "Memory, large files", "MiB"),
-    *per_container("large.peak", "Peak memory, large files", "MiB"),
-    *per_container("reload.peak", "Peak memory, signature reload", "MiB"),
-    *per_container("idle.cpu", "CPU, idle", "% of a core"),
-    *per_container("small.cpu", "CPU per small file", "ms"),
-    *per_container("large.cpu", "CPU per large file", "ms"),
+    *per_container("idle.memory", "Memory, idle", "MiB", api=(10.0, 10.0), total=("+3%", "+3%")),
+    *per_container("small.memory", "Memory, small files", "MiB", api=(15.0, 15.0), total=("+3%", "+3%")),
+    *per_container("large.memory", "Memory, large files", "MiB", api=(15.0, 15.0), total=("+3%", "+3%")),
+    *per_container("reload.peak", "Peak memory, signature reload", "MiB", total=("+3%", "+3%")),
+    *per_container("idle.cpu", "CPU, idle", "% of a core", total=("+10%", "+15%")),
+    *per_container("small.cpu", "CPU per small file", "ms", total=("+10%", "+15%")),
+    *per_container("large.cpu", "CPU per large file", "ms", total=("+10%", "+15%")),
     *per_container("backlog.cpu", "CPU per file, backlog", "ms"),
     Row("start", "Start of all containers", "s"),
-    Row("restart", "Restart of the API until ready", "s"),
+    Row("restart", "Restart of the API until ready", "s", "+20%", "+25%"),
     Row("reload.seconds", "Signature reload", "s"),
-    Row("single.upload", "Upload, one small file, median", "ms"),
-    Row("single.upload", "Upload, one small file, p95", "ms", summary=p95),
-    Row("single.clean", "Upload until Clean, one small file, median", "ms"),
-    Row("single.clean", "Upload until Clean, one small file, p95", "ms", summary=p95),
-    *[
-        Row(f"{size}.{step}", f"{title} {size} files, {name}", "ms", summary=summary)
-        for step, title in (("upload", "Upload, 4 at once,"), ("scan", "Scan,"))
-        for size in ("small", "large")
-        for name, summary in (("median", median), ("p95", p95))
-    ],
-    Row("small.throughput", "Throughput, small files", "files/s"),
-    Row("large.throughput", "Throughput, large files", "files/s"),
+    Row("single.upload", "Upload, one small file, median", "ms", pooled=True),
+    Row("single.upload", "Upload, one small file, p95", "ms", summary=p95, pooled=True),
+    Row("single.clean", "Upload until Clean, one small file, median", "ms", "+20%", pooled=True),
+    Row("single.clean", "Upload until Clean, one small file, p95", "ms", "+20%", summary=p95, pooled=True),
+    Row("small.upload", "Upload, 4 at once, small files, median", "ms", "+25%"),
+    Row("small.upload", "Upload, 4 at once, small files, p95", "ms", summary=p95, pooled=True),
+    Row("large.upload", "Upload, 4 at once, large files, median", "ms", "+30%"),
+    Row("large.upload", "Upload, 4 at once, large files, p95", "ms", summary=p95, pooled=True),
+    Row("small.scan", "Scan, small files, median", "ms", "+15%"),
+    Row("small.scan", "Scan, small files, p95", "ms", summary=p95, pooled=True),
+    Row("large.scan", "Scan, large files, median", "ms", "+10%"),
+    Row("large.scan", "Scan, large files, p95", "ms", summary=p95, pooled=True),
+    Row("small.throughput", "Throughput, small files", "files/s", "-15%"),
+    Row("large.throughput", "Throughput, large files", "files/s", "-10%"),
     Row("backlog.throughput", "Throughput, backlog", "files/s"),
 ]
 
@@ -104,6 +108,9 @@ def main(path, mode):
         relative = not isinstance(budget, float)
         changes = [100 * (b / a - 1) if relative else b - a for a, b in zip(old, new)]
         change, unit = median(changes), "%" if relative else f" {row.unit}"
+        if row.pooled:
+            all_old, all_new = ([x for n in rounds for x in values[side, row.metric, n]] for side in SIDES)
+            change = 100 * (row.summary(all_new) / row.summary(all_old) - 1)
         verdict = limit = ""
         if budget is not None:
             allowed = float(budget.rstrip("%")) if relative else budget
