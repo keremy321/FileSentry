@@ -473,6 +473,9 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         Assert.Contains(factory.LogMessages, message => message.StartsWith(
             "Failed-scan retention stopped because its keyset cursor did not advance.",
             StringComparison.Ordinal));
+        Assert.Equal(StorageMaintenanceOutcome.Incomplete, report.Outcome);
+        Assert.DoesNotContain(factory.LogMessages, message =>
+            message.Contains($"{report.CorrelationId} completed", StringComparison.Ordinal));
     }
 
     [Fact]

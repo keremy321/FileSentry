@@ -189,6 +189,51 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
         Assert.NotNull(metrics.ReadLastComplete());
     }
 
+    [Fact]
+    public async Task ACheckOfSeveralRuns_IsCompleteOnlyInTheLastOne_AndCountsEachRemovalOnce()
+    {
+        await CreateFindingsAsync();
+        var clock = new SteppingClock { Step = TimeSpan.FromMinutes(2) };
+        using WebApplicationFactory<Program> host = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(clock)));
+        using var metrics = new Recorder(host);
+
+        StorageMaintenanceReport report = await RunAsync();
+        while (report.Outcome == StorageMaintenanceOutcome.Incomplete)
+        {
+            Assert.InRange(metrics.Runs.Count, 1, 20);
+            Assert.Null(metrics.ReadLastComplete());
+            Assert.All(metrics.ReadFindings(), finding => Assert.True(finding.Value > 0));
+            Assert.Equal(1, metrics.ReadFindings()["expired_temp_file"]);
+            report = await RunAsync();
+        }
+
+        Assert.True(metrics.Runs.Count > 1);
+        Assert.Equal(
+            [.. Enumerable.Repeat("enforce incomplete", metrics.Runs.Count - 1), "enforce complete"],
+            metrics.Runs);
+        Assert.NotNull(metrics.ReadLastComplete());
+        Dictionary<string, (long Detected, long Resolved)> logged = ReadLogLine(factory.LogMessages.Single(message =>
+            message.Contains($"{report.CorrelationId} completed in", StringComparison.Ordinal)));
+        Assert.Equal(6, logged.Values.Sum(value => value.Resolved));
+        Assert.Equal(
+            logged.Where(entry => entry.Value.Resolved > 0).ToDictionary(entry => entry.Key, entry => entry.Value.Resolved),
+            metrics.Resolved);
+        Dictionary<string, long> findings = metrics.ReadFindings();
+        Assert.Equal(FindingCount, findings.Count);
+        Assert.Equal(
+            logged.ToDictionary(entry => entry.Key, entry => entry.Value.Detected),
+            findings.Where(entry => entry.Value > 0).ToDictionary());
+
+        Task<StorageMaintenanceReport> RunAsync() => _context.EnforceAsync(
+            options =>
+            {
+                EnableRetention(options);
+                options.MaximumRunMinutes = 1;
+            },
+            host.Services);
+    }
+
     // The own process proves what is really sent, and that no other host of the tests adds to it.
     [Fact]
     public async Task ExportedMetrics_AreEqualToTheLogLine_AndNameNothingStored()

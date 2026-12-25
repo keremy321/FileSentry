@@ -107,10 +107,32 @@ most one run executes across processes. It then performs these passes in order:
 Directories are streamed and checked against the database in batches of at most
 500. Candidate lists are capped at `MaximumActionsPerPass` (plus one, to trip the
 circuit breaker), or at 10,000 expired temp files, and counters are fixed-size, so memory
-does not grow with directory or table size. Run time does.
+does not grow with directory or table size. The time of a complete check does.
 
-Roots are verified at the start of each run. Failed-scan retention additionally
-re-verifies both areas immediately before and after each removal; temp and orphan
+A run has a time limit, which it checks after each step. The next run then continues the same
+check. `StorageMaintenanceState`, a singleton, keeps the position in memory:
+
+- record passes continue after their last key;
+- quarantine and clean storage are listed in 1, 16, or 256 parts, depending on the number of entries. The
+  first characters of a name decide its part, so every entry belongs to exactly one;
+- the temp pass always runs completely, in the first run of a check, and the purge is one transaction.
+
+An error, a stopped run, or an area that cannot be verified discards the state. A run that is skipped
+because another process holds the lock keeps it. The state allows no removal, so runs of other processes
+in between are harmless: each removal follows the checks under locks described below, with
+the time stamps of the current run.
+
+The circuit breaker must see everything at once, or a blocked mass deletion could become many small
+allowed ones. So nothing in an area is removed before its listing is complete, and all runs of
+a check share `MaximumActionsPerPass`. A listing that needed several runs has parts from different
+times: files that became candidates in between, because they reached the minimum age or because a
+backup was restored, can be missing in its count. Such an area is therefore listed a second time, and only
+candidates of both listings are removed, if the second count is within the limit too. All of them were
+candidates at the moment between the two listings, and the second one counted every
+candidate of that moment that was still there. This is the same guarantee as with one uninterrupted listing.
+
+Roots are verified at the start of each run. Orphan removals re-verify their area immediately before
+each removal, and failed-scan retention re-verifies both areas before and after it; temp
 removals rely on the start-of-run verification. An area whose enumeration fails is
 excluded from the rest of the run. A missing parent directory, or a parent that is a
 link, never counts as confirmed absence. This applies to owner deletion and to

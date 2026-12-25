@@ -20,8 +20,18 @@ public sealed record UnreferencedSelection(
     long DeletedRecordFileCount,
     long InterruptedPromotionCount)
 {
+    public static UnreferencedSelection Empty { get; } = new([], 0, 0, 0);
+
     public long CandidateCount =>
         OrphanedCount + DeletedRecordFileCount + InterruptedPromotionCount;
+
+    // Adds another part of the same area. The counts stay exact, and like in one part at most
+    // maximumActions + 1 candidates are retained.
+    public UnreferencedSelection Add(UnreferencedSelection part, int maximumActions) => new(
+        [.. Candidates.Concat(part.Candidates).Take(maximumActions + 1)],
+        OrphanedCount + part.OrphanedCount,
+        DeletedRecordFileCount + part.DeletedRecordFileCount,
+        InterruptedPromotionCount + part.InterruptedPromotionCount);
 }
 
 public sealed record TempSelection(
