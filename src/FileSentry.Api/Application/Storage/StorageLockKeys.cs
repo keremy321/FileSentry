@@ -19,6 +19,11 @@ public static class StorageLockKeys
     public static long TotalCapacityKey { get; } =
         ReadKey(SHA256.HashData("FileSentry.TotalCapacity.v1"u8));
 
+    // Coordinates scan-backlog decisions across all owners. Only ingestion takes it, as its last lock
+    // and directly before the commit: shared far below the limit, exclusive close to it.
+    public static long ScanBacklogKey { get; } =
+        ReadKey(SHA256.HashData("FileSentry.ScanBacklog.v1"u8));
+
     // Ingestion holds this transaction-scoped lock from before a file's bytes enter quarantine
     // until its record commits or rolls back. Maintenance only acts on bytes of a file
     // identifier after acquiring it.

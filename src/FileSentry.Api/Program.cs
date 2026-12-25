@@ -265,6 +265,17 @@ builder.Services.AddSingleton<
     StorageCapacityOptionsValidator>();
 
 builder.Services
+    .AddOptions<ScanBacklogOptions>()
+    .Bind(
+        builder.Configuration.GetSection(ScanBacklogOptions.SectionName),
+        // Fail startup on unknown or malformed keys instead of silently running with defaults.
+        binder => binder.ErrorOnUnknownConfiguration = true)
+    .Validate(options => options.WaitingFileLimit
+            is >= 0 and <= ScanBacklogOptions.LargestMaximumWaitingFiles,
+        $"{ScanBacklogOptions.SectionName}:MaximumWaitingFiles must be 0 (disabled) or between 1 and {ScanBacklogOptions.LargestMaximumWaitingFiles}.")
+    .ValidateOnStart();
+
+builder.Services
     .AddOptions<StorageMaintenanceOptions>()
     .Bind(
         builder.Configuration.GetSection(StorageMaintenanceOptions.SectionName),
@@ -399,6 +410,7 @@ builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IStorageSpaceProbe, StorageSpaceProbe>();
 builder.Services.AddSingleton<RepeatedWarningFilter>();
 builder.Services.AddSingleton<StorageCapacityGuard>();
+builder.Services.AddSingleton<ScanBacklogGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ActiveUploadRegistry>();
 builder.Services.AddSingleton<OwnerUploadLimiter>();
@@ -406,6 +418,7 @@ builder.Services.AddSingleton<IngestionCommitResolver>();
 builder.Services.AddScoped<AuditEventWriter>();
 builder.Services.AddScoped<StorageQuotaService>();
 builder.Services.AddScoped<StorageCapacityService>();
+builder.Services.AddScoped<ScanBacklogService>();
 builder.Services.AddScoped<FileIngestionService>();
 builder.Services.AddScoped<FileAccessService>();
 builder.Services.AddScoped<FileScanWorkflowService>();
@@ -444,6 +457,7 @@ _ = app.Services.GetRequiredService<IOptions<UploadLimitOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageQuotaOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageCapacityOptions>>().Value;
+_ = app.Services.GetRequiredService<IOptions<ScanBacklogOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<TelemetryOptions>>().Value;

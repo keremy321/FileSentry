@@ -1,3 +1,5 @@
+using System.Net;
+using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 
@@ -17,15 +19,27 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         .WithImagePullPolicy(TestContainerImages.PullPolicy)
         .WithEnvironment("CLAMD_STARTUP_TIMEOUT", "180")
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
+        .WithCreateParameterModifier(BindPortsToLoopback)
         .WithWaitStrategy(Wait.ForUnixContainer()
             .UntilInternalTcpPortIsAvailable(ClamAvPort))
         .Build();
 
-    public string Host => _container.Hostname;
+    public string ContainerId => _container.Id;
+
+    public string Host => IPAddress.Loopback.ToString();
 
     public int Port => _container.GetMappedPublicPort(ClamAvPort);
 
     public Task InitializeAsync() => _container.StartAsync();
 
     public Task DisposeAsync() => _container.DisposeAsync().AsTask();
+
+    // clamd has no authentication, and Testcontainers publishes ports on all interfaces.
+    private static void BindPortsToLoopback(CreateContainerParameters parameters)
+    {
+        foreach (PortBinding binding in parameters.HostConfig!.PortBindings!.Values.SelectMany(bindings => bindings))
+        {
+            binding.HostIP = IPAddress.Loopback.ToString();
+        }
+    }
 }

@@ -243,6 +243,11 @@ curl --fail http://127.0.0.1:8080/health/ready
   flush to disk, a file lock, or an original in quarantine that cannot be removed. The files continue
   without a new scan when the cause is gone. The second message appears at most every 10 minutes for
   each cause and names one file, although more can be waiting. Neither changes readiness.
+- **Files waiting for a scan.** If scanning stops or is too slow, uploads get `503` with
+  `SCAN_BACKLOG_FULL` once 1,000 files wait. The API logs `Upload was rejected because ... files,
+  including uploads in progress, already wait for a scan result`, at most every 10 minutes as a warning.
+  Check the ClamAV container and the API logs. Uploads are accepted again as soon as files are finished,
+  without a restart.
 - **Age of the virus signatures.** Failed updates do not change readiness. This prints the version and
   date:
 
@@ -322,6 +327,11 @@ released without a scan.
 - backups, if you keep them on the same disk for a short time.
 
 Example: with a limit of 50 GiB for all files, use a disk with at least 60 GiB.
+
+**Waiting files.** `FILESENTRY_MAXIMUM_WAITING_FILES` limits how many files wait for a scan, 1,000 by
+default. A higher limit accepts a larger burst of uploads, but its last file waits longer for a result. The
+[performance document](performance.md#backlog-of-1000-files) shows how long. `0` turns the limit off, which
+is not recommended: with a stopped scanner, uploads then continue until a quota or the disk is full.
 
 **Scan speed.** Files are scanned one after the other. In the same measurements, on a shared server, that
 was 9 files of 100 KB per second, but only about one file of 8 MiB per second. Files that arrive faster wait.

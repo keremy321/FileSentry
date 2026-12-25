@@ -168,16 +168,19 @@ as an orphan.
 
 - **Lock order.** The owner quota lock is taken first, then the total-capacity lock
   `StorageLockKeys.TotalCapacityKey` (only when the total cap is enabled), then the
-  per-file lock. All three are transaction-scoped and are taken only after the request
+  per-file lock, and last the scan-backlog lock `StorageLockKeys.ScanBacklogKey` (unless that
+  limit is off). All are transaction-scoped and are taken only after the request
   body has been read and validated. No cycle is possible:
   - only ingestion waits for these locks, and it always takes them in this order;
   - maintenance never waits for any of them: it uses `pg_try_advisory_xact_lock` and
     `FOR UPDATE SKIP LOCKED` and reports `RecordBusy`. It never uses the total-capacity
-    lock;
+    lock or the scan-backlog lock;
   - the scanner and owner deletes take only row locks, on rows that ingestion has already
     committed;
   - the commit resolver waits only for the per-file lock, holds no other lock while it
-    waits, and gives up after a timeout.
+    waits, and gives up after a timeout;
+  - whoever holds the scan-backlog lock waits for no other lock. It only counts and commits, or gives
+    the shared lock back before it asks for the exclusive one.
 
   With the cap enabled, uploads of all owners are serialized from the total-cap check to the
   commit. That includes one flush, of the quarantine directory; the bytes are written and
@@ -466,6 +469,49 @@ uploads could all pass the check before any of them writes.
   deletes keep working.
 
 Downloads, deletes, and maintenance never ask the guard.
+
+## Scan backlog
+
+`ScanBacklogService` limits the files of all owners that wait for a scan, a repeated scan, or a
+promotion (`ScanBacklog:MaximumWaitingFiles`). Only an upload adds such a file: `PendingScan`,
+`Scanning`, and `ScanFailed` with a planned attempt only change into each other or into a final state.
+So it is enough that uploads cannot pass the limit.
+
+- **Before the body is read.** The upload takes a place in the in-process `ScanBacklogGuard`, and is
+  rejected if the waiting files and all taken places are more than the limit. The place is taken before
+  the files are counted, so an upload that finishes in between counts twice instead of not at all. It is
+  released when the upload ends, whatever the result is, also if the commit outcome is `Unknown`: then
+  PostgreSQL knows whether there is one more waiting file. This check avoids useless uploads. It does not
+  protect the limit when a second process or a late commit is involved.
+- **At the commit.** After the record and the audit event are inserted and the file is in quarantine,
+  the upload takes the scan-backlog lock, counts again, and commits. PostgreSQL makes a commit visible
+  before it releases the lock, and each count uses a new READ COMMITTED snapshot. A rejection rolls
+  back and removes the file, like every other failure before the commit.
+- **Shared far below the limit.** The commit flushes the log of the database to disk. If every upload held
+  the lock alone during that flush, uploads of all owners would be written one after the other. So an upload
+  first takes the lock shared. It may commit if at least `max_connections` of the PostgreSQL server places
+  stay free after it. After the last such count, only uploads that already hold the shared lock can still
+  commit. Each of them uses a connection of the server, so they are at most `max_connections`, on all
+  hosts together, and cannot pass the limit.
+- **Exclusive close to it.** Otherwise the upload gives the shared lock back by rolling back to a savepoint, takes
+  the lock exclusively, and counts again. It then waits for all uploads that share the lock, sees their files,
+  and commits alone, so the limit is exact. It never waits for the exclusive lock while it holds the shared
+  one, because two such uploads would wait for each other. With the default of 100 connections and 1,000
+  files, this starts above 900 waiting files. There an upload can wait twice, first for the shared lock and
+  then for the exclusive one. A limit up to `max_connections` always uses only the exclusive lock.
+- **Why the lock comes last.** It then never covers the flush of the quarantine directory or the other checks. The
+  price is that an upload that is rejected here was already stored once.
+- **A process that stops while it holds the lock.** From the check on, PostgreSQL ends the transaction if
+  the API sends nothing for 10 seconds. If a frozen process has several uploads that already wait for the
+  exclusive lock, each of them gets it in turn and holds it for up to 10 seconds. These uploads fail with `500`,
+  and their files are removed when the process continues, or by maintenance.
+- **Cost.** One round trip before the body, one at the commit, and one more close to the limit. A count is
+  one statement over the existing indexes on `Status`. It stops at the limit, so it reads at most that many
+  entries of waiting files, and at the commit also the upload's own. Other plans are switched off for this
+  transaction, because they could read more if the statistics are missing or old. PostgreSQL can also visit dead
+  entries of files that were already processed, for example while a long backup keeps it from removing them.
+- **Failures.** A count that fails, or a lock that is not granted within the database command timeout,
+  rejects the upload with `500`. No metric is used, so the limit does not depend on telemetry.
 
 ## Metrics
 

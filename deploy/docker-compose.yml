@@ -34,6 +34,8 @@ x-filesentry-environment: &filesentry-environment
   StorageCapacity__MaximumTotalBytes: ${FILESENTRY_MAXIMUM_TOTAL_BYTES:-0}
   UploadLimits__MaximumConcurrentPerOwner: ${FILESENTRY_MAXIMUM_CONCURRENT_UPLOADS_PER_OWNER:-5}
   UploadLimits__MaximumReceiveSeconds: ${FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS:-300}
+  # Empty uses the default of the API.
+  ScanBacklog__MaximumWaitingFiles: "${FILESENTRY_MAXIMUM_WAITING_FILES:-}"
   StorageMaintenance__Mode: ${FILESENTRY_STORAGE_MAINTENANCE_MODE:-ReportOnly}
   StorageMaintenance__ScanFailedRetentionDays: ${FILESENTRY_SCAN_FAILED_RETENTION_DAYS:-0}
   StorageMaintenance__DeletedRecordRetentionDays: ${FILESENTRY_DELETED_RECORD_RETENTION_DAYS:-0}

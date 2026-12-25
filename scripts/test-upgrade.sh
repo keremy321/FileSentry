@@ -75,8 +75,6 @@ stop_v1_api() {
   background_pid=""
 }
 
-sql() { "${compose[@]}" exec -T postgresql psql --username "$database" --no-align --tuples-only --command "$1"; }
-
 require_commands docker git curl jq dotnet
 git -C "$repository_root" rev-parse --quiet --verify "$old_version^{commit}" > /dev/null \
   || fail "The tag $old_version is missing. Run 'git fetch --tags' first."
@@ -173,13 +171,9 @@ start_current_stack
 # --- Checks on the new version ----------------------------------------------------------------
 
 log "Checking the upgraded data."
-expected_migrations="$(find "$checkout/src/FileSentry.Api/Persistence/Migrations" -name '*.Designer.cs' | wc --lines)"
-[[ "$(sql 'SELECT count(*) FROM "__EFMigrationsHistory"')" == "$expected_migrations" ]] \
-  || fail "The database does not have all $expected_migrations migrations."
+check_migrations
 login alice
 login bob
-as alice 200 GET /api/v1/files
-[[ "$(body_value length)" == 5 ]] || fail "The new version does not list all 5 files of the first user."
 check_download alice report.pdf
 check_download alice image.png
 check_download bob other-user.pdf
@@ -187,7 +181,7 @@ wait_for_status alice pending.pdf Clean
 check_download alice pending.pdf
 check_unavailable alice infected.pdf Infected
 check_unavailable alice photo.jpg Deleted
-as bob 404 GET "/api/v1/files/${file_ids[report.pdf]}/download"
+check_ownership alice bob
 retained_bytes="$(cat "$samples"/{report,pending}.pdf "$samples/image.png" | wc --bytes)"
 as alice 200 GET /api/v1/files/usage
 [[ "$(body_value .usedBytes)" == "$retained_bytes" ]] || fail "The storage usage does not match the upgraded files."
@@ -195,10 +189,7 @@ check_storage_maintenance
 
 log "Uploading and deleting on the new version."
 login alice
-create_pdf "$samples/new.pdf" "$(random_hex 2048)"
-upload alice new.pdf
-wait_for_status alice new.pdf Clean
-check_download alice new.pdf
+check_new_upload alice new.pdf
 as alice 204 DELETE "/api/v1/files/${file_ids[image.png]}"
 check_unavailable alice image.png Deleted
 check_storage_maintenance

@@ -115,6 +115,7 @@ endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}')" &&
 git checkout "$commit"
 FILESENTRY_TEST_IMAGE="$image" scripts/test-clean-install.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-upgrade.sh
+FILESENTRY_TEST_IMAGE="$image" scripts/test-upgrade-from-v1.1.sh
 FILESENTRY_TEST_IMAGE="$image" scripts/test-backup-restore.sh
 ```
 

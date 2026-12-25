@@ -1,5 +1,7 @@
+using FileSentry.Api.Infrastructure.Options;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace FileSentry.IntegrationTests;
@@ -241,6 +243,52 @@ public sealed class StartupValidationTests(AuthenticationApiFactory factory)
         Assert.Throws<InvalidOperationException>(() => _ = invalidFactory.Services);
     }
 
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("100001")]
+    public void InvalidScanBacklogLimit_FailsStartupClearly(string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            "ScanBacklog:MaximumWaitingFiles",
+            value);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => _ = invalidFactory.Services);
+
+        Assert.Contains("ScanBacklog:MaximumWaitingFiles", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("MaximumWaitingFiles", "1k")]
+    [InlineData("MaximumWaitingFile", "1000")]
+    public void UnbindableScanBacklogLimit_FailsStartupInsteadOfFallingBackToDefault(
+        string setting,
+        string value)
+    {
+        using WebApplicationFactory<Program> invalidFactory = WithConfiguration(
+            $"ScanBacklog:{setting}",
+            value);
+
+        Assert.Throws<InvalidOperationException>(() => _ = invalidFactory.Services);
+    }
+
+    // Compose passes an unset variable on as an empty value.
+    [Theory]
+    [InlineData(null, ScanBacklogOptions.DefaultMaximumWaitingFiles)]
+    [InlineData("", ScanBacklogOptions.DefaultMaximumWaitingFiles)]
+    [InlineData("0", 0)]
+    [InlineData("250", 250)]
+    public void ScanBacklogLimit_IsOnByDefault_AlsoWithAnEmptyValue(string? value, int expected)
+    {
+        using WebApplicationFactory<Program> configuredFactory = WithConfiguration(
+            "ScanBacklog:MaximumWaitingFiles",
+            value);
+
+        Assert.Equal(
+            expected,
+            configuredFactory.Services.GetRequiredService<IOptions<ScanBacklogOptions>>().Value.WaitingFileLimit);
+    }
+
     [Fact]
     public void StuckJobTimeoutNotLongerThanScanTimeout_FailsStartupClearly()
     {
@@ -261,7 +309,7 @@ public sealed class StartupValidationTests(AuthenticationApiFactory factory)
             StringComparison.Ordinal);
     }
 
-    private WebApplicationFactory<Program> WithConfiguration(string key, string value) =>
+    private WebApplicationFactory<Program> WithConfiguration(string key, string? value) =>
         factory.WithWebHostBuilder(builder =>
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>

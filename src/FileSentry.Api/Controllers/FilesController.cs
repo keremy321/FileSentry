@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using FileSentry.Api.Application.Files;
@@ -219,6 +220,11 @@ public sealed class FilesController(
 
     private ObjectResult UploadProblem(FileIngestionException exception)
     {
+        if (exception.RetryAfterSeconds is int retryAfterSeconds)
+        {
+            Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+        }
+
         var problemDetails = new ProblemDetails
         {
             Status = exception.StatusCode,
