@@ -131,7 +131,8 @@ There is no stored result that could become old, and work continues once the mar
 again after its usual delay of at most 10 seconds. Requests get `503 STORAGE_NOT_VERIFIED`.
 
 The database can be replaced too, for example by a restore while the API runs. So `StorageUseLock` reads the ID from the
-database again every 10 seconds, and whatever removes files or gives a file its final result does not wait for that. It
+database again every 10 seconds, and only this check opens the gate again after it found another ID. Whatever removes files
+or gives a file its final result does not wait for that and does not use what other checks found. It
 reads the ID after it read the record on which it acts, in the same transaction, so the record is from the database of this
 installation:
 
@@ -160,10 +161,11 @@ policy starts it again.
   own, from its start to its end (`StorageUseLock`). So the command does not run next to an API, and no API starts
   while it runs;
 - cannot notice an API whose lock connection ended, for example because PostgreSQL restarted. The API checks the connection
-  every 10 seconds, and waits at most 10 seconds for an answer. If it is lost, all file operations stop until the API has the
-  lock again. Each check also compares `MarkersCreatedAtUtc`, which every acceptance changes. So storage that was accepted
+  every 10 seconds, and waits at most 10 seconds for an answer. So uploads and downloads can continue for up to about 20
+  seconds, and an upload that is accepted in that time can be missing afterwards. Then all file operations stop until the API
+  has the lock again. Each check also compares `MarkersCreatedAtUtc`, which every acceptance changes. So storage that was accepted
   next to a running API stays closed for it until a restart. Everything that removes files compares it too and does not
-  depend on these 10 seconds;
+  depend on this time;
 - shows the state of each area, and writes only with a code. The code is derived from the installation ID and the
   markers it found, so it is refused for another installation or after the volumes changed. It also contains the time
   of the last acceptance, so each code works once;

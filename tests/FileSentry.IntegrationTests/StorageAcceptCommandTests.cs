@@ -254,7 +254,7 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
         await using WebApplicationFactory<Program> host = CreateHost();
         _ = host.Services;
         string[] files = await WriteOldFilesAsync();
-        await ExecuteAsync(ReplaceDatabaseSql);
+        await ReplaceDatabaseAsync(clearRecords: true);
         if (losesConnections)
         {
             await EndConnectionsAsync();
@@ -305,7 +305,7 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
         var gate = host.Services.GetRequiredService<StorageIdentityGate>();
         Assert.True(gate.IsVerified());
 
-        await ExecuteAsync(ReplaceDatabaseSql);
+        await ReplaceDatabaseAsync(clearRecords: true);
 
         DateTime deadline = DateTime.UtcNow.AddSeconds(20);
         while (gate.IsVerified() && DateTime.UtcNow < deadline)
@@ -322,7 +322,7 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
     {
         await using WebApplicationFactory<Program> host = CreateHost();
         _ = host.Services;
-        await ExecuteAsync(ReplaceDatabaseSql);
+        await ReplaceDatabaseAsync(clearRecords: true);
         await InsertRecordsAsync(FileStorageState.Quarantine, count: 1);
 
         await using (AsyncServiceScope scope = host.Services.CreateAsyncScope())
@@ -343,7 +343,8 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
         await using WebApplicationFactory<Program> host =
             StorageMaintenanceTestContext.WithControlledGate(CreateHost(), out Func<ControlledStorageGate> gate);
         _ = host.Services;
-        string original = $"{(await ReadIdentityAsync()).InstallationId}";
+        StorageIdentity identity = await ReadIdentityAsync();
+        var original = new StorageInstallation(identity.InstallationId, identity.MarkersCreatedAtUtc!.Value);
         string[] files = await WriteOldFilesAsync();
         await ExecuteAsync("""DELETE FROM "FileRecords" """);
         gate().Checks = 0;
@@ -361,8 +362,7 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
             {
                 if (gate().Checks == check)
                 {
-                    using FileSentryDbContext dbContext = OpenDatabase();
-                    dbContext.Database.ExecuteSqlRaw(ReplaceDatabaseSql);
+                    ReplaceDatabaseAsync(clearRecords: true).GetAwaiter().GetResult();
                     left = CountFiles();
                 }
             };
@@ -373,7 +373,10 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
             Assert.NotNull(left);
             // The removal that this check allowed can still happen.
             Assert.InRange(CountFiles(), left.Value - 1, left.Value);
-            await ExecuteAsync($"""UPDATE "StorageIdentities" SET "InstallationId" = '{original}'""");
+            Assert.NotEqual(StorageMaintenanceOutcome.Complete, report.Outcome);
+            await ExecuteAsync($"""UPDATE "StorageIdentities" SET "InstallationId" = '{original.Id}'""");
+            // Like the next check of the lock.
+            gate().Reopen(original);
             Directory.GetFiles(Path.Combine(RootPath, "clean"), "*.quarantine").ToList().ForEach(File.Delete);
         }
 
@@ -423,9 +426,6 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
         AssertRefused();
     }
 
-    private static string ReplaceDatabaseSql =>
-        $"""DELETE FROM "FileRecords"; UPDATE "StorageIdentities" SET "InstallationId" = '{Guid.NewGuid()}'""";
-
     private async Task<string[]> WriteOldFilesAsync()
     {
         string[] files =
@@ -437,26 +437,11 @@ public sealed partial class StorageAcceptCommandTests(AuthenticationApiFactory f
         return files;
     }
 
-    private static void WriteOldFile(string path)
-    {
-        File.WriteAllText(path, "stored");
-        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
-    }
-
     private Task EndConnectionsAsync() => ExecuteAsync(
         """
         SELECT pg_terminate_backend(pid) FROM pg_stat_activity
         WHERE datname = current_database() AND pid <> pg_backend_pid()
         """);
-
-    private static async Task<StorageMaintenanceReport> RunMaintenanceAsync(WebApplicationFactory<Program> host)
-    {
-        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
-        var runner = ActivatorUtilities.CreateInstance<StorageMaintenanceRunner>(
-            scope.ServiceProvider,
-            Options.Create(new StorageMaintenanceOptions { Mode = StorageMaintenanceMode.Enforce }));
-        return await runner.RunAsync(default);
-    }
 
     private async Task<int> WaitForLockHolderAsync(int? other)
     {

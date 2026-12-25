@@ -118,9 +118,20 @@ internal sealed class StorageMaintenanceRun
     }
 
     // Directly before each change, after the records that allow it were read on the same connection: the
-    // database can have been replaced since the start of the run.
-    public Task<bool> IsStorageVerifiedAsync(FileSentryDbContext dbContext, CancellationToken cancellationToken) =>
-        _storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
+    // database can have been replaced since the start of the run. Then the change is left out, so the run is not
+    // complete.
+    public async Task<bool> IsStorageVerifiedAsync(
+        FileSentryDbContext dbContext,
+        CancellationToken cancellationToken)
+    {
+        bool isVerified = await _storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
+        if (!isVerified)
+        {
+            MarkIncomplete();
+        }
+
+        return isVerified;
+    }
 
     // Once an area fails verification or enumeration, every later pass of this run that
     // depends on it is skipped (fail closed).

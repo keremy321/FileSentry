@@ -35,7 +35,9 @@ public class StorageIdentityGate(
     // Without the lock, the command --accept-storage can run next to this API.
     public void CloseUntilLocked() => _isLockLost = true;
 
-    // Called with the lock, after each check of its connection.
+    // Called with the lock, after each check of its connection. Only this opens the gate again. If the database
+    // is replaced between the check and this call, the gate stays open until the next check. That is why
+    // IsVerifiedAsync does not rely on it.
     public void Reopen(StorageInstallation? installation)
     {
         _isInstallationOther = _installation != installation;
@@ -43,14 +45,16 @@ public class StorageIdentityGate(
     }
 
     // Compares the ID in the database too. Call it after the records on which the caller acts were read, in
-    // the same transaction: then they are from the database of this installation.
+    // the same transaction: then they are from the database of this installation. The answer is the one of this
+    // call, whatever other checks find at the same time.
     public async Task<bool> IsVerifiedAsync(FileSentryDbContext dbContext, CancellationToken cancellationToken)
     {
+        bool isOther;
         // Does nothing within a transaction.
         await dbContext.Database.OpenConnectionAsync(cancellationToken);
         try
         {
-            _isInstallationOther = _installation != await StorageInstallation.ReadAsync(
+            isOther = _installation != await StorageInstallation.ReadAsync(
                 (NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken);
         }
         finally
@@ -58,7 +62,13 @@ public class StorageIdentityGate(
             await dbContext.Database.CloseConnectionAsync();
         }
 
-        return IsVerified();
+        if (isOther)
+        {
+            // Never the opposite: this answer can be older than one that closed the gate.
+            _isInstallationOther = true;
+        }
+
+        return IsVerified() && !isOther;
     }
 
     // All areas count, because a wrong one means that the setup is wrong.

@@ -387,7 +387,8 @@ into volumes that do not have them, and one audit event. It deletes, moves, and 
    The command refuses to run next to an API, but it only sees an API that is connected to the database. Docker
    restarts an API that refused to start again and again. Between two attempts the command can run, and the next attempt
    then starts with the storage you accepted, before you checked it. An API that just lost its database
-   connection is not seen either. It does not use the accepted storage until it is restarted.
+   connection is not seen either. It can continue uploads and downloads for up to about 20 seconds, and a file that it
+   accepts in that time can be missing afterwards. Then it stops all file operations until it is restarted.
 
 3. Show the differences. This changes nothing.
 

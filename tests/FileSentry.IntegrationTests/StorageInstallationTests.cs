@@ -2,6 +2,7 @@ using System.Text;
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Storage;
+using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using FileSentry.Api.Security;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Win32.SafeHandles;
 using Npgsql;
 
@@ -152,6 +154,34 @@ public abstract class StorageInstallationTests : IAsyncLifetime
         dbContext.FileRecords.AddRange(records);
         await dbContext.SaveChangesAsync();
         return [.. records.Select(record => record.StorageName)];
+    }
+
+    // Like a restore of the database of another installation, which can also list files with the same names.
+    protected Task ReplaceDatabaseAsync(bool clearRecords = false) => ExecuteAsync(
+        (clearRecords ? """DELETE FROM "FileRecords"; """ : string.Empty)
+        + $"""UPDATE "StorageIdentities" SET "InstallationId" = '{Guid.NewGuid()}'""");
+
+    protected static void WriteOldFile(string path)
+    {
+        File.WriteAllText(path, "stored");
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
+    }
+
+    // Retention is off unless days are given.
+    protected static async Task<StorageMaintenanceReport> RunMaintenanceAsync(
+        WebApplicationFactory<Program> host,
+        int retentionDays = 0)
+    {
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        var runner = ActivatorUtilities.CreateInstance<StorageMaintenanceRunner>(
+            scope.ServiceProvider,
+            Options.Create(new StorageMaintenanceOptions
+            {
+                Mode = StorageMaintenanceMode.Enforce,
+                ScanFailedRetentionDays = retentionDays,
+                DeletedRecordRetentionDays = retentionDays
+            }));
+        return await runner.RunAsync(default);
     }
 
     // The ID and every entry of the storage, without following links.
