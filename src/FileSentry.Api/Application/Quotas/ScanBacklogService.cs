@@ -131,9 +131,10 @@ public sealed class ScanBacklogService(
         }
     }
 
-    // Each batch needs one round trip. PostgreSQL plans and runs its statements one after the other,
-    // so a count uses the settings, and a snapshot from after the lock was granted. The last statement
-    // returns whether the upload fits. Public for the test of the query plans.
+    // Each batch needs one round trip, and one more on its first use of a connection. PostgreSQL plans
+    // and runs its statements one after the other, so a count uses the settings, and a snapshot from
+    // after the lock was granted. The last statement returns whether the upload fits. Public for the
+    // test of the query plans.
     public static NpgsqlBatch CreateEarlyCheck(int maximumWaitingFiles) => CreateBatch(
         (SettingsSql, []),
         (FitsSql, [(long)maximumWaitingFiles]));
@@ -189,6 +190,9 @@ public sealed class ScanBacklogService(
     {
         batch.Connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
         batch.Transaction = (NpgsqlTransaction?)transaction?.GetDbTransaction();
+        // Every upload runs these statements, so PostgreSQL keeps them for the lifetime of the connection
+        // instead of parsing and planning them each time. Every run still takes its own snapshot.
+        await batch.PrepareAsync(cancellationToken);
         await using NpgsqlDataReader reader = await batch.ExecuteReaderAsync(cancellationToken);
         bool fits = false;
         do
