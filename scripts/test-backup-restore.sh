@@ -72,61 +72,22 @@ wait_for_status alice pending.pdf PendingScan
 # --- docs/backup-restore.md: back up ----------------------------------------------------------
 
 log "Backing up."
-backup="$work_dir/backup"
-(umask 077 && mkdir "$backup")
-"${compose[@]}" stop api > /dev/null 2>&1
-# shellcheck disable=SC2016
-"${compose[@]}" exec -T postgresql \
-  sh -c 'pg_dump --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --format custom' \
-  > "$backup/database.dump"
-"${compose[@]}" run --rm --no-deps -T --entrypoint tar api \
-  --create --directory /var/lib/filesentry quarantine clean \
-  > "$backup/files.tar" 2> "$work_dir/run.log" || { cat "$work_dir/run.log" >&2; fail "The files could not be saved."; }
-"${compose[@]}" exec -T postgresql pg_restore --list < "$backup/database.dump" > /dev/null
-tar --list --file "$backup/files.tar" > /dev/null
+back_up
 
 # --- docs/backup-restore.md: restore ----------------------------------------------------------
 
-# The signatures are not part of a backup. Keeping them only saves the download.
 log "Restoring into empty volumes with new passwords and keys."
-"${compose[@]}" down > /dev/null 2>&1
-for volume in postgres-data filesentry-temp filesentry-quarantine filesentry-clean; do
-  docker volume rm "${project}_$volume" > /dev/null
-done
+remove_data
 mv "$work_dir/service.header" "$work_dir/old-service.header"
 set_new_secrets
 
-"${compose[@]}" up --detach --wait postgresql > /dev/null 2>&1
-restore_database() {
-  # shellcheck disable=SC2016
-  "${compose[@]}" exec -T postgresql \
-    sh -c 'pg_restore --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-owner --single-transaction' \
-    < "$backup/database.dump"
-}
-restore_files() {
-  "${compose[@]}" run --rm --no-deps -T --entrypoint tar api \
-    --extract --preserve-permissions --keep-old-files --directory /var/lib/filesentry \
-    < "$backup/files.tar"
-}
-restore_database > "$work_dir/run.log" 2>&1 || { cat "$work_dir/run.log" >&2; fail "The database could not be restored."; }
-restore_files > "$work_dir/run.log" 2>&1 || { cat "$work_dir/run.log" >&2; fail "The files could not be restored."; }
+restore_backup
 ! restore_database > /dev/null 2>&1 || fail "The database was restored a second time over existing data."
 ! restore_files > /dev/null 2>&1 || fail "The files were restored a second time over existing files."
 if [[ -n "$fault" ]]; then inject_fault "$fault" report.pdf; fi
 
 log "Comparing the restored files with the database."
-# shellcheck disable=SC2016
-"${compose[@]}" exec -T postgresql \
-  sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-align --tuples-only' \
-  > "$backup/expected.sha256" << 'SQL'
-SELECT "Sha256" || '  ' || lower("StorageState") || '/' || "StorageName"
-FROM "FileRecords"
-WHERE "StorageState" IN ('Quarantine', 'Clean');
-SQL
-[[ "$(wc --lines < "$backup/expected.sha256")" == 4 ]] || fail "The restored database does not have 4 stored files."
-"${compose[@]}" run --rm --no-deps -T --workdir /var/lib/filesentry --entrypoint sha256sum api \
-  --check --quiet - < "$backup/expected.sha256" 2> "$work_dir/run.log" \
-  || { cat "$work_dir/run.log" >&2; fail "The restored files do not match the database."; }
+check_stored_files 4
 
 log "Checking the restored installation."
 start_current_stack
@@ -135,18 +96,13 @@ request 401 GET /api/v1/files --header "@$work_dir/old-service.header"
 login alice
 wait_for_status alice pending.pdf Clean
 check_download alice pending.pdf
-as alice 200 GET /api/v1/files
-[[ "$(body_value length)" == 5 ]] || fail "The API does not list all 5 files of the first user."
 check_download alice report.pdf
 check_download alice image.png
 check_unavailable alice infected.pdf Infected
 check_unavailable alice photo.jpg Deleted
 check_download service other-user.pdf
-as service 404 GET "/api/v1/files/${file_ids[report.pdf]}/download"
+check_ownership alice service
 check_storage_maintenance
 
 log "Uploading a file after the restore."
-create_pdf "$samples/new.pdf" "$(random_hex 2048)"
-upload alice new.pdf
-wait_for_status alice new.pdf Clean
-check_download alice new.pdf
+check_new_upload alice new.pdf

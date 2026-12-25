@@ -203,19 +203,20 @@ refuses "a tag that points to another commit" "does not point to" in_clone "$rel
 # --- Required jobs and environment -----------------------------------------------------------------------
 
 required="$(sed --quiet "s/^  '\([a-z]*\.yml|.*\)'$/\1/p" "$release")"
-[[ "$(wc --lines <<< "$required")" -ge 9 ]] || fail "The required jobs could not be read from release-image.sh."
+[[ "$(wc --lines <<< "$required")" -ge 10 ]] || fail "The required jobs could not be read from release-image.sh."
 while IFS='|' read -r file job; do
   grep --quiet --line-regexp --fixed-strings -e "    name: $job" "$workflows/$file" \
     || fail "$file has no job named '$job'."
 done <<< "$required"
 
-# Usage: create_runs [jq change of the runs] [jq change of the jobs]. Both apply to security.yml only.
+# Usage: create_runs [jq change of the runs] [jq change of the jobs] [workflow]. Both apply only to that
+# workflow, by default security.yml.
 create_runs() {
   local file run_id=100
   rm --force "$GH_FAKE"/repos_*
   for file in ci.yml security.yml codeql.yml upgrade.yml; do
     local runs='.' jobs='.'
-    if [[ "$file" == security.yml ]]; then runs="${1:-.}" jobs="${2:-.}"; fi
+    if [[ "$file" == "${3:-security.yml}" ]]; then runs="${1:-.}" jobs="${2:-.}"; fi
     run_id=$((run_id + 10))
     jq --null-input --arg commit "$commit" --arg repository "$repository" --argjson id "$run_id" "
       {workflow_runs: ([{id: \$id, head_sha: \$commit, head_branch: \"main\", event: \"push\",
@@ -241,6 +242,12 @@ create_runs '.' '.[0] |= (.conclusion = null | .status = "in_progress")'
 refuses "a required job is still running" "1 required job(s) did not pass" "${check_jobs[@]}"
 create_runs '.' 'del(.[0])'
 refuses "a required job is missing" "1 required job(s) did not pass" "${check_jobs[@]}"
+for job in 'Upgrade from v1.0.0' 'Upgrade from v1.1.0' 'Backup and restore'; do
+  create_runs '.' "map(select(.name == \"$job\").conclusion = \"failure\")" upgrade.yml
+  refuses "the job '$job' failed" "1 required job(s) did not pass" "${check_jobs[@]}"
+  create_runs '.' "map(select(.name != \"$job\"))" upgrade.yml
+  refuses "the job '$job' is missing" "1 required job(s) did not pass" "${check_jobs[@]}"
+done
 create_runs '[]'
 refuses "a workflow never ran for the commit" "3 required job(s) did not pass" "${check_jobs[@]}"
 create_runs '.[0].event = "pull_request"'
