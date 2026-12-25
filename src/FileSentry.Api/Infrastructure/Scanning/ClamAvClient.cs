@@ -12,9 +12,20 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
 {
     private const int MaximumResponseLength = 1024;
     private const int MaximumVersionLength = 256;
+    private const int MaximumPingLength = 64;
 
     private static readonly byte[] InStreamCommand = Encoding.ASCII.GetBytes("zINSTREAM\0");
     private static readonly byte[] VersionCommand = Encoding.ASCII.GetBytes("zVERSION\0");
+    private static readonly byte[] PingCommand = Encoding.ASCII.GetBytes("zPING\0");
+
+    public async Task<bool> PingAsync(CancellationToken cancellationToken)
+    {
+        string? response = await TrySendCommandAsync(
+            PingCommand,
+            MaximumPingLength,
+            cancellationToken);
+        return string.Equals(response, "PONG", StringComparison.Ordinal);
+    }
 
     public async Task<ClamAvScanResult> ScanAsync(
         Stream content,
@@ -31,8 +42,16 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
             return result;
         }
 
-        string? scannerVersion = await TryGetVersionAsync(cancellationToken);
-        return result with { ScannerVersion = scannerVersion };
+        string? version = await TrySendCommandAsync(
+            VersionCommand,
+            MaximumVersionLength,
+            cancellationToken);
+        return result with
+        {
+            ScannerVersion = string.IsNullOrWhiteSpace(version)
+                ? null
+                : SanitizeMetadata(version, MaximumVersionLength)
+        };
     }
 
     private async Task<ClamAvScanResult> ScanCoreAsync(
@@ -47,9 +66,18 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
             timeoutSource.Token);
         byte[] contentBuffer = ArrayPool<byte>.Shared.Rent(
             configuredOptions.StreamChunkSizeBytes);
+        // Set before the first content byte could leave, so a failed write counts as well.
+        bool contentSent = false;
 
         try
         {
+            // Before the connection, so that a slow or broken file cannot look like a failed connection.
+            (int bytesRead, ClamAvScanResult? readFailure) = await ReadChunkAsync();
+            if (readFailure is not null)
+            {
+                return readFailure;
+            }
+
             using var tcpClient = new TcpClient();
             await tcpClient.ConnectAsync(
                 configuredOptions.Host,
@@ -59,27 +87,8 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
             await networkStream.WriteAsync(InStreamCommand, linkedSource.Token);
 
             long totalBytes = 0;
-            while (true)
+            while (bytesRead > 0)
             {
-                int bytesRead;
-                try
-                {
-                    bytesRead = await content.ReadAsync(
-                        contentBuffer.AsMemory(0, configuredOptions.StreamChunkSizeBytes),
-                        linkedSource.Token);
-                }
-                catch (IOException)
-                {
-                    return ClamAvScanResult.Failed(
-                        ScanFailureCode.StorageError,
-                        isRetryable: true);
-                }
-
-                if (bytesRead == 0)
-                {
-                    break;
-                }
-
                 if (totalBytes > configuredOptions.MaximumStreamSizeBytes - bytesRead)
                 {
                     return ClamAvScanResult.Failed(
@@ -90,12 +99,20 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
                 byte[] lengthPrefix = new byte[sizeof(uint)];
                 BinaryPrimitives.WriteUInt32BigEndian(lengthPrefix, (uint)bytesRead);
                 await networkStream.WriteAsync(lengthPrefix, linkedSource.Token);
+                contentSent = true;
                 await networkStream.WriteAsync(
                     contentBuffer.AsMemory(0, bytesRead),
                     linkedSource.Token);
                 totalBytes += bytesRead;
+
+                (bytesRead, readFailure) = await ReadChunkAsync();
+                if (readFailure is not null)
+                {
+                    return readFailure;
+                }
             }
 
+            contentSent = true;
             await networkStream.WriteAsync(new byte[sizeof(uint)], linkedSource.Token);
             await networkStream.FlushAsync(linkedSource.Token);
             string? response = await ReadTerminatedAsciiResponseAsync(
@@ -110,21 +127,48 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
         }
         catch (OperationCanceledException)
         {
-            return ClamAvScanResult.Failed(ScanFailureCode.Timeout, isRetryable: true);
+            return ConnectionFailure(ScanFailureCode.Timeout, contentSent);
         }
         catch (Exception exception) when (exception is SocketException or IOException)
         {
-            return ClamAvScanResult.Failed(
-                ScanFailureCode.ScannerUnavailable,
-                isRetryable: true);
+            return ConnectionFailure(ScanFailureCode.ScannerUnavailable, contentSent);
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(contentBuffer, clearArray: true);
         }
+
+        async Task<(int BytesRead, ClamAvScanResult? Failure)> ReadChunkAsync()
+        {
+            try
+            {
+                int count = await content.ReadAsync(
+                    contentBuffer.AsMemory(0, configuredOptions.StreamChunkSizeBytes),
+                    linkedSource.Token);
+                // A slow read can end after the timeout without an error.
+                linkedSource.Token.ThrowIfCancellationRequested();
+                return (count, null);
+            }
+            catch (IOException)
+            {
+                return (0, ClamAvScanResult.Failed(ScanFailureCode.StorageError, isRetryable: true));
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return (0, ClamAvScanResult.Failed(ScanFailureCode.Timeout, isRetryable: true));
+            }
+        }
     }
 
-    private async Task<string?> TryGetVersionAsync(CancellationToken cancellationToken)
+    private static ClamAvScanResult ConnectionFailure(ScanFailureCode failureCode, bool contentSent) =>
+        contentSent
+            ? ClamAvScanResult.Failed(failureCode, isRetryable: true)
+            : ClamAvScanResult.NotReached(failureCode);
+
+    private async Task<string?> TrySendCommandAsync(
+        byte[] command,
+        int maximumResponseLength,
+        CancellationToken cancellationToken)
     {
         ClamAvOptions configuredOptions = options.Value;
         using var timeoutSource = new CancellationTokenSource(
@@ -141,15 +185,12 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
                 configuredOptions.Port,
                 linkedSource.Token);
             await using NetworkStream stream = tcpClient.GetStream();
-            await stream.WriteAsync(VersionCommand, linkedSource.Token);
+            await stream.WriteAsync(command, linkedSource.Token);
             await stream.FlushAsync(linkedSource.Token);
-            string? response = await ReadTerminatedAsciiResponseAsync(
+            return await ReadTerminatedAsciiResponseAsync(
                 stream,
-                MaximumVersionLength,
+                maximumResponseLength,
                 linkedSource.Token);
-            return string.IsNullOrWhiteSpace(response)
-                ? null
-                : SanitizeMetadata(response, MaximumVersionLength);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

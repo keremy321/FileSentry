@@ -61,7 +61,8 @@ The worker claims eligible jobs with PostgreSQL row locks, persists `Scanning` a
 attempt state, sends the quarantine stream through ClamAV `INSTREAM`, and classifies
 the complete response. Clean files are [promoted](#promotion-to-clean-storage), infected
 bytes are deleted, and inconclusive results fail closed. Retries are bounded and stale claims are
-recoverable after process termination.
+recoverable after process termination. Files are claimed only
+[while ClamAV answers](#waiting-for-clamav).
 
 ### Storage
 
@@ -146,6 +147,7 @@ stateDiagram-v2
     Scanning --> Clean
     Scanning --> Infected
     Scanning --> ScanFailed
+    Scanning --> PendingScan: connection failed before any content was sent
     ScanFailed --> PendingScan: retryable and attempts remain
     PendingScan --> Deleted
     Scanning --> Deleted
@@ -156,6 +158,40 @@ stateDiagram-v2
 
 Only `Clean` plus a matching clean-storage state permits download. `ScanFailed` is
 never treated as clean.
+
+## Waiting for ClamAV
+
+An outage of ClamAV must not use up the attempts of a file, and a file that breaks ClamAV must not be
+repeated forever. `ClamAvAvailability` holds what the worker of this process knows about ClamAV.
+
+- **Check before the claim.** If a file is due, the worker sends `PING` and claims the file only after
+  the exact answer `PONG` within `ClamAV:TimeoutSeconds`. Otherwise nothing is claimed: the files keep
+  their status, get no attempt and no audit event, and still count for the quota and the backlog limit. A
+  planned retry becomes `PendingScan` and then waits like the others.
+- **During an outage** the check is repeated after 1, 2, 4, 8, and then every 15 seconds. ClamAV itself
+  usually needs longer to load its signatures, so files wait little longer than necessary, and a check is
+  only one small connection. The rest of the worker continues: files that were already scanned are
+  promoted, infected bytes are removed, and stale claims are recovered.
+- **While idle** the worker checks every 50 seconds and not at every poll. Result and time of the last
+  check are kept in memory, so others can read them without a new check. They decide nothing outside the
+  worker, and readiness still makes its own check.
+- **Failure between check and scan.** The first part of the file is read before the connection is made,
+  so up to the first content byte only the connection can fail. If it fails or times out there, the claim
+  is given back in one transaction under the row lock: the file is `PendingScan` again, and the attempt
+  is removed. The audit trail keeps `ScanStarted` and gets a `ScanFailed` event from `Scanning` to
+  `PendingScan` with the reason. The claim is left alone if it was lost to a delete or to recovery. The
+  check then counts as failed. Its delays grow until a scan gets through, even if every `PING` is
+  answered, so there is no fast loop.
+- **Everything else counts.** From the first content byte on, a lost connection, a timeout, a wrong or
+  unknown answer, and a size limit use up an attempt, whatever their real cause is. So do errors of
+  storage. A scan that is running when ClamAV stops or starts to reload can therefore lose one attempt.
+- **A process that stops** while files wait has claimed nothing. If it stops during a claim, the claim is
+  recovered later as `WorkerInterrupted` and counts, because it is not known what was sent.
+- **Several processes** check on their own. The row lock and the ID of the attempt keep them from
+  scanning or giving back the same claim twice.
+
+With `ConcurrentDatabaseReload no`, ClamAV accepts connections during a signature reload but does not
+answer. That is an outage like any other.
 
 ## Ingestion and storage coordination
 
@@ -389,8 +425,8 @@ recovery of completed scan attempts starts the next attempt, without a new scan.
   area is recognised by looking up a new random name in it: only a usable area confirms that the name
   does not exist. The empty directory that an unmounted volume leaves behind is not recognised. `EIO`, `EACCES`, and `EPERM` can also concern one file, for example a bad sector in
   the original. That file waits too, possibly until its owner deletes it. It keeps its bytes and its
-  charge, and the next files are still tried. After five such failures in a row the batch ends, so that a
-  slow error cannot delay new scans; the next batch starts with the files that were not tried. Each file
+  charge, and the next files are still tried. After five such failures in a row the batch ends, so that
+  slow errors delay new scans only for a short time; the next batch starts with the files that were not tried. Each file
   is tried at most once per delay. A filesystem never gets hard links by waiting, so the owner gets a final status instead. The
   errors are logged with their code.
 - **Bounds.** A normal promotion reads the original once and the copy once, at most 10 MiB each.

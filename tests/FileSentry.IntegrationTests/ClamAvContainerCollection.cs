@@ -18,6 +18,8 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     private readonly IContainer _container = new ContainerBuilder(TestContainerImages.ClamAv)
         .WithImagePullPolicy(TestContainerImages.PullPolicy)
         .WithEnvironment("CLAMD_STARTUP_TIMEOUT", "180")
+        // A reload then blocks every answer, which the test of a blocking reload needs.
+        .WithEnvironment("CLAMD_CONF_ConcurrentDatabaseReload", "no")
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
         .WithWaitStrategy(Wait.ForUnixContainer()
@@ -29,6 +31,12 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     public string Host => IPAddress.Loopback.ToString();
 
     public int Port => _container.GetMappedPublicPort(ClamAvPort);
+
+    public async Task ReloadSignaturesAsync()
+    {
+        ExecResult result = await _container.ExecAsync(["clamdscan", "--reload"]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+    }
 
     public Task InitializeAsync() => _container.StartAsync();
 

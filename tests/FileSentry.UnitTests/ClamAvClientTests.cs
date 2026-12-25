@@ -106,6 +106,7 @@ public sealed class ClamAvClientTests
         Assert.Equal(ScanAttemptResult.Failed, result.Result);
         Assert.Equal(ScanFailureCode.Timeout, result.FailureCode);
         Assert.True(result.IsRetryable);
+        Assert.True(result.CountsAsAttempt);
         // The client can finish before the server task accepts, so stop listening only afterwards.
         await serverTask.WaitAsync(TimeSpan.FromSeconds(30));
         listener.Stop();
@@ -158,6 +159,142 @@ public sealed class ClamAvClientTests
         Assert.Equal(ScanAttemptResult.Failed, result.Result);
         Assert.Equal(ScanFailureCode.ScannerUnavailable, result.FailureCode);
         Assert.True(result.IsRetryable);
+        Assert.False(result.CountsAsAttempt);
+        Assert.False(await client.PingAsync(default));
+    }
+
+    // A full queue drops new connections, so the connection itself runs into the timeout.
+    [Fact]
+    public async Task ScanAsync_ConnectionTimeout_DoesNotCount()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(0);
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var queued = new List<TcpClient>();
+        try
+        {
+            for (bool full = false; !full;)
+            {
+                Assert.True(queued.Count < 10);
+                queued.Add(new TcpClient());
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                try
+                {
+                    await queued[^1].ConnectAsync(IPAddress.Loopback, port, timeout.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    full = true;
+                }
+            }
+
+            ClamAvOptions timeoutOptions = CreateOptions(port);
+            timeoutOptions.ScanTimeoutSeconds = 1;
+
+            ClamAvScanResult result = await new ClamAvClient(Options.Create(timeoutOptions)).ScanAsync(
+                new MemoryStream("content"u8.ToArray()),
+                default);
+
+            Assert.Equal(ScanAttemptResult.Failed, result.Result);
+            Assert.Equal(ScanFailureCode.Timeout, result.FailureCode);
+            Assert.False(result.CountsAsAttempt);
+        }
+        finally
+        {
+            queued.ForEach(client => client.Dispose());
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task ScanAsync_ConnectionLostAfterContent_Counts()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient serverClient = await listener.AcceptTcpClientAsync();
+            await ReadInStreamContentAsync(serverClient.GetStream());
+        });
+
+        ClamAvScanResult result = await new ClamAvClient(Options.Create(CreateOptions(port))).ScanAsync(
+            new MemoryStream("content"u8.ToArray()),
+            default);
+
+        Assert.Equal(ScanAttemptResult.Failed, result.Result);
+        Assert.True(result.CountsAsAttempt);
+        await serverTask;
+        listener.Stop();
+    }
+
+    // Storage caused these failures, so they must count, although nothing was sent.
+    [Theory]
+    [InlineData(false, ScanFailureCode.Timeout)]
+    [InlineData(true, ScanFailureCode.StorageError)]
+    public async Task ScanAsync_FileCannotBeRead_Counts(bool fails, ScanFailureCode expected)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int unusedPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        ClamAvOptions timeoutOptions = CreateOptions(unusedPort);
+        timeoutOptions.ScanTimeoutSeconds = 1;
+
+        ClamAvScanResult result = await new ClamAvClient(Options.Create(timeoutOptions)).ScanAsync(
+            new BadStorageStream(fails),
+            default);
+
+        Assert.Equal(expected, result.FailureCode);
+        Assert.True(result.CountsAsAttempt);
+    }
+
+    [Theory]
+    [InlineData("PONG\0", true)]
+    [InlineData("PONG\n", true)]
+    [InlineData("PONG", false)]
+    [InlineData("PONG extra\0", false)]
+    [InlineData("\0", false)]
+    [InlineData("", false)]
+    [InlineData("UNKNOWN COMMAND\0", false)]
+    public async Task PingAsync_AcceptsOnlyTheExactAnswer(string response, bool expected)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient serverClient = await listener.AcceptTcpClientAsync();
+            NetworkStream stream = serverClient.GetStream();
+            byte[] command = new byte["zPING\0".Length];
+            await stream.ReadExactlyAsync(command);
+            Assert.Equal("zPING\0"u8.ToArray(), command);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(response));
+        });
+
+        Assert.Equal(expected, await new ClamAvClient(Options.Create(CreateOptions(port))).PingAsync(default));
+
+        await serverTask;
+        listener.Stop();
+    }
+
+    [Fact]
+    public async Task PingAsync_WithoutAnAnswer_TimesOutOrIsCanceled()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var client = new ClamAvClient(Options.Create(CreateOptions(((IPEndPoint)listener.LocalEndpoint).Port)));
+
+        Assert.False(await client.PingAsync(default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => client.PingAsync(new CancellationToken(canceled: true)));
+
+        listener.Stop();
     }
 
     [Fact]
@@ -274,4 +411,21 @@ public sealed class ClamAvClientTests
         MaximumStreamSizeBytes = 10 * 1024 * 1024,
         StreamChunkSizeBytes = 1024
     };
+
+    // Slow reads ignore the cancellation, like a read of a hanging disk.
+    private sealed class BadStorageStream(bool fails) : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (fails)
+            {
+                throw new IOException("prepared");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(1.5), CancellationToken.None);
+            return 1;
+        }
+    }
 }

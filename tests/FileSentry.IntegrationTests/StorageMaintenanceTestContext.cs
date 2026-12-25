@@ -208,6 +208,21 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
         await dbContext.SaveChangesAsync();
     }
 
+    // A file that waits for its scan, with its bytes in quarantine.
+    public async Task<FileRecord> InsertWaitingAsync(string content)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(content);
+        FileRecord record = NewRecord(
+            await CreateOwnerAsync(),
+            FileRecordStatus.PendingScan,
+            FileStorageState.Quarantine,
+            bytes.Length);
+        record.Sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        await File.WriteAllBytesAsync(QuarantinePath(record.Id), bytes);
+        await InsertAsync(record);
+        return record;
+    }
+
     public async Task<FileRecord?> LoadRecordAsync(Guid fileId)
     {
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
