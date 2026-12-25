@@ -28,8 +28,8 @@ public sealed class ScanRecoverySchedule(TimeSpan pollingInterval, TimeProvider 
 
     public void RequestNow() => _delay = TimeSpan.Zero;
 
-    // Call it after the recovery, with the number of files it changed and the earliest time at which
-    // it has work again.
+    // Call it with the number of files that were just recovered and the earliest time at which there is
+    // work again.
     public void Completed(int recovered, DateTimeOffset? nextDueAtUtc)
     {
         _lastTimestamp = timeProvider.GetTimestamp();

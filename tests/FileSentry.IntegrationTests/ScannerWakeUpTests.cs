@@ -236,6 +236,45 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
     }
 
     [Fact]
+    public async Task InfectedBytesOfAStoppedProcess_AreRemovedByTheNextLook()
+    {
+        await StartAsync();
+        FileRecord record = StorageMaintenanceTestContext.NewRecord(
+            await _context.CreateOwnerAsync(),
+            FileRecordStatus.Infected,
+            FileStorageState.Quarantine);
+        StorageMaintenanceTestContext.WriteFile(_context.QuarantinePath(record.Id), record.SizeBytes);
+        await _context.InsertAsync(record);
+
+        await RunForAsync(LongestDelay);
+
+        Assert.False(File.Exists(_context.QuarantinePath(record.Id)));
+        Assert.Equal(FileStorageState.Deleted, (await _context.LoadRecordAsync(record.Id))!.StorageState);
+    }
+
+    // Lowering the number of attempts needs a restart, and must take effect before the planned time.
+    [Fact]
+    public async Task PlannedAttemptThatIsNotAllowedAnymore_EndsAtTheStart()
+    {
+        FileRecord record = await _context.InsertWaitingAsync("clean");
+        await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
+            dbContext.Attach(record);
+            record.Status = FileRecordStatus.ScanFailed;
+            record.ScanAttemptCount = new ScannerWorkerOptions().MaximumAttempts;
+            record.NextScanAttemptAtUtc = _clock.GetUtcNow().AddHours(1);
+            await dbContext.SaveChangesAsync();
+        }
+
+        await StartAsync();
+
+        FileRecord failed = (await _context.LoadRecordAsync(record.Id))!;
+        Assert.Equal(FileRecordStatus.ScanFailed, failed.Status);
+        Assert.Null(failed.NextScanAttemptAtUtc);
+    }
+
+    [Fact]
     public async Task ErrorOfTheWorker_IsFollowedByARecoveryAfterOneSecond()
     {
         await StartAsync();
@@ -264,9 +303,9 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
 
         await RunForAsync(TimeSpan.FromMinutes(1));
 
-        // Six per interval, and one check of ClamAV with an attempt to claim a file.
+        // Two per interval. The check of ClamAV after 50 seconds is followed by an attempt to claim a file.
         Assert.InRange(_clock.StartedTimers - waits, 6, 8);
-        Assert.InRange(_commands.Count, 6, 45);
+        Assert.InRange(_commands.Count, 6, 16);
     }
 
     // The recovery finds the file each time but cannot finish it.

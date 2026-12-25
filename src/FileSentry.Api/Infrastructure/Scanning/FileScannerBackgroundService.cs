@@ -24,6 +24,7 @@ public sealed class FileScannerBackgroundService(
 
         var pollingInterval = TimeSpan.FromMilliseconds(configuredOptions.PollingIntervalMilliseconds);
         var recovery = new ScanRecoverySchedule(pollingInterval, timeProvider);
+        bool isFirstRecovery = true;
         logger.LogInformation("The durable file scanner worker started.");
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -34,8 +35,16 @@ public sealed class FileScannerBackgroundService(
                 int prepared = 0;
                 if (recovery.DueIn == TimeSpan.Zero)
                 {
-                    prepared = await processor.PrepareDurableWorkAsync(stoppingToken);
-                    recovery.Completed(prepared, await processor.GetNextDueTimeAsync(stoppingToken));
+                    // An idle worker needs only this one query.
+                    DateTimeOffset? nextDue = await processor.GetNextDueTimeAsync(stoppingToken);
+                    if (isFirstRecovery || nextDue <= timeProvider.GetUtcNow())
+                    {
+                        prepared = await processor.PrepareDurableWorkAsync(stoppingToken);
+                        isFirstRecovery = false;
+                        nextDue = await processor.GetNextDueTimeAsync(stoppingToken);
+                    }
+
+                    recovery.Completed(prepared, nextDue);
                 }
 
                 bool processed = await processor.ProcessNextAsync(stoppingToken);

@@ -44,10 +44,9 @@ public sealed class FileScanWorkflowService(
         return recovered + cleaned + requeued;
     }
 
-    // The earliest time at which PrepareDurableWorkAsync has a retry, a promotion, or an interrupted scan
-    // to handle. It is in the past if some of them are left, and null if there are none. Infected bytes
-    // that could not be removed have no such time. The first part reads one index entry, the second one
-    // the files in Scanning, of which there are normally none or a few.
+    // The earliest time at which PrepareDurableWorkAsync has something to do, in the past if it has work
+    // now, and null if nothing waits. One query with the conditions of all its parts, except for planned
+    // attempts that are not allowed anymore: those need PrepareDurableWorkAsync once after a restart.
     public Task<DateTimeOffset?> GetNextDueTimeAsync(CancellationToken cancellationToken)
     {
         TimeSpan stuckTimeout = TimeSpan.FromSeconds(options.Value.StuckJobTimeoutSeconds);
@@ -55,13 +54,16 @@ public sealed class FileScanWorkflowService(
             .SqlQuery<DateTimeOffset?>($"""
                 SELECT LEAST(
                     (SELECT min("NextScanAttemptAtUtc") FROM "FileRecords" WHERE "Status" = 'ScanFailed'),
-                    (SELECT min(COALESCE(
-                         f."NextScanAttemptAtUtc",
-                         a."CompletedAtUtc",
-                         f."ScanningStartedAtUtc" + {stuckTimeout}))
+                    (SELECT min(CASE
+                         WHEN a."CompletedAtUtc" IS NULL THEN f."ScanningStartedAtUtc" + {stuckTimeout}
+                         ELSE COALESCE(f."NextScanAttemptAtUtc", 'epoch') END)
                      FROM "FileRecords" AS f
                      LEFT JOIN "ScanAttempts" AS a ON a."Id" = f."ActiveScanAttemptId"
-                     WHERE f."Status" = 'Scanning')) AS "Value"
+                     WHERE f."Status" = 'Scanning'),
+                    (SELECT 'epoch'::timestamptz
+                     FROM "FileRecords"
+                     WHERE "Status" = 'Infected' AND "StorageState" <> 'Deleted'
+                     LIMIT 1)) AS "Value"
                 """)
             .SingleAsync(cancellationToken);
     }
