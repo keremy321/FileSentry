@@ -1,0 +1,273 @@
+# Performance and Resource Budgets
+
+FileSentry should stay lightweight. This document says what the default deployment needs, how much a
+change may add, and how that is measured. v1.1.0 is the reference.
+
+- [Results](#results)
+- [Budgets](#budgets)
+- [How it is measured](#how-it-is-measured)
+- [How to run it](#how-to-run-it)
+- [Backlog of 1,000 files](#backlog-of-1000-files)
+- [Limits of the method](#limits-of-the-method)
+
+## Results
+
+Measured on 2026-12-25 with a full run of `scripts/benchmark.sh`:
+
+- Machine: a shared virtual server with an AMD EPYC processor, 6 cores, 12 GiB of memory, no swap, Linux
+  6.8.0-155, Docker 29.10.2 (rootless).
+- Baseline: v1.1.0, `ghcr.io/keremy321/filesentry-api@sha256:92f6b7c112674ff324bf86f123b8f84b51efffdb56d41555516788c6c62d9ea6`,
+  with the Compose files of its tag.
+- Candidate: commit `ecdb80d`, which is `main` at `541e49d` (with #94) plus the benchmark, built locally.
+- Both sides: `postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49` and
+  `clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7`, with
+  signature version 28221 of 2026-12-24.
+
+What v1.1.0 needs:
+
+| v1.1.0 | API | ClamAV | PostgreSQL | All containers |
+|---|---|---|---|---|
+| Memory, idle (MiB) | 77.8 | 946 | 24.0 | 1049 |
+| Memory, small files (MiB) | 136 | 946 | 38.4 | 1120 |
+| Memory, large files (MiB) | 136 | 956 | 39.1 | 1131 |
+| Peak memory, signature reload (MiB) | 140 | 1899 | 40.2 | 2073 |
+| CPU, idle (% of one core) | 7.78 | 0.41 | 2.98 | 11.3 |
+| CPU per file of 100 KB (ms) | 98.3 | 25.4 | 35.5 | 160 |
+| CPU per file of 8 MiB (ms) | 360 | 976 | 83.0 | 1416 |
+
+The column for all containers is measured at the same moment, so it is not exactly the sum.
+
+Compared with `main`:
+
+| Value | Unit | v1.1.0 (lowest to highest round) | `main` with #94 | Change |
+|---|---|---|---|---|
+| Download size, application | MB | 3.36 (3.36 to 3.36) | 3.36 | +0.0 MB |
+| Download size, complete API image | MB | 108 (108 to 108) | 102 | -6.3 MB |
+| Memory, idle, API | MiB | 77.8 (75.7 to 80.4) | 79.0 | +2.1 MiB |
+| Memory, idle, all containers | MiB | 1049 (1046 to 1051) | 1050 | +0.2% |
+| Memory, small files, API | MiB | 136 (131 to 141) | 132 | -1.2 MiB |
+| Memory, small files, all containers | MiB | 1120 (1116 to 1128) | 1116 | -0.2% |
+| Memory, large files, API | MiB | 136 (129 to 139) | 132 | -0.7 MiB |
+| Memory, large files, all containers | MiB | 1131 (1124 to 1136) | 1127 | -0.1% |
+| Peak memory, signature reload, all containers | MiB | 2073 (2072 to 2075) | 2071 | -0.1% |
+| CPU, idle, all containers | % of a core | 11.3 (10.2 to 12.0) | 10.7 | -3.1% |
+| CPU per small file, all containers | ms | 160 (137 to 179) | 141 | +0.9% |
+| CPU per large file, all containers | ms | 1416 (1386 to 1612) | 1487 | +2.0% |
+| Start of all containers | s | 35.9 (33.2 to 36.9) | 37.7 | +4.1% |
+| Restart of the API until ready | s | 4.20 (3.80 to 5.21) | 4.19 | -0.1% |
+| Signature reload | s | 26.5 (25.8 to 27.2) | 28.4 | +7.0% |
+| Upload, one small file, median | ms | 52.6 (44.7 to 63.5) | 52.0 | +6.2% |
+| Upload, one small file, p95 | ms | 209 (127 to 266) | 144 | +47.9% |
+| Upload until Clean, one small file, median | ms | 742 (644 to 808) | 628 | -12.0% |
+| Upload until Clean, one small file, p95 | ms | 1214 (1080 to 1316) | 1140 | -4.1% |
+| Upload, 4 at once, small files, median | ms | 69.1 (58.7 to 84.3) | 69.0 | +12.0% |
+| Upload, 4 at once, small files, p95 | ms | 225 (161 to 286) | 220 | +9.4% |
+| Upload, 4 at once, large files, median | ms | 235 (180 to 275) | 185 | -19.0% |
+| Upload, 4 at once, large files, p95 | ms | 349 (269 to 391) | 237 | +5.6% |
+| Scan, small files, median | ms | 46.4 (44.0 to 49.2) | 43.0 | -3.8% |
+| Scan, small files, p95 | ms | 103 (76.1 to 140) | 77.9 | -6.6% |
+| Scan, large files, median | ms | 972 (961 to 1089) | 984 | -0.0% |
+| Scan, large files, p95 | ms | 1212 (1196 to 1251) | 1264 | -0.7% |
+| Throughput, small files | files/s | 9.05 (7.65 to 10.5) | 10.1 | -0.2% |
+| Throughput, large files | files/s | 0.91 (0.79 to 0.92) | 0.87 | -1.3% |
+| Throughput, backlog | files/s | 9.84 (9.84 to 9.84) | 9.90 | +0.6% |
+
+The change is not the difference of the two columns; see [how it is measured](#how-it-is-measured). `main` stays
+within all budgets. Memory and CPU time differ by at most about 3%. Durations vary more, in both directions. The
+complete image is smaller because the local build reused an older layer with Ubuntu updates.
+
+ClamAV needs about 90% of the memory, and almost twice as much while it loads new signatures. The API and
+PostgreSQL use about 11% of one core while nothing happens, because the worker runs several queries every second.
+
+The download sizes in the tables are computed in the same way on every machine and are about 4% below the real
+download. The real downloads are 112 MB for the API, 42 MB for ClamAV, and 183 MB for PostgreSQL, plus the
+signatures.
+
+## Budgets
+
+A budget is the largest allowed change against v1.1.0, measured on the same machine in the same run.
+It applies to the default deployment. A change that breaks a budget needs a fix or a new number that
+the owner approves, with the reason written down here. A budget never justifies weaker security: the
+signatures, the scan limits, all flushes, and all hash checks stay.
+
+**Checked on every pull request**, by `scripts/check-default-deployment.sh` in the job
+`Build and test`. These checks measure no time.
+
+| Value | Budget | Reason |
+|---|---|---|
+| Services | Exactly API, PostgreSQL, ClamAV, and the one-time migration | Every further service costs memory and maintenance. An optional service belongs in its own Compose file or behind a Compose profile |
+| Telemetry | No endpoint is set by default | Without a decision of the operator, nothing is sent, and no exporter costs anything |
+| Download size of the application | At most 3 MB more | This is what our own code and packages add. v1.1.0 has 3.4 MB. The packages planned for telemetry need about 0.7 MB |
+| Download size of the complete API image | At most 10 MB more | See below |
+
+The size of the complete image can change without a commit, because the Dockerfile installs the
+Ubuntu updates of the day. Each update adds the new files to the old ones of the base image. So this
+limit only catches large additions, such as a new system package. If it is reached:
+
+1. Look at the size of each layer with `docker history <image>`.
+2. If the layer with the updates has grown, update the digest of the base image in the Dockerfile. A
+   newer base image already contains the updates.
+3. If the base image itself has become larger, the owner approves a new limit.
+4. Otherwise the change itself is too large.
+
+**Checked by the benchmark:**
+
+| Value | Full run | Short run | Equal versions, this machine | Equal versions, 6 runs on GitHub |
+|---|---|---|---|---|
+| Memory, idle, API | +10 MiB | +10 MiB | -0.0 MiB | -1.1 to +3.3 MiB |
+| Memory, idle, all containers | +3% | +3% | -0.0% | -0.2 to +0.3% |
+| Memory, small files, API | +10 MiB | +10 MiB | -0.8 MiB | -0.3 to +1.5 MiB |
+| Memory, small files, all containers | +3% | +3% | -0.1% | -0.0 to +0.3% |
+| Memory, large files, API | +10 MiB | +10 MiB | +0.3 MiB | -1.7 to +1.1 MiB |
+| Memory, large files, all containers | +3% | +3% | +0.0% | -0.1 to +0.1% |
+| Peak memory, signature reload, all containers | +3% | +3% | +0.1% | -0.0 to +0.5% |
+| CPU, idle, all containers | +10% | +15% | -2.4% | -1.2 to +3.1% |
+| CPU per small file, all containers | +10% | +15% | +1.3% | -0.7 to +2.6% |
+| CPU per large file, all containers | +10% | +15% | +2.4% | -1.5 to +3.6% |
+| Restart of the API until ready | +20% | +25% | +8.4% | -1.3 to +1.2% |
+| Upload until Clean, one small file, median | +20% | only reported | -12.2% | -6.5 to +9.0% |
+| Upload until Clean, one small file, p95 | +20% | only reported | +2.7% | -2.2 to +4.0% |
+| Upload, 4 at once, small files, median | +25% | only reported | -1.4% | -3.9 to +17.5% |
+| Upload, 4 at once, large files, median | +30% | only reported | +9.6% | -6.8 to +0.9% |
+| Scan, small files, median | +15% | only reported | -0.3% | -1.8 to +1.0% |
+| Scan, large files, median | +10% | only reported | -1.7% | -2.9 to +3.8% |
+| Throughput, small files | -15% | -20% | +0.4% | -2.7 to +3.5% |
+| Throughput, large files | -10% | -15% | -0.9% | -0.9 to +1.7% |
+
+The last two columns show the changes that were measured between two copies of v1.1.0. They are the noise of the
+method: one full run on the machine above, and 3 full and 3 short runs on GitHub machines with 4 cores. All 7 runs
+stayed within all budgets of their kind. With `--fault`, a full run on a GitHub machine breaks budgets for sizes, memory, CPU time, the
+restart, the upload, the scan, and the throughput.
+
+The reasons:
+
+- **Memory** hardly varies, so its budgets are strict. ClamAV needs about 90% of it and does not
+  change with our code. That is why the API has its own budget: 10 MiB in the API would not be visible
+  in the sum.
+- **The peak during a signature reload** decides how much memory a server needs. ClamAV keeps the old
+  signatures until the new ones are loaded.
+- **CPU time per file** is the best measure of the work for a file. It depends much less on other load on
+  the machine than a duration does. The proposal was "not higher", but equal versions already differ by a
+  few percent, and 10% leaves room for that.
+- **Durations** vary most, because they depend on the disk and on everything else on the machine. The
+  proposal was 10% for latency and 5% for throughput. This machine cannot confirm such small
+  differences. The wider budgets find a clear regression, and CPU time per file finds the smaller ones.
+- **Idle CPU time** may not grow. The 10% only covers the noise. Issue #87 is expected to halve it and
+  then sets a lower budget.
+- The **short run** checks sizes, memory, CPU time, the restart, and the throughput. It has fewer files, so
+  it only reports the latencies.
+
+These values are reported without a budget:
+
+- the start of all containers: it moves in steps of 5 seconds, the interval of the ClamAV health check;
+- the slowest uploads and scans (p95): a few slow writes to the disk change them by up to 27% between equal
+  versions, and by 48% in the comparison with `main`;
+- the backlog: it takes minutes, so it is measured only once per version. Equal versions differed by 31%
+  in one run;
+- single containers other than the API: their budget is the sum.
+
+## How it is measured
+
+`scripts/benchmark.sh` starts two complete deployments in disposable Compose projects, the baseline and
+the candidate, each with its own Compose files, database, and volumes. Both run all the time, and the
+measurements alternate between them. So a slow phase of the machine hits both.
+
+One full run has 4 rounds. Each round does this for both sides:
+
+1. Remove the containers and start them again on the same volumes: the start time.
+2. Restart the API: the restart time. After that, both APIs are equally old.
+3. Wait 20 seconds, then measure 60 seconds without any request: idle memory and CPU time.
+4. Upload 30 files of 100 KB, one every 1.4 seconds: the time from the upload to `Clean`. The worker looks
+   for work once per second, and with this interval the uploads spread evenly over that second.
+5. Upload 200 files of 100 KB, 4 at once, and wait for all scans. Then the same with 15 files of 8 MiB.
+   Uploads are faster than scans, so most files wait in the backlog.
+6. In the first two rounds, reload the signatures.
+
+At the end, each side scans one backlog of 1,000 files of 100 KB.
+
+- **The order changes in every round.** The side that is measured second has a small disadvantage. The
+  number of rounds is even, so the median cancels this.
+- **The result is the median of the changes within the rounds.** The time until `Clean` and all p95 values
+  use the files of all rounds together, because one round has too few files for them.
+- **Memory and CPU time come from the cgroup files of the containers** and are read on the host, so reading
+  them does not change them. Memory is what the system cannot take back: `anon`, `shmem`, `kernel`, and swap,
+  without `slab_reclaimable`. The file cache is not included. Loaded memory is the median during the load.
+  Every 0.2 seconds there is a sample.
+- **The peak during a reload is the highest sample** of the sum of all containers. `memory.peak` is not used: it
+  includes the file cache and cannot be reset on current kernels.
+- **The files have random content** and a PNG header. They are new in every round, because ClamAV remembers
+  files it has seen. Both sides get the same files.
+- **The signatures are downloaded once and copied,** so both sides use the same version. The run fails if one side
+  changes it in the middle.
+- **The run also fails** if a scan fails or is repeated, if a container stops, or if one runs out of memory.
+
+The configuration is the default, with these exceptions:
+
+| Setting | Value | Reason |
+|---|---|---|
+| `UploadRateLimit__PermitLimit` | 1000 instead of 10 | The load needs more than 10 uploads per minute. The limit is only a number in memory |
+| `FILESENTRY_IMAGE` | The image to test | With `docker-compose.published.yml`, as documented |
+| `FILESENTRY_API_PORT` | 0 | Docker picks a free port |
+
+A new user in each round keeps the load within the default storage quota.
+
+## How to run it
+
+It needs Docker on the same machine with cgroup v2, about 4 GB of free memory, 5 GB of free disk space, and the
+Git tag `v1.1.0`. Nothing else should run on the machine.
+
+```bash
+# The last commit against v1.1.0. About 30 minutes on the machine above.
+scripts/benchmark.sh
+
+# An image, for example a release candidate.
+scripts/benchmark.sh --candidate ghcr.io/keremy321/filesentry-api@<digest>
+
+# The method itself: equal versions must stay within the budgets.
+scripts/benchmark.sh --candidate v1.1.0
+
+# A slower and larger candidate. This must fail.
+scripts/benchmark.sh --fault
+
+# The effect of a setting: the same version with and without one more Compose file.
+scripts/benchmark.sh --baseline local --candidate-override profile.yml
+```
+
+`--short` takes about two thirds of the time. `--output <directory>` also saves the report and every single value. The workflow
+`benchmark.yml` runs the short version every week and on demand. It blocks nothing; a failure creates work. The
+report marks broken budgets, and the script then ends with an error.
+
+The budgets are for the default deployment. With `--candidate-override`, read the numbers of the report and compare
+them with the budget of that setup.
+
+## Backlog of 1,000 files
+
+Issue #85 limits the number of files that wait for a scan, provisionally to 1,000. The worker scans one file after the
+other, so the limit decides how long the last file waits. In the two full runs on the machine above:
+
+| Backlog | Throughput | Time until the last file is scanned | Space for the files |
+|---|---|---|---|
+| 1,000 files of 100 KB | 6.7 to 9.9 files/s, measured with 1,000 files in 4 loads | 1.7 to 2.5 minutes | 0.1 GB |
+| 1,000 files of 8 MiB | 0.79 to 0.96 files/s, measured with 15 files in 16 loads | 17 to 21 minutes | 7.8 GiB |
+| 1,000 files of 10 MiB, the largest size | 0.63 to 0.77 files/s, calculated from the row above | 22 to 26 minutes | 9.8 GiB |
+
+- The GitHub machines were about three times as fast for large files.
+- 1,000 waiting small files are scanned as fast as 200, and the API does not need more memory for them.
+- The space is needed in quarantine, and the same bytes later in clean storage. While a file moves, it exists twice, but
+  only one file moves at a time.
+- With the default quota of 1 GiB per owner, 1,000 large files need at least 8 owners.
+
+**Conclusion:** 1,000 files are a reasonable default. A burst of 1,000 small files is done after a few minutes, so a much
+smaller limit would reject normal use. In the worst case the last file waits about 25 minutes. A larger limit would
+make that longer without a benefit, because the worker does not become faster. The limit does not protect the
+disk: 1,000 large files need up to 10 GiB, so the free-space minimum and the optional total cap stay necessary. On a
+server with half the speed, the times double.
+
+## Limits of the method
+
+- The numbers are only valid for comparisons on one machine. Never compare two reports from different machines.
+- Loading an update is measured with `clamdscan --reload`. A real update also tests the new signatures in a separate
+  process before that, which needs memory too. Issue #89 measures a real update.
+- Random files are the simplest case for ClamAV. Large documents and archives with much content need more time.
+- There are only a few hundred files, and the database is almost empty. Issue #84 measures a large installation.
+- The hourly storage maintenance does not run during the measurements.

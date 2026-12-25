@@ -1,7 +1,7 @@
 """Prints the size of an image in bytes: of all its layers, and of the application in /app.
 
 Docker stores layers compressed or uncompressed, depending on its storage driver. So each layer is
-compressed again in the same way. The result is comparable between machines and about 3% below the
+compressed again in the same way. The result is comparable between machines and about 4% below the
 real download.
 
 Usage: python3 -I scripts/lib/image-size.py <image>
