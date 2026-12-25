@@ -1,0 +1,399 @@
+# Tests of deploy/prometheus/alerts.yml, run by scripts/check-monitoring.sh. Each alert has at least one
+# case in which it fires and one in which it does not. alerts-days.test.yml has the ones that need days.
+#
+# One value stands for one minute, and "_" is a metric that is missing. Prometheus shows the last value for
+# 5 minutes after that. "ALERTS" also contains alerts that wait for the time of "for".
+rule_files:
+  - ../../deploy/prometheus/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: A healthy installation has no alerts
+    input_series:
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="backlog"}'
+        values: 30x120
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="signatures"}'
+        values: 1800x120
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="scanner"}'
+        values: 0x120
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x120
+      - series: 'filesentry_scanner_available{job="filesentry-api"}'
+        values: 1x120
+      - series: 'filesentry_backlog_files{job="filesentry-api"}'
+        values: 0x120
+      - series: 'filesentry_backlog_limit{job="filesentry-api"}'
+        values: 1000x120
+      - series: 'filesentry_backlog_oldest_age_seconds{job="filesentry-api"}'
+        values: 0x120
+      - series: 'filesentry_signatures_age_seconds{job="filesentry-api"}'
+        values: 90000x120
+      - series: 'filesentry_storage_free_bytes{job="filesentry-api", filesentry_storage_area="clean"}'
+        values: 50000000000x120
+      - series: 'filesentry_storage_free_minimum_bytes{job="filesentry-api"}'
+        values: 1073741824x120
+      - series: 'filesentry_storage_readable{job="filesentry-api", filesentry_storage_area="clean"}'
+        values: 1x120
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="accepted"}'
+        values: 1+3x120
+      - series: 'filesentry_scan_files_total{job="filesentry-api", filesentry_file_status="clean"}'
+        values: 1+3x120
+      - series: 'filesentry_maintenance_last_complete_seconds{job="filesentry-api"}'
+        values: 0+60x120
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="missing_bytes"}'
+        values: 0x120
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="orphaned_file"}'
+        values: 0x120
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 2m
+      - expr: ALERTS
+        eval_time: 120m
+
+  - name: The API stops after 10 minutes
+    input_series:
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="backlog"}'
+        values: 30x10
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryNoMetrics", alertstate="firing"}
+        eval_time: 19m
+      - expr: ALERTS{alertname="FileSentryNoMetrics", alertstate="firing"}
+        eval_time: 21m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryNoMetrics", alertstate="firing", severity="critical"}'
+            value: 1
+
+  - name: The API restarts within 7 minutes
+    input_series:
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="backlog"}'
+        values: 30x10 _x7 30x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryNoMetrics", alertstate="firing"}
+        eval_time: 21m
+      - expr: ALERTS{alertname="FileSentryNoMetrics", alertstate="firing"}
+        eval_time: 37m
+
+  - name: A worker hangs, the other one does not
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="scanner"}'
+        values: 0x9 1x10
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryWorkerStuck", alertstate="firing"}
+        eval_time: 11m
+      - expr: ALERTS{alertname="FileSentryWorkerStuck", alertstate="firing"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryWorkerStuck", alertstate="firing", job="filesentry-api", filesentry_worker="scanner", severity="critical"}'
+            value: 1
+
+  - name: The process was paused, and one export was faster than the worker
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="scanner"}'
+        values: 0x9 1 0x10
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryWorkerStuck", alertstate="firing"}
+        eval_time: 12m
+
+  - name: ClamAV does not answer
+    input_series:
+      - series: 'filesentry_scanner_available{job="filesentry-api"}'
+        values: 1x9 0x10
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryClamAvUnavailable", alertstate="firing"}
+        eval_time: 14m
+      - expr: ALERTS{alertname="FileSentryClamAvUnavailable", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryClamAvUnavailable", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1
+
+  - name: ClamAV loads signatures with the low-resource profile, and a scan is slow later
+    input_series:
+      - series: 'filesentry_scanner_available{job="filesentry-api"}'
+        values: 1x9 0x2 1x20 _x10 1x10
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryClamAvUnavailable", alertstate="firing"}
+        eval_time: 15m
+      - expr: ALERTS{alertname="FileSentryClamAvUnavailable", alertstate="firing"}
+        eval_time: 42m
+
+  - name: The oldest file waits for longer than 30 minutes
+    input_series:
+      - series: 'filesentry_backlog_oldest_age_seconds{job="filesentry-api"}'
+        values: 0+60x40
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryFilesWaitTooLong", alertstate="firing"}
+        eval_time: 35m
+      - expr: ALERTS{alertname="FileSentryFilesWaitTooLong", alertstate="firing"}
+        eval_time: 36m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryFilesWaitTooLong", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+
+  - name: The backlog grows to its limit
+    input_series:
+      - series: 'filesentry_backlog_files{job="filesentry-api"}'
+        values: 790x9 800x9 1000x10
+      - series: 'filesentry_backlog_limit{job="filesentry-api"}'
+        values: 1000x40
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryBacklogNearLimit", alertstate="firing"}
+        eval_time: 14m
+      - expr: ALERTS{alertname="FileSentryBacklogNearLimit", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryBacklogNearLimit", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertname="FileSentryBacklogFull", alertstate="firing"}
+        eval_time: 19m
+      - expr: ALERTS{alertname="FileSentryBacklogFull", alertstate="firing"}
+        eval_time: 21m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryBacklogFull", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1
+
+  - name: The backlog is large, but the limit is off
+    input_series:
+      - series: 'filesentry_backlog_files{job="filesentry-api"}'
+        values: 50000x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryBacklogNearLimit", alertstate="firing"}
+        eval_time: 20m
+      - expr: ALERTS{alertname="FileSentryBacklogFull", alertstate="firing"}
+        eval_time: 20m
+
+  - name: Uploads are rejected between two measurements of the backlog
+    input_series:
+      - series: 'filesentry_backlog_files{job="filesentry-api"}'
+        values: 990x40
+      - series: 'filesentry_backlog_limit{job="filesentry-api"}'
+        values: 1000x40
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="scan_backlog_full"}'
+        values: _x10 7x30
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryBacklogFull", alertstate="firing"}
+        eval_time: 8m
+      # The counter appears with the first rejected upload.
+      - expr: ALERTS{alertname="FileSentryBacklogFull", alertstate="firing"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryBacklogFull", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1
+      - expr: ALERTS{alertname="FileSentryBacklogFull", alertstate="firing"}
+        eval_time: 20m
+
+  - name: The database does not answer. The metrics of the backlog disappear
+    input_series:
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="backlog"}'
+        values: 30x9 60+60x10
+      - series: 'filesentry_backlog_files{job="filesentry-api"}'
+        values: 5x9
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryBacklogUnknown", alertstate="firing"}
+        eval_time: 14m
+      - expr: ALERTS{alertname="FileSentryBacklogUnknown", alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryBacklogUnknown", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1
+
+  - name: Five scans fail for good within an hour
+    input_series:
+      - series: 'filesentry_scan_files_total{job="filesentry-api", filesentry_file_status="scan_failed"}'
+        values: _x10 5x80
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
+        eval_time: 80m
+
+  - name: Single scans fail, after many in the past
+    input_series:
+      - series: 'filesentry_scan_files_total{job="filesentry-api", filesentry_file_status="scan_failed"}'
+        values: 200x70 203x20
+      - series: 'filesentry_scan_files_total{job="filesentry-api", filesentry_file_status="clean"}'
+        values: 0+10x90
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
+        eval_time: 72m
+      - expr: ALERTS{alertname="FileSentryManyFailedScans", alertstate="firing"}
+        eval_time: 90m
+
+  - name: The signatures become older than 7 days
+    input_series:
+      - series: 'filesentry_signatures_age_seconds{job="filesentry-api"}'
+        values: 604200+60x100
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="signatures"}'
+        values: 60x100
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing"}
+        eval_time: 70m
+      - expr: ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing"}
+        eval_time: 72m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+
+  - name: ClamAV names no date of its signatures
+    input_series:
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="signatures"}'
+        values: 0+60x100
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing"}
+        eval_time: 59m
+      - expr: ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing"}
+        eval_time: 60m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+
+  - name: The age of the signatures is missing for half an hour
+    input_series:
+      - series: 'filesentry_signatures_age_seconds{job="filesentry-api"}'
+        values: 90000x9 _x30 90000x60
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="signatures"}'
+        values: 60x100
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing"}
+        eval_time: 38m
+      - expr: ALERTS{alertname="FileSentrySignaturesOld", alertstate="firing"}
+        eval_time: 100m
+
+  - name: Only one of two disks is almost full
+    input_series:
+      - series: 'filesentry_storage_free_bytes{job="filesentry-api", filesentry_storage_area="temp"}'
+        values: 50000000000x20
+      - series: 'filesentry_storage_free_bytes{job="filesentry-api", filesentry_storage_area="clean"}'
+        values: 2147483648x9 2147483000x10
+      - series: 'filesentry_storage_free_minimum_bytes{job="filesentry-api"}'
+        values: 1073741824x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryLowDiskSpace", alertstate="firing"}
+        eval_time: 14m
+      - expr: ALERTS{alertname="FileSentryLowDiskSpace", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryLowDiskSpace", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+
+  - name: The free space of one area cannot be measured
+    input_series:
+      - series: 'filesentry_storage_readable{job="filesentry-api", filesentry_storage_area="temp"}'
+        values: 1x20
+      - series: 'filesentry_storage_readable{job="filesentry-api", filesentry_storage_area="clean"}'
+        values: 1x9 0x10
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryStorageUnreadable", alertstate="firing"}
+        eval_time: 14m
+      - expr: ALERTS{alertname="FileSentryStorageUnreadable", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryStorageUnreadable", alertstate="firing", job="filesentry-api", filesentry_storage_area="clean", severity="critical"}'
+            value: 1
+
+  - name: Scanned files wait for storage, and count at every try
+    input_series:
+      - series: 'filesentry_promotion_deferrals_total{job="filesentry-api", filesentry_promotion_reason="not_writable"}'
+        values: _x10 1+1x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryFilesWaitForStorage", alertstate="firing"}
+        eval_time: 19m
+      - expr: ALERTS{alertname="FileSentryFilesWaitForStorage", alertstate="firing"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryFilesWaitForStorage", alertstate="firing", job="filesentry-api", filesentry_promotion_reason="not_writable", severity="critical"}'
+            value: 1
+
+  - name: One file waited once
+    input_series:
+      - series: 'filesentry_promotion_deferrals_total{job="filesentry-api", filesentry_promotion_reason="locked"}'
+        values: _x10 1x30
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryFilesWaitForStorage", alertstate="firing"}
+        eval_time: 15m
+      - expr: ALERTS{alertname="FileSentryFilesWaitForStorage", alertstate="firing"}
+        eval_time: 20m
+      - expr: ALERTS{alertname="FileSentryFilesWaitForStorage", alertstate="firing"}
+        eval_time: 25m
+
+  - name: The disk is full, and uploads are rejected
+    input_series:
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="storage_capacity_exceeded"}'
+        values: _x10 1 3x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 10m
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryUploadsFail", alertstate="firing", job="filesentry-api", filesentry_upload_outcome="storage_capacity_exceeded", severity="critical"}'
+            value: 1
+
+  - name: Clients make mistakes, and one upload failed
+    input_series:
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="file_too_large"}'
+        values: 1+5x30
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="upload_failed"}'
+        values: _x10 1x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 12m
+      - expr: ALERTS{alertname="FileSentryUploadsFail", alertstate="firing"}
+        eval_time: 30m
+
+  - name: Maintenance finds that files are missing
+    input_series:
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="missing_bytes"}'
+        values: 0x9 2x10
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="circuit_open"}'
+        values: 0x9 1x10
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryStorageFindings", alertstate="firing"}
+        eval_time: 9m
+      - expr: ALERTS{alertname="FileSentryStorageFindings", alertstate="firing"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryStorageFindings", alertstate="firing", job="filesentry-api", filesentry_maintenance_finding="circuit_open", severity="critical"}'
+            value: 1
+          - labels: 'ALERTS{alertname="FileSentryStorageFindings", alertstate="firing", job="filesentry-api", filesentry_maintenance_finding="missing_bytes", severity="critical"}'
+            value: 1
+
+  - name: Findings that are normal, or that the retention periods need
+    input_series:
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="recent_entry"}'
+        values: 3x20
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="in_flight_entry"}'
+        values: 3x20
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="record_busy"}'
+        values: 3x20
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="expired_failed_scan"}'
+        values: 3x20
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="expired_deleted_record"}'
+        values: 3x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryStorageFindings", alertstate="firing"}
+        eval_time: 20m
+
+  # Not supported, but possible with a collector that gives each process its own label.
+  - name: Two API processes with different limits report the same backlog
+    input_series:
+      - series: 'filesentry_backlog_files{job="filesentry-api", instance="a"}'
+        values: 850x20
+      - series: 'filesentry_backlog_files{job="filesentry-api", instance="b"}'
+        values: 850x20
+      - series: 'filesentry_backlog_limit{job="filesentry-api", instance="a"}'
+        values: 1000x20
+      - series: 'filesentry_backlog_limit{job="filesentry-api", instance="b"}'
+        values: 800x20
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryBacklogFull", alertstate="firing"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryBacklogFull", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1

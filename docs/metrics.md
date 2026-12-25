@@ -42,7 +42,7 @@ Own metrics belong to the meter `FileSentry.Api` and follow the
 parts, and base units (`s`, `By`). Own attributes start with `filesentry.`, except `error.type`, which is a standard name.
 
 Prometheus changes names when it receives them. For example, `filesentry.upload.duration` becomes
-`filesentry_upload_duration_seconds`.
+`filesentry_upload_duration_seconds`. The optional [monitoring guide](monitoring.md) has alert rules for these metrics.
 
 ## Uploads and storage space
 

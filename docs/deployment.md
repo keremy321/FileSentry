@@ -231,29 +231,31 @@ curl --fail http://127.0.0.1:8080/health/ready
 | `/health/live` | The process answers. Docker uses it for the container status. Docker does not restart an unhealthy container by itself |
 | `/health/ready` | PostgreSQL and ClamAV answer too. Otherwise the status is `503` |
 
-`Healthy` does not mean that everything is fine. Monitor these as well:
+`Healthy` does not mean that everything is fine. The optional [monitoring with Prometheus](monitoring.md) watches the points
+below and shows an alert with instructions, except for the certificate and the backup. It needs one more container. The name
+of each alert is in brackets. Without it, monitor these yourself with the logs:
 
-- **Free disk space.** When it is low, uploads get `507` and scanned files stay in `Scanning`, but
+- **Free disk space** (`FileSentryLowDiskSpace`). When it is low, uploads get `507` and scanned files stay in `Scanning`, but
   readiness stays `200`. The API logs a warning that starts with `Free storage space is unknown or
   too low` at startup, and `Upload was rejected before streaming because free storage space is too low
   or unknown` later.
-- **Clean files that cannot be stored.** The API logs `Clean storage does not allow hard links` at
+- **Clean files that cannot be stored** (`FileSentryFilesWaitForStorage`). The API logs `Clean storage does not allow hard links` at
   startup, and `Promotion of clean-scanned file ... was deferred` while files wait because of low
   space, storage that is read-only, unreadable, or has an I/O error, missing permission, a failed
   flush to disk, a file lock, or an original in quarantine that cannot be removed. The files continue
   without a new scan when the cause is gone. The second message appears at most every 10 minutes for
   each cause and names one file, although more can be waiting. Neither changes readiness.
-- **Files waiting for a scan.** If scanning stops or is too slow, uploads get `503` with
+- **Files waiting for a scan** (`FileSentryBacklogNearLimit`, `FileSentryBacklogFull`). If scanning stops or is too slow, uploads get `503` with
   `SCAN_BACKLOG_FULL` once 1,000 files wait. The API logs `Upload was rejected because ... files,
   including uploads in progress, already wait for a scan result`, at most every 10 minutes as a warning.
   Check the ClamAV container and the API logs. Uploads are accepted again as soon as files are finished,
   without a restart. See [During a ClamAV outage](#during-a-clamav-outage).
-- **A background worker that hangs.** The API logs `The background worker scanner has made no progress`, 6 to 8
+- **A background worker that hangs** (`FileSentryWorkerStuck`). The API logs `The background worker scanner has made no progress`, 6 to 8
   minutes after the last progress, or `The background worker maintenance ...`, about an hour after the start of a run
   that does not end. It repeats this every 10 minutes. Files wait safely, but nothing is scanned or cleaned up. Look
   for errors of the disk and the database, then restart the API with `docker compose restart api`.
   [docs/metrics.md](metrics.md#when-a-worker-is-stuck) explains the times.
-- **Age of the virus signatures.** Old signatures weaken every scan, but they change neither readiness nor
+- **Age of the virus signatures** (`FileSentrySignaturesOld`). Old signatures weaken every scan, but they change neither readiness nor
   scan results. The API asks ClamAV once per hour, also without metrics, and logs `The virus signatures are ...
   days old` if they are older than 7 days. It logs `The age of the virus signatures is unknown` if ClamAV
   names no valid date, for example because the daily signatures are missing, or no version for an hour. This
@@ -270,10 +272,11 @@ curl --fail http://127.0.0.1:8080/health/ready
   environment of the override file. Do not set `TZ` for the ClamAV container, because the API reads its
   dates as UTC.
 
-- **Storage maintenance reports**, with `docker compose logs api | grep "Storage maintenance"`. They
+- **Storage maintenance reports** (`FileSentryStorageFindings`, `FileSentryLeftoverFiles`,
+  `FileSentryMaintenanceNotComplete`), with `docker compose logs api | grep "Storage maintenance"`. They
   should end with `Findings=none`. With very many files a check needs several runs, and only the last one says
   `completed`.
-- **Files that end as `ScanFailed`**, the expiry date of the TLS certificate, and the age of the last
+- **Files that end as `ScanFailed`** (`FileSentryManyFailedScans`), the expiry date of the TLS certificate, and the age of the last
   successful backup.
 
 ### During a ClamAV outage
@@ -298,6 +301,9 @@ of its daemon, for example with too little memory, the container can keep runnin
 does not restart it then, so do it yourself with `docker compose restart clamav`.
 
 ### Metrics
+
+The [monitoring guide](monitoring.md) sets up Prometheus with alert rules in one step. This section is for your own
+collector.
 
 The API can send metrics to a collector that accepts OTLP, such as the OpenTelemetry Collector or
 Prometheus. This is off by default. [docs/metrics.md](metrics.md) lists every metric and what is never

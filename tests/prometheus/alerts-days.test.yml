@@ -1,0 +1,142 @@
+# The tests of deploy/prometheus/alerts.yml that need days. One value stands for 5 minutes, 288 for one day.
+# alerts.test.yml explains the format.
+rule_files:
+  - ../../deploy/prometheus/alerts.yml
+
+evaluation_interval: 5m
+
+tests:
+  - name: A healthy installation has no alerts for four days
+    input_series:
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="backlog"}'
+        values: 30x1440
+      - series: 'filesentry_sample_age_seconds{job="filesentry-api", filesentry_sample="signatures"}'
+        values: 1800x1440
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="scanner"}'
+        values: 0x1440
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x1440
+      - series: 'filesentry_scanner_available{job="filesentry-api"}'
+        values: 1x1440
+      - series: 'filesentry_backlog_files{job="filesentry-api"}'
+        values: 0x1440
+      - series: 'filesentry_backlog_limit{job="filesentry-api"}'
+        values: 1000x1440
+      - series: 'filesentry_backlog_oldest_age_seconds{job="filesentry-api"}'
+        values: 0x1440
+      - series: 'filesentry_signatures_age_seconds{job="filesentry-api"}'
+        values: 90000x1440
+      - series: 'filesentry_storage_free_bytes{job="filesentry-api", filesentry_storage_area="clean"}'
+        values: 50000000000x1440
+      - series: 'filesentry_storage_free_minimum_bytes{job="filesentry-api"}'
+        values: 1073741824x1440
+      - series: 'filesentry_storage_readable{job="filesentry-api", filesentry_storage_area="clean"}'
+        values: 1x1440
+      - series: 'filesentry_uploads_total{job="filesentry-api", filesentry_upload_outcome="accepted"}'
+        values: 1+3x1440
+      - series: 'filesentry_scan_files_total{job="filesentry-api", filesentry_file_status="clean"}'
+        values: 1+3x1440
+      - series: 'filesentry_maintenance_last_complete_seconds{job="filesentry-api"}'
+        values: 0+300x1440
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="missing_bytes"}'
+        values: 0x1440
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="orphaned_file"}'
+        values: 0x1440
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="expired_failed_scan"}'
+        values: 5x1440
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 4d
+
+  - name: Leftover files stay for more than a day
+    input_series:
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="orphaned_file"}'
+        values: 0x11 4x300
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryLeftoverFiles", alertstate="firing"}
+        eval_time: 24h
+      - expr: ALERTS{alertname="FileSentryLeftoverFiles", alertstate="firing"}
+        eval_time: 25h
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryLeftoverFiles", alertstate="firing", job="filesentry-api", filesentry_maintenance_finding="orphaned_file", severity="warning"}'
+            value: 1
+
+  - name: Maintenance removes leftover files with its next run
+    input_series:
+      - series: 'filesentry_maintenance_findings{job="filesentry-api", filesentry_maintenance_finding="orphaned_file"}'
+        values: 0x11 4x11 0x300
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryLeftoverFiles", alertstate="firing"}
+        eval_time: 25h
+
+  - name: Maintenance completes one check, and never again
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x1440
+      - series: 'filesentry_maintenance_last_complete_seconds{job="filesentry-api"}'
+        values: _x11 3600x1440
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 73h
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 75h
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+
+  - name: Maintenance never completes a check
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x1440
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 72h
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 74h
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing", job="filesentry-api", severity="warning"}'
+            value: 1
+
+  - name: Every check needs two days
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x1440
+      - series: 'filesentry_maintenance_last_complete_seconds{job="filesentry-api"}'
+        values: _x575 172800x575 345600x300
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 73h
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 96h
+
+  - name: The API restarts every day and forgets its last check, but completes one after each start
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x1440
+      - series: 'filesentry_maintenance_last_complete_seconds{job="filesentry-api"}'
+        values: _x71 21600x215 _x71 108000x215 _x71 194400x215 _x71 280800x215 _x71 367200x215
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 74h
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 100h
+
+  - name: The API was off for four days
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="maintenance"}'
+        values: 0x11 _x1151 0x100
+      - series: 'filesentry_maintenance_last_complete_seconds{job="filesentry-api"}'
+        values: 0x11 _x1200 363000x50
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 98h
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 104h
+
+  - name: Maintenance is turned off
+    input_series:
+      - series: 'filesentry_worker_stalled{job="filesentry-api", filesentry_worker="scanner"}'
+        values: 0x1440
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryMaintenanceNotComplete", alertstate="firing"}
+        eval_time: 75h
