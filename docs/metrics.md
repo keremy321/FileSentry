@@ -129,7 +129,8 @@ Issue [#77](https://github.com/keremy321/FileSentry/issues/77), and
 - `filesentry.maintenance.outcome`:
   - `complete`: everything was checked. This also applies if the circuit breaker prevented removals; the finding
     `circuit_open` shows that;
-  - `incomplete`: a part was not checked, because the time limit was reached or a storage area could not be trusted;
+  - `incomplete`: a part was not checked, because a storage area could not be trusted, a cleanup reached
+    `MaximumActionsPerPass` or its limit for checks, the API stopped, or the time limit (planned in #81) was reached;
   - `skipped`: another run holds the lock;
   - `failed`: an unexpected error ended the run.
 - `filesentry.maintenance.finding`: `unverifiable_root`, `unexpected_entry`, `unverifiable_entry`, `future_timestamp`,
@@ -137,10 +138,14 @@ Issue [#77](https://github.com/keremy321/FileSentry/issues/77), and
   `deleted_record_file`, `missing_bytes`, `size_mismatch`, `duplicate_copy`, `misplaced_copy`, `unpromoted_copy`,
   `expired_failed_scan`, `expired_deleted_record`, `content_mismatch`, `interrupted_promotion`.
 - `filesentry.maintenance.resolved` can only have `expired_temp_file`, `orphaned_file`, `deleted_record_file`,
-  `expired_failed_scan`, `expired_deleted_record`, and `interrupted_promotion`.
+  `expired_failed_scan`, `expired_deleted_record`, and `interrupted_promotion`. It also counts what a run removed before it
+  failed or was stopped.
 - `filesentry.maintenance.findings` has the numbers of the last run that ended as `complete` or `incomplete`, equal to its
   log line. After a complete run every type has a value, also `0`. After an incomplete run only the types above `0` have
-  one, because `0` would not be certain. #81 defines how several incomplete runs form one complete check.
+  one, because `0` would not be certain. A run that stopped with the API has no log line and reports its numbers until
+  then. #81 defines how several incomplete runs form one complete check.
+- In `report_only`, nothing is removed. If there are more expired temp files, failed scans, or deleted records than
+  `MaximumActionsPerPass`, every run is `incomplete`, and `filesentry.maintenance.last_complete` does not advance.
 
 ## Backlog, stored bytes, and signatures
 

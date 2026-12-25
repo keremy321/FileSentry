@@ -3,6 +3,21 @@ using FileSentry.Api.Infrastructure.Options;
 
 namespace FileSentry.Api.Application.Storage;
 
+public enum StorageMaintenanceOutcome
+{
+    // Also the value until the run ends, so that a forgotten case never looks like a good run.
+    Failed = 0,
+
+    // Everything was checked. The circuit breaker can still have prevented removals.
+    Complete = 1,
+
+    // A part was not checked.
+    Incomplete = 2,
+
+    // Another run holds the lock.
+    Skipped = 3
+}
+
 // Per-run counts of detected and resolved findings. Counters are 64-bit because the number of
 // entries in a storage area is not bounded by per-owner quotas.
 public sealed class StorageMaintenanceReport
@@ -17,6 +32,10 @@ public sealed class StorageMaintenanceReport
     public required StorageMaintenanceMode Mode { get; init; }
 
     public bool LockAcquired { get; internal set; }
+
+    public StorageMaintenanceOutcome Outcome { get; internal set; }
+
+    public TimeSpan Duration { get; internal set; }
 
     public long TotalResolved => _resolved.Sum();
 

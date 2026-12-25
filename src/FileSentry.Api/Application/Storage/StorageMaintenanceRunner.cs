@@ -14,6 +14,7 @@ public sealed class StorageMaintenanceRunner(
     StoragePathProvider storagePaths,
     StorageReconciler reconciler,
     StorageRetentionService retention,
+    StorageMaintenanceMetrics metrics,
     IOptions<StorageMaintenanceOptions> options,
     TimeProvider timeProvider,
     ILogger<StorageMaintenanceRunner> logger)
@@ -27,7 +28,36 @@ public sealed class StorageMaintenanceRunner(
             CorrelationId = CorrelationIdPolicy.Create(),
             Mode = configured.Mode
         };
+        long startedTimestamp = timeProvider.GetTimestamp();
+        try
+        {
+            await RunAsync(report, configured, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A run stopped by the shutdown did not fail, but it did not check everything.
+            report.Outcome = StorageMaintenanceOutcome.Incomplete;
+            throw;
+        }
+        finally
+        {
+            // A run that reached its end already has the duration of its log line.
+            if (report.Duration == TimeSpan.Zero)
+            {
+                report.Duration = timeProvider.GetElapsedTime(startedTimestamp);
+            }
 
+            metrics.Record(report);
+        }
+
+        return report;
+    }
+
+    private async Task RunAsync(
+        StorageMaintenanceReport report,
+        StorageMaintenanceOptions configured,
+        CancellationToken cancellationToken)
+    {
         // One connection for the whole run: the session lock and every per-item transaction
         // of the scoped services share it.
         await dbContext.Database.OpenConnectionAsync(cancellationToken);
@@ -41,7 +71,8 @@ public sealed class StorageMaintenanceRunner(
             {
                 logger.LogInformation(
                     "Storage maintenance run skipped because another run holds the maintenance lock.");
-                return report;
+                report.Outcome = StorageMaintenanceOutcome.Skipped;
+                return;
             }
 
             report.LockAcquired = true;
@@ -58,8 +89,6 @@ public sealed class StorageMaintenanceRunner(
         {
             await dbContext.Database.CloseConnectionAsync();
         }
-
-        return report;
     }
 
     private async Task RunPassesAsync(
@@ -117,10 +146,14 @@ public sealed class StorageMaintenanceRunner(
         // It touches no bytes, so it proceeds even when a storage area is unverifiable.
         await retention.PurgeDeletedRecordsAsync(run, cancellationToken);
 
+        report.Duration = timeProvider.GetElapsedTime(startedTimestamp);
+        report.Outcome = run.IsComplete
+            ? StorageMaintenanceOutcome.Complete
+            : StorageMaintenanceOutcome.Incomplete;
         logger.LogInformation(
             "Storage maintenance run {CorrelationId} completed in {DurationMilliseconds} ms: {DetectedCount} detected, {ResolvedCount} resolved. Findings={Findings}",
             run.CorrelationId,
-            (long)timeProvider.GetElapsedTime(startedTimestamp).TotalMilliseconds,
+            (long)report.Duration.TotalMilliseconds,
             report.TotalDetected,
             report.TotalResolved,
             report.FormatFindings());
