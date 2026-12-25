@@ -118,8 +118,9 @@ authoritative.
 The in-process background worker claims eligible rows with PostgreSQL locking,
 streams quarantine bytes to ClamAV, records attempts, promotes clean files, deletes
 infected bytes, retries bounded transient failures, and recovers stale scanning jobs
-after a crash. A clean-scanned file waits without using an attempt while storage as a whole
-cannot be used, for example because it is read-only.
+after a crash. A clean-scanned file waits without using an attempt after a storage error that may
+concern all of storage, even if only this file is affected. Missing hard links still fail. This is
+deliberate; the table in `docs/architecture.md` ("Storage that cannot be used") decides.
 
 ### Metrics export
 
@@ -307,7 +308,8 @@ configured stable passwordless service owner before starting the API.
 
 The latest release is v1.1.0 of 2026-12-24, built from commit `241d19a`. It contains everything
 described here except the first parts of v1.2.0 on `main`: the metrics export with the metrics of the platform,
-the backlog limit, waiting while storage cannot be used, and fair cleanup of temp files. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
+the backlog limit, waiting while storage cannot be used, fair cleanup of temp files, the benchmark with its
+budgets and checks, and the test of the upgrade from v1.1.0. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
 supply-chain work, and storage reconciliation and retention implement infrastructure
 health, Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,

@@ -38,6 +38,7 @@ file does not repeat them.
   file operations and maintenance stop until a check succeeds. Nothing is served or deleted.
 - The default deployment must stay within the resource budgets in `docs/performance.md`, which are compared
   with v1.1.0. A change that can use more memory, CPU time, or time per file needs a measurement.
+  With metrics on, the separate budget in the same document applies, compared with metrics off.
 - `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in
   `MetricAllowList`.
 - Only #82 may add an EF Core migration.
