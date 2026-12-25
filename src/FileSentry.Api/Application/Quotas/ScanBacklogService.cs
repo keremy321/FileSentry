@@ -131,9 +131,10 @@ public sealed class ScanBacklogService(
         }
     }
 
-    // Each batch needs one round trip. PostgreSQL plans and runs its statements one after the other,
-    // so a count uses the settings, and a snapshot from after the lock was granted. The last statement
-    // returns whether the upload fits. Public for the test of the query plans.
+    // Each batch needs one round trip, and one more on its first use of a connection. PostgreSQL plans
+    // and runs its statements one after the other, so a count uses the settings, and a snapshot from
+    // after the lock was granted. The last statement returns whether the upload fits. Public for the
+    // test of the query plans.
     public static NpgsqlBatch CreateEarlyCheck(int maximumWaitingFiles) => CreateBatch(
         (SettingsSql, []),
         (FitsSql, [(long)maximumWaitingFiles]));
