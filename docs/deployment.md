@@ -260,6 +260,37 @@ curl --fail http://127.0.0.1:8080/health/ready
 - **Files that end as `ScanFailed`**, the expiry date of the TLS certificate, and the age of the last
   successful backup.
 
+### Metrics
+
+The API can send metrics to a collector that accepts OTLP, such as the OpenTelemetry Collector or
+Prometheus. This is off by default. [docs/metrics.md](metrics.md) lists every metric and what is never
+sent. Traces and logs are not sent. Set this in `deploy/.env`, then run `docker compose up --detach`:
+
+```bash
+FILESENTRY_OTLP_ENDPOINT=http://collector:4318
+```
+
+| Setting | Meaning |
+|---|---|
+| `FILESENTRY_OTLP_ENDPOINT` | Base address of the collector. Empty turns metrics off. With `http/protobuf` the API adds `/v1/metrics` |
+| `FILESENTRY_OTLP_PROTOCOL` | `http/protobuf` (default, usually port 4318) or `grpc` (usually port 4317) |
+| `FILESENTRY_OTLP_HEADERS` | Headers for the collector, such as `Authorization=Bearer%20<token>`. Separate several with commas, and percent-encode special characters: `%20` for a space, `%2C` for a comma |
+| `FILESENTRY_OTLP_INTERVAL_SECONDS` | Seconds between two exports, from 1 to 3600. The default is 60 |
+
+- **`http` sends the metrics and the headers in clear text.** Use it only in a private network, for example
+  a Docker network that the collector shares with the API. Use `https` everywhere else. The certificate must be
+  trusted by the container.
+- The headers are a secret. Never put a user name or password into the endpoint; the API does not start then. An
+  invalid setting also stops the start. The message names the setting, not its value.
+- The API sends the metrics directly to this address. It ignores proxy settings and does not follow redirects.
+- A collector that is slow or down does not delay requests. An export ends after 10 seconds, and stopping the API
+  waits at most 2 seconds for the last one. Failed exports are not repeated, but counters keep their totals, so the
+  next export contains them. The API logs `Metrics could not be sent to the collector` with a short reason, such as
+  `ConnectionError` or `HTTP 401`, at most every 10 minutes.
+- With `grpc` and `https`, the export can keep failing after the collector once did not offer HTTP/2. Restart the API
+  if the warning stays although the collector works, or use `http/protobuf`.
+- The standard `OTEL_*` variables have no effect. They cannot turn on the export or change what is sent.
+
 ### Logs
 
 Docker keeps at most 100 MB of logs per container, in its `local` format, and deletes the oldest first.

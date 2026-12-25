@@ -17,7 +17,8 @@ file, owner, user, or service IDs, email addresses, IP addresses, host names, st
 names, tokens, keys, connection strings, SQL text, and exception messages.
 
 **Allow-list.** One place in the code names every exported instrument and its allowed attributes. Everything else is
-dropped, also when a library adds a new metric or attribute later. A test receiver checks the bytes that are really sent.
+dropped, also when a library adds a new metric or attribute later. The name and version of the library and the fixed
+description of a metric are sent with it. A test receiver checks the bytes that are really sent.
 
 **Attributes** have only values from fixed lists in our code. A value that is not in the list becomes `other`. The column "Series" is the
 number that the lists below allow. Histograms count as one series here; each has a fixed set of buckets.

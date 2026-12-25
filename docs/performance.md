@@ -187,6 +187,29 @@ These values are reported without a budget:
   in one run;
 - the other values of single containers: their budget is the sum.
 
+### With metrics on
+
+Exporting [metrics](metrics.md) is optional. With it, the API may use at most 30 MiB more memory and 5% more CPU time per file
+than with metrics off. This also holds for a collector that does not answer. The exporter must not make uploads or scans
+noticeably slower.
+
+Measured on 2026-12-25 with full runs on GitHub machines, the same version with metrics off and on, before the metrics of FileSentry
+itself existed:
+
+| Value | OpenTelemetry Collector 0.167.0, 5 runs | Collector that never answers, 2 runs |
+|---|---|---|
+| Memory of the API, idle | -1.0 to +3.4 MiB | +2.9 to +3.7 MiB |
+| Memory of the API, under load | +3.5 to +11.8 MiB | +4.0 to +8.8 MiB |
+| CPU per file, API | -1.7 to +4.2% | -1.4 to +0.7% |
+| Throughput, small files | -19.6 to +8.2%, median +1.5% | +0.7 to +1.6% |
+| Throughput, large files | -0.9 to +1.0% | -1.0 to -0.2% |
+| Restart of the API until ready | +7 to +15%, about 0.1 seconds | about 2 seconds more |
+
+One run had a much lower throughput for small files. The four others did not repeat it. If the collector does not
+answer, stopping the API waits 2 seconds for the last export. The memory of the collector is not included. The report of
+`scripts/benchmark.sh` applies the budgets of the default deployment, so it can mark the API memory or the restart as broken
+here.
+
 ## How it is measured
 
 `scripts/benchmark.sh` starts two complete deployments in disposable Compose projects, the baseline and
