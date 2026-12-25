@@ -33,12 +33,37 @@ public sealed class FileScanWorkflowService(
 
     private readonly StorageDisk _disk = storageDisk ?? StorageDisk.Default;
 
+    // Whether the scan that was finalized last failed and will be repeated.
+    public bool PlannedAnotherAttempt { get; private set; }
+
     public async Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken)
     {
         int recovered = await RecoverCompletedAndStaleJobsAsync(cancellationToken);
         int cleaned = await CleanupInfectedFilesAsync(cancellationToken);
         int requeued = await RequeueDueFailuresAsync(cancellationToken);
         return recovered + cleaned + requeued;
+    }
+
+    // The earliest time at which PrepareDurableWorkAsync has a retry, a promotion, or an interrupted scan
+    // to handle. It is in the past if some of them are left, and null if there are none. Infected bytes
+    // that could not be removed have no such time. The first part reads one index entry, the second one
+    // the files in Scanning, of which there are normally none or a few.
+    public Task<DateTimeOffset?> GetNextDueTimeAsync(CancellationToken cancellationToken)
+    {
+        TimeSpan stuckTimeout = TimeSpan.FromSeconds(options.Value.StuckJobTimeoutSeconds);
+        return dbContext.Database
+            .SqlQuery<DateTimeOffset?>($"""
+                SELECT LEAST(
+                    (SELECT min("NextScanAttemptAtUtc") FROM "FileRecords" WHERE "Status" = 'ScanFailed'),
+                    (SELECT min(COALESCE(
+                         f."NextScanAttemptAtUtc",
+                         a."CompletedAtUtc",
+                         f."ScanningStartedAtUtc" + {stuckTimeout}))
+                     FROM "FileRecords" AS f
+                     LEFT JOIN "ScanAttempts" AS a ON a."Id" = f."ActiveScanAttemptId"
+                     WHERE f."Status" = 'Scanning')) AS "Value"
+                """)
+            .SingleAsync(cancellationToken);
     }
 
     public Task<bool> HasClaimableFileAsync(CancellationToken cancellationToken)
@@ -386,6 +411,7 @@ public sealed class FileScanWorkflowService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(CancellationToken.None);
+        PlannedAnotherAttempt = record.NextScanAttemptAtUtc is not null;
         logger.LogInformation(
             "File {FileRecordId} scan attempt transitioned from {PreviousStatus} to {NewStatus} in {ScanDurationMilliseconds} ms with failure {FailureCode}. CorrelationId={CorrelationId}",
             record.Id,

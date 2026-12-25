@@ -413,6 +413,7 @@ builder.Services.AddSingleton<StorageCapacityGuard>();
 builder.Services.AddSingleton<ScanBacklogGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
+builder.Services.AddSingleton<ScanWakeUpSignal>();
 builder.Services.AddSingleton<ActiveUploadRegistry>();
 builder.Services.AddSingleton<OwnerUploadLimiter>();
 builder.Services.AddSingleton<IngestionCommitResolver>();

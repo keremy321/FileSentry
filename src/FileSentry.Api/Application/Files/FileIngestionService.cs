@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Quotas;
+using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Auditing;
@@ -31,6 +32,7 @@ public sealed class FileIngestionService(
     ActiveUploadRegistry activeUploads,
     OwnerUploadLimiter ownerUploads,
     IngestionCommitResolver commitResolver,
+    ScanWakeUpSignal scanWakeUp,
     IOptions<UploadLimitOptions> uploadLimits,
     TimeProvider timeProvider,
     ILogger<FileIngestionService> logger,
@@ -190,6 +192,7 @@ public sealed class FileIngestionService(
                     correlationId);
             }
 
+            scanWakeUp.Set();
             logger.LogInformation(
                 "File {FileRecordId} was accepted for owner {ActorUserId} in state {NewStatus}. CorrelationId={CorrelationId}",
                 record.Id,
