@@ -328,8 +328,8 @@ Accepted or unverified risks:
 - Links above the storage area directories are not checked, and a same-size file with the
   same modification time can replace verified bytes after hashing. Both require local
   write access to private storage.
-- Run time is not bounded. `ReportOnly` also hashes eligible failed scans, so run time and
-  I/O grow with the dataset.
+- A run has a time limit since #81, so a complete check of a large installation can need several runs. `ReportOnly`
+  also hashes eligible failed scans, so the total time and I/O grow with the dataset.
 - The rule that cleanup never touches files a request did not create has direct test
   coverage only for temp-name collisions.
 
@@ -341,8 +341,7 @@ Follow-ups (several are now issues of v1.2.0):
   error that another process saw first. Not expected on the supported filesystems.
 - Show the paging parameters and error responses in the development OpenAPI document.
 - Add optional, operator-approved repair of misplaced or unpromoted copies.
-- Add a time limit for a maintenance run (#81), a volume-identity check (#82), and
-  directory-handle-relative deletion.
+- Add a volume-identity check (#82) and directory-handle-relative deletion.
 - Reject a clean answer that ClamAV sent before it had received the complete file. Today the answer is read only
   after sending, so an early one is not noticed. The real clamd reports a file as clean only at the end, so this is
   an additional protection.

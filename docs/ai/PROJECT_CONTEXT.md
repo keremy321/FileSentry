@@ -45,6 +45,7 @@ FileSentry/
 |   |-- .env.example
 |   |-- docker-compose.yml
 |   |-- docker-compose.published.yml
+|   |-- docker-compose.low-resource.yml  (optional, for servers with less memory)
 |   `-- nginx/
 |-- docs/
 |   |-- ai/
@@ -123,6 +124,9 @@ concern all of storage, even if only this file is affected. Missing hard links s
 deliberate; the table in `docs/architecture.md` ("Storage that cannot be used") decides. While ClamAV
 does not answer a `PING`, no file is claimed. If the connection for a scan fails before any content was sent,
 the attempt is given back. Every other failed scan uses an attempt. See "Waiting for ClamAV" there.
+Uploads, planned retries, and recovery times wake the worker. Otherwise it looks for work every 10 seconds. See "When the
+worker looks for work" there. `WorkerWatchdog` logs a warning if a worker makes no progress, also without telemetry.
+It never restarts a worker and does not change the health endpoints.
 
 ### Metrics export
 
@@ -138,7 +142,8 @@ and clean bytes. It removes uncharged state (expired temp files, orphaned bytes,
 left by interrupted promotions, and old deleted records) and, only when retention is enabled, the charged bytes of
 expired failed scans after verifying them. It runs
 `ReportOnly` unless `StorageMaintenance:Mode` is exactly `Enforce`, and only one run
-executes at a time across processes. See the README "Storage maintenance" section
+executes at a time across processes. A run has a time limit, 30 minutes by default, and the next run continues where it
+stopped, unless the API restarted or an error occurred. See the README "Storage maintenance" section
 and `docs/architecture.md`.
 
 ### ClamAV
