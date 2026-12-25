@@ -213,6 +213,8 @@ afterwards.
 
 1. Compare `deploy/.env.example` of both versions. New settings are optional and have a default. The
    [limits](#1-check-the-new-limits) in the table above that v1.1.0 already has did not change.
+   New is `FILESENTRY_MAXIMUM_WAITING_FILES`: while more than 1,000 files wait for a scan, uploads return `503`.
+   The text below the table explains what happens if you lower `ScannerWorker:MaximumAttempts`.
 2. Make a backup as described in the [backup and restore guide](backup-restore.md#back-up), but do not
    start the API again in step 4. Save `deploy/.env` too. **Do not continue without this backup.** It is
    the only supported way back to v1.1.0.
