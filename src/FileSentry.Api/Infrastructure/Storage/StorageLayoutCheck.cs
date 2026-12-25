@@ -45,7 +45,7 @@ public static class StorageLayoutCheck
         {
             // Downloads still work, so the API starts.
             logger.LogError(
-                "Clean storage does not allow hard links (error {ErrorCode}). Clean files cannot be stored there and will end as ScanFailed. Use a filesystem such as ext4, XFS, Btrfs, or ZFS, and check that nothing restricts links. Health checks do not report this.",
+                "Clean storage does not allow hard links (error {ErrorCode}). Clean files cannot be stored there; they will end as ScanFailed or keep waiting. Use a filesystem such as ext4, XFS, Btrfs, or ZFS, and check that nothing restricts links. Health checks do not report this.",
                 exception.HResult);
         }
         catch (Exception exception) when (

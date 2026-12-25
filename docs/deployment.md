@@ -211,7 +211,7 @@ Then put the same value into `deploy/.env` and run `docker compose up --detach`.
   the database and the files disagree.
 - Keep the volumes on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS, not
   on a network share, FAT, or exFAT. FileSentry needs reliable file locks and hard links; without
-  hard links every clean file ends as `ScanFailed`, and without file locks it stays `Scanning`. Some
+  hard links clean files end as `ScanFailed` or keep waiting, and without file locks they stay `Scanning`. Some
   bind mounts in Docker Desktop do not support them either. It also needs `fsync` for files and
   directories, or it rejects every upload. Use disk encryption if the files are sensitive.
 - Never mount one volume or directory for both `quarantine` and `clean`. The API does not start then.
@@ -239,9 +239,10 @@ curl --fail http://127.0.0.1:8080/health/ready
   or unknown` later.
 - **Clean files that cannot be stored.** The API logs `Clean storage does not allow hard links` at
   startup, and `Promotion of clean-scanned file ... was deferred` while files wait because of low
-  space, unreadable storage, a failed flush to disk, a file lock, or an original in quarantine that
-  cannot be removed. The second message appears at most every 10 minutes for each cause and names one
-  file, although more can be waiting. Neither changes readiness.
+  space, storage that is read-only, unreadable, or has an I/O error, missing permission, a failed
+  flush to disk, a file lock, or an original in quarantine that cannot be removed. The files continue
+  without a new scan when the cause is gone. The second message appears at most every 10 minutes for
+  each cause and names one file, although more can be waiting. Neither changes readiness.
 - **Files waiting for a scan.** If scanning stops or is too slow, uploads get `503` with
   `SCAN_BACKLOG_FULL` once 1,000 files wait. The API logs `Upload was rejected because ... files,
   including uploads in progress, already wait for a scan result`, at most every 10 minutes as a warning.

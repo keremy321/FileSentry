@@ -504,7 +504,7 @@ summary with its correlation ID and finding counts.
 Requirements and operating guidance:
 
 - Keep storage on a local Linux filesystem with hard links, such as ext4, XFS, Btrfs, or
-  ZFS. FAT and exFAT have none, and clean files then end as `ScanFailed`; the API logs an
+  ZFS. FAT and exFAT have none, and clean files then end as `ScanFailed` or keep waiting; the API logs an
   error at startup. Quarantine and clean storage must be different directories, or the API
   does not start. The filesystem must also be able to flush files and directories (`fsync`), as
   these are; otherwise every upload is rejected with `500`. Live-upload

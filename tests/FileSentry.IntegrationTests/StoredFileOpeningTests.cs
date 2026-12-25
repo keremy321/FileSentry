@@ -389,9 +389,11 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
     }
 
     [Theory]
-    [InlineData("quarantine")]
-    [InlineData("clean")]
-    public async Task Promotion_WithAnUnavailableArea_IsNotMissing(string area)
+    [InlineData("quarantine", false)]
+    [InlineData("clean", false)]
+    [InlineData("quarantine", true)]
+    [InlineData("clean", true)]
+    public async Task Promotion_WaitsWhileAnAreaIsUnavailable(string area, bool missing)
     {
         if (!CanEnforcePosixPermissions())
         {
@@ -401,20 +403,133 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         FileRecord record = await InsertScannedCleanAsync();
         WriteFile(_context.QuarantinePath(record.Id), Size);
         string root = Path.Combine(factory.StorageRootPath, area);
-        SetDirectoryMode(root, UnixFileMode.None);
+        string away = Path.Combine(factory.StorageRootPath, $"{area}-{Guid.NewGuid():N}");
+        var time = new ManualTime();
+        if (missing)
+        {
+            Directory.Move(root, away);
+        }
+        else
+        {
+            SetDirectoryMode(root, UnixFileMode.None);
+        }
+
         try
         {
-            Assert.Equal(1, await PrepareAsync(new ManualTime()));
+            for (int attempt = 0; attempt < MaximumAttempts + 2; attempt++)
+            {
+                Assert.Equal(0, await PrepareAsync(time));
+                await AssertWaitingAsync(record);
+                time.Now += TimeSpan.FromHours(1);
+            }
         }
         finally
         {
+            if (missing)
+            {
+                Directory.Move(away, root);
+            }
+
             RestoreDirectoryMode(root);
         }
 
-        FileRecord failed = await AssertPromotionFailedAsync(record.Id, ScanFailureCode.StorageError);
-        Assert.NotNull(failed.NextScanAttemptAtUtc);
         Assert.Equal(Expected, File.ReadAllBytes(_context.QuarantinePath(record.Id)));
-        Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
+        Assert.Equal(1, await PrepareAsync(time));
+        await AssertPromotedAsync(record.Id);
+    }
+
+    [Fact]
+    public async Task ReadOnlyCleanStorage_KeepsEveryFileWaiting_AndItsOwnerCanDeleteIt()
+    {
+        if (!CanEnforcePosixPermissions())
+        {
+            return;
+        }
+
+        var time = new ManualTime();
+        var records = new List<FileRecord>();
+        for (int index = 0; index < 4; index++)
+        {
+            records.Add(await InsertScannedCleanAsync());
+            WriteFile(_context.QuarantinePath(records[index].Id), Size);
+        }
+
+        FileRecord deleted = records[0];
+        using HttpClient client = _context.CreateClient(factory);
+        SetDirectoryMode(factory.CleanRootPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            for (int attempt = 0; attempt < MaximumAttempts + 2; attempt++)
+            {
+                Assert.Equal(0, await PrepareAsync(time));
+                foreach (FileRecord record in records)
+                {
+                    await AssertWaitingAsync(record);
+                }
+
+                time.Now += TimeSpan.FromHours(1);
+            }
+
+            using HttpResponseMessage response = await _context.SendAsync(
+                client, HttpMethod.Delete, $"/api/v1/files/{deleted.Id}", deleted.OwnerId);
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            Assert.False(File.Exists(_context.QuarantinePath(deleted.Id)));
+            Assert.Equal(0, await _context.GetChargedBytesAsync(deleted.OwnerId));
+        }
+        finally
+        {
+            RestoreDirectoryMode(factory.CleanRootPath);
+        }
+
+        Assert.Equal(3, await PrepareAsync(time));
+        foreach (FileRecord record in records.Skip(1))
+        {
+            await AssertPromotedAsync(record.Id);
+            Assert.Equal(1, (await _context.LoadRecordAsync(record.Id))!.ScanAttemptCount);
+        }
+
+        Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(deleted.Id))!.Status);
+    }
+
+    // For example a bad sector in the original: this one file waits for good.
+    [Fact]
+    public async Task LastingStorageErrorOfOneFile_HoldsUpNoOtherFile_AndIsRetriedWithGrowingDelays()
+    {
+        var time = new ManualTime();
+        FileRecord failing = await InsertScannedCleanAsync(time.Now);
+        FileRecord other = await InsertScannedCleanAsync(time.Now.AddSeconds(1));
+        WriteFile(_context.QuarantinePath(failing.Id), Size);
+        WriteFile(_context.QuarantinePath(other.Id), Size);
+        time.Now += TimeSpan.FromSeconds(2);
+        int failures = 0;
+        void Fail(StoredFilePromotionStep step)
+        {
+            if (step == StoredFilePromotionStep.Copying && File.Exists(_context.PromotionPath(failing.Id)))
+            {
+                failures++;
+                throw new IOException("Simulated I/O error.", 5);
+            }
+        }
+
+        // The failing file comes first and must not end the batch.
+        Assert.Equal(1, await PrepareAsync(time, Fail));
+        await AssertPromotedAsync(other.Id);
+
+        var delays = new List<double>();
+        for (int check = 0; check < 6; check++)
+        {
+            Assert.Equal(check + 1, failures);
+            // Not tried again before it is due.
+            Assert.Equal(0, await PrepareAsync(time, Fail));
+            Assert.Equal(check + 1, failures);
+            await AssertWaitingAsync(failing);
+            DateTimeOffset due = (await _context.LoadRecordAsync(failing.Id))!.NextScanAttemptAtUtc!.Value;
+            delays.Add(Math.Round((due - time.Now).TotalSeconds));
+            time.Now = due;
+            Assert.Equal(0, await PrepareAsync(time, Fail));
+        }
+
+        Assert.Equal([5, 7, 14, 28, 56, 60], delays);
     }
 
     // The quarantined file is replaced after it was checked and before it is removed. The copy
@@ -480,7 +595,8 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
 
             CreateFifo(cleanPath);
             // Real filesystem exceptions carry the path too, and it must not reach the logs.
-            throw new IOException($"Simulated copy failure of '{cleanPath}'.", 5);
+            // EINVAL is not known to concern all of storage, so the promotion fails.
+            throw new IOException($"Simulated copy failure of '{cleanPath}'.", 22);
         }));
 
         await AssertPromotionFailedAsync(record.Id, ScanFailureCode.StorageError);
@@ -760,6 +876,16 @@ public sealed class StoredFileOpeningTests(AuthenticationApiFactory factory) : I
         Assert.Null(record.NextScanAttemptAtUtc);
         Assert.Equal(Expected, File.ReadAllBytes(_context.CleanPath(fileId)));
         Assert.False(File.Exists(_context.QuarantinePath(fileId)));
+        AssertNoPathsLogged();
+    }
+
+    private async Task AssertWaitingAsync(FileRecord record)
+    {
+        FileRecord waiting = (await _context.LoadRecordAsync(record.Id))!;
+        Assert.Equal(FileRecordStatus.Scanning, waiting.Status);
+        Assert.Equal(FileStorageState.Quarantine, waiting.StorageState);
+        Assert.Equal(1, waiting.ScanAttemptCount);
+        Assert.Equal(Size, await _context.GetChargedBytesAsync(record.OwnerId));
         AssertNoPathsLogged();
     }
 
