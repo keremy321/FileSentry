@@ -112,7 +112,6 @@ run_in_storage "mv $marker-aside $marker" > /dev/null 2>&1
 check_download alice report.pdf
 check_new_upload alice after-repair.pdf
 as alice 204 DELETE "/api/v1/files/${file_ids[after-repair.pdf]}"
-unset 'file_ids[after-repair.pdf]' 'file_owners[after-repair.pdf]'
 
 # --- docs/deployment.md: the API starts before the database ----------------------------------------------
 

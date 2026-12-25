@@ -21,6 +21,9 @@ public sealed class StorageIdentityReader(FileSentryDbContext dbContext, Storage
     public Task<StorageIdentity?> ReadIdentityAsync(CancellationToken cancellationToken) =>
         dbContext.StorageIdentities.SingleOrDefaultAsync(cancellationToken);
 
+    public bool HasAllMarkersOf(Guid installationId) => StorageIdentityPolicy.Areas.All(area =>
+        StorageMarker.Read(storagePaths.GetAreaPath(area), area, installationId) == StorageMarkerStatus.Matches);
+
     public static StorageIdentityRecord GetRecordState(StorageIdentity? identity) => identity switch
     {
         null => StorageIdentityRecord.Missing,

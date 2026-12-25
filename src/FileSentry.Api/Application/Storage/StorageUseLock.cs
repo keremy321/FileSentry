@@ -1,7 +1,7 @@
-using FileSentry.Api.Domain.Storage;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace FileSentry.Api.Application.Storage;
 
@@ -10,6 +10,9 @@ namespace FileSentry.Api.Application.Storage;
 //
 // PostgreSQL ends the lock with the connection, so the connection is checked regularly and the lock is
 // taken again. The database can be another one then, for example after a restore, so the ID is compared too.
+//
+// It takes the connection from Entity Framework, for its configured pool, but sends its own commands. The
+// start waits for this, and the first query of Entity Framework would build the model, which takes longer.
 public sealed class StorageUseLock(
     IServiceScopeFactory scopeFactory,
     StorageIdentityGate gate,
@@ -21,24 +24,31 @@ public sealed class StorageUseLock(
 
     private IServiceScope? _scope;
 
-    // Throws a StorageIdentityException if the command is running.
-    public async Task AcquireAsync(CancellationToken cancellationToken)
+    // Throws a StorageIdentityException if the command is running. Returns the ID of the installation, or
+    // null if there is none or if its markers were not all created yet.
+    public async Task<Guid?> AcquireAsync(CancellationToken cancellationToken)
     {
         IServiceScope scope = scopeFactory.CreateScope();
         try
         {
-            FileSentryDbContext dbContext = GetDatabase(scope);
-            await dbContext.Database.OpenConnectionAsync(cancellationToken);
-            long key = StorageLockKeys.StorageUseKey;
-            if (!await dbContext.Database
-                .SqlQuery<bool>($"SELECT pg_try_advisory_lock_shared({key}) AS \"Value\"")
-                .SingleAsync(cancellationToken))
+            NpgsqlConnection connection = GetConnection(scope);
+            await connection.OpenAsync(cancellationToken);
+            await using var takeLock = new NpgsqlCommand("SELECT pg_try_advisory_lock_shared($1)", connection)
+            {
+                Parameters = { new() { Value = StorageLockKeys.StorageUseKey } }
+            };
+            if (await takeLock.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 throw StorageIdentityException.Uncertain(
                     $"The command {StorageAcceptCommand.CommandArgument} is running");
             }
 
+            await using var readId = new NpgsqlCommand(
+                """SELECT "InstallationId" FROM "StorageIdentities" WHERE "MarkersCreatedAtUtc" IS NOT NULL""",
+                connection);
+            Guid? installationId = await readId.ExecuteScalarAsync(cancellationToken) as Guid?;
             _scope = scope;
+            return installationId;
         }
         catch
         {
@@ -60,18 +70,20 @@ public sealed class StorageUseLock(
     // Also for a start that was refused. The host can stop a service twice.
     public async Task ReleaseAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _scope, null) is not IServiceScope scope)
+        using IServiceScope? scope = Interlocked.Exchange(ref _scope, null);
+        if (scope is null)
         {
             return;
         }
 
-        using IServiceScope released = scope;
         try
         {
             // Explicit, because a pooled connection keeps a session lock.
-            long key = StorageLockKeys.StorageUseKey;
-            await GetDatabase(scope).Database.ExecuteSqlAsync(
-                $"SELECT pg_advisory_unlock_shared({key})", cancellationToken);
+            await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock_shared($1)", GetConnection(scope))
+            {
+                Parameters = { new() { Value = StorageLockKeys.StorageUseKey } }
+            };
+            await release.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (Exception exception) when (
             exception is OperationCanceledException || StorageIdentityException.IsDatabaseFailure(exception))
@@ -89,12 +101,12 @@ public sealed class StorageUseLock(
                 await Task.Delay(CheckInterval, timeProvider, stoppingToken);
                 if (_scope is null)
                 {
-                    await AcquireAsync(stoppingToken);
-                    await CompareIdentityAsync(GetDatabase(_scope!), stoppingToken);
+                    gate.Compare(await AcquireAsync(stoppingToken));
                 }
                 else
                 {
-                    await GetDatabase(_scope).Database.ExecuteSqlAsync($"SELECT 1", stoppingToken);
+                    await using var check = new NpgsqlCommand("SELECT 1", GetConnection(_scope));
+                    await check.ExecuteNonQueryAsync(stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -112,14 +124,6 @@ public sealed class StorageUseLock(
         }
     }
 
-    private async Task CompareIdentityAsync(FileSentryDbContext dbContext, CancellationToken cancellationToken)
-    {
-        StorageIdentity? identity = await dbContext.StorageIdentities
-            .AsNoTracking()
-            .SingleOrDefaultAsync(cancellationToken);
-        gate.Compare(identity?.InstallationId);
-    }
-
-    private static FileSentryDbContext GetDatabase(IServiceScope scope) =>
-        scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
+    private static NpgsqlConnection GetConnection(IServiceScope scope) =>
+        (NpgsqlConnection)scope.ServiceProvider.GetRequiredService<FileSentryDbContext>().Database.GetDbConnection();
 }

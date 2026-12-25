@@ -31,18 +31,14 @@ public sealed class StorageIdentityStartup(
         bool isVerified = false;
         try
         {
-            await useLock.AcquireAsync(cancellationToken);
-            StorageIdentity? identity = await reader.ReadIdentityAsync(cancellationToken);
-            if (StorageIdentityReader.GetRecordState(identity) == StorageIdentityRecord.Complete)
+            Guid? installationId = await useLock.AcquireAsync(cancellationToken);
+            // A normal start ends here, before the first and slow use of Entity Framework.
+            if (installationId is not Guid id || !reader.HasAllMarkersOf(id))
             {
-                await FindAreasWithoutMarkerAsync(identity, cancellationToken);
-            }
-            else
-            {
-                identity = await CreateAsync(cancellationToken);
+                id = await VerifyOrCreateAsync(cancellationToken);
             }
 
-            gate.Open(identity!.InstallationId);
+            gate.Open(id);
             isVerified = true;
         }
         catch (Exception exception) when (StorageIdentityException.IsDatabaseFailure(exception))
@@ -60,6 +56,21 @@ public sealed class StorageIdentityStartup(
                 await useLock.ReleaseAsync(CancellationToken.None);
             }
         }
+    }
+
+    private async Task<Guid> VerifyOrCreateAsync(CancellationToken cancellationToken)
+    {
+        StorageIdentity? identity = await reader.ReadIdentityAsync(cancellationToken);
+        if (StorageIdentityReader.GetRecordState(identity) == StorageIdentityRecord.Complete)
+        {
+            await FindAreasWithoutMarkerAsync(identity, cancellationToken);
+        }
+        else
+        {
+            identity = await CreateAsync(cancellationToken);
+        }
+
+        return identity!.InstallationId;
     }
 
     // Several API processes can start at the same time. The lock lets one after the other do this.
