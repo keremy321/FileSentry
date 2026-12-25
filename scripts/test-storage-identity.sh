@@ -245,6 +245,8 @@ use_volumes
 check_refused "storage area Clean does not belong to this installation"
 
 before="$(snapshot)"
+accepted_at() { sql 'SELECT "MarkersCreatedAtUtc" FROM "StorageIdentities"'; }
+old_time="$(accepted_at)"
 accept_storage 1 "Clean has no marker. None of the listed files is there"
 grep --quiet "lists 2 stored files" "$work_dir/accept.log" || fail "The command does not show the number of stored files."
 code="$(grep --only-matching --perl-regexp '(?<=--accept-storage )[0-9a-f]{8}$' "$work_dir/accept.log")"
@@ -260,9 +262,11 @@ accept_storage 0 "Accepted: Clean" "$code"
 accept_storage 0 "There is nothing to accept" "$code"
 [[ "$(sql "SELECT count(*) FROM \"AuditEvents\" WHERE \"EventType\" = 'StorageAccepted'")" == 1 ]] \
   || fail "The command did not leave exactly one audit event."
-# Only the new marker was added.
-[[ "$(snapshot | grep --invert-match ' ./clean/.filesentry-storage$')" == "$before" ]] \
-  || fail "The command changed more than the marker."
+# Only the new marker was added, and the time of the acceptance changed.
+new_time="$(accepted_at)"
+[[ -n "$new_time" && "$new_time" != "$old_time" ]] || fail "The command did not store the time of the acceptance."
+[[ "$(snapshot | grep --invert-match ' ./clean/.filesentry-storage$')" == "${before//"$old_time"/"$new_time"}" ]] \
+  || fail "The command changed more than the marker and its time."
 
 start_api
 expect_findings MissingBytes=2
