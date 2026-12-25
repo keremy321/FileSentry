@@ -1,0 +1,40 @@
+namespace FileSentry.Api.Infrastructure.Telemetry;
+
+internal sealed record AllowedMetric(string Meter, string Name, params string[] Attributes)
+{
+    // Further series are added up in one series with the attribute "otel.metric.overflow".
+    public int SeriesLimit { get; init; } = 50;
+}
+
+// The only place that decides which metrics and attributes leave the API. Everything else is dropped.
+// docs/metrics.md describes each entry and has the same sections.
+internal static class MetricAllowList
+{
+    public static IReadOnlyList<AllowedMetric> Metrics { get; } =
+    [
+        // Uploads and storage space
+
+        // Scanning and workers
+
+        // Storage maintenance
+
+        // Backlog, stored bytes, and signatures
+
+        // Metrics of the platform
+        new("Microsoft.AspNetCore.Hosting", "http.server.request.duration",
+            "http.request.method", "http.route", "http.response.status_code") { SeriesLimit = 500 },
+        new("Microsoft.AspNetCore.Hosting", "http.server.active_requests", "http.request.method"),
+        new("Microsoft.AspNetCore.RateLimiting", "aspnetcore.rate_limiting.requests",
+            "aspnetcore.rate_limiting.policy", "aspnetcore.rate_limiting.result"),
+        new("Microsoft.AspNetCore.Server.Kestrel", "kestrel.active_connections"),
+        new("System.Runtime", "dotnet.process.memory.working_set"),
+        new("System.Runtime", "dotnet.process.cpu.time", "cpu.mode"),
+        new("System.Runtime", "dotnet.gc.collections", "gc.heap.generation"),
+        new("System.Runtime", "dotnet.thread_pool.queue.length"),
+        new("Npgsql", "db.client.operation.duration"),
+        new("Npgsql", "db.client.operation.failed"),
+        new("Npgsql", "db.client.connection.count", "db.client.connection.state"),
+        new("Npgsql", "db.client.connection.max"),
+        new("Npgsql", "db.client.connection.npgsql.timeouts")
+    ];
+}

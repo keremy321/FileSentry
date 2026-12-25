@@ -26,7 +26,7 @@ arbitrary documents safe.
 7. **Source to build and release:** pull-request content, workflow definitions,
    actions, container images, SDKs, and NuGet packages can be tampered with or
    carry known vulnerabilities.
-8. **Application to metrics collector (planned for v1.2.0, off by default):** only the operator sets the
+8. **Application to metrics collector (off by default):** only the operator sets the
    endpoint and its headers. The collector can be slow, unreachable, or hostile, and everything sent to it
    leaves the control of FileSentry.
 
@@ -65,9 +65,9 @@ arbitrary documents safe.
 | Audit loss | Audit writes participate in security-relevant persistence and fail safely | Database unavailability also blocks the associated operation. Maintenance changes the filesystem before its audit commits, so a crash in between loses that audit event while the bytes are already gone |
 | Direct file exposure | Storage outside web root; no static-file mapping; authorized API streaming only | Host filesystem permissions and backups must be secured operationally |
 | ClamAV network exposure | No host port mapping; clamd is reachable only from the private Compose network | TCP has no TLS/authentication and must never be publicly exposed |
-| Metrics leak private data (planned for v1.2.0) | Off by default; an allow-list of instruments and attributes with fixed values in one place; no IDs, names, paths, addresses, or messages (see [metrics](metrics.md)); a test checks the bytes that are sent | Numbers show how much the service is used and when. Anyone who can read the collector sees that |
-| Slow, unreachable, or hostile metrics collector (planned for v1.2.0) | Export in the background with a bounded queue and short time limits; no upload, scan, download, or delete waits for it; answers of the collector are not used for any decision; the data only goes out, and no port is opened | Metrics are lost while the collector is away. An operator who does not use TLS sends them in clear text |
-| Stolen credentials of the metrics collector (planned for v1.2.0) | The export headers are treated as secrets: set only by the operator, never logged, not accepted inside the endpoint URL | They are in the environment of the container, like the other secrets. Use a credential that can only write metrics |
+| Metrics leak private data | Off by default; an allow-list of instruments and attributes with fixed values in one place; no IDs, names, paths, addresses, or messages (see [metrics](metrics.md)); a test checks the bytes that are sent | Numbers show how much the service is used and when. Anyone who can read the collector sees that |
+| Slow, unreachable, or hostile metrics collector | Export on its own thread, one request at a time, with a time limit of 10 seconds and a size limit for answers; stopping the API waits at most 2 seconds; redirects are not followed; nothing is queued; no upload, scan, download, or delete waits for it; answers of the collector are not used for any decision; the data only goes out, and no port is opened | Metrics are lost while the collector is away. An operator who does not use TLS sends them in clear text |
+| Stolen credentials of the metrics collector | The export headers are treated as secrets: set only by the operator, never logged, not accepted inside the endpoint URL | They are in the environment of the container, like the other secrets. Use a credential that can only write metrics |
 | Vulnerable dependency or runtime | Patched Identity/crypto packages and SDK/runtime; fail-closed NuGet audit pinned to nuget.org and full solution coverage; Trivy image gate on fixable HIGH/CRITICAL; Dependabot updates | Unfixed OS CVEs are accepted until a fix exists; newly published advisories fail CI until patched |
 | Compromised or moved action/image | Actions pinned to commit SHAs; Dockerfile, Compose, test, and scanner images pinned by digest; default-deny workflow token permissions; no persisted checkout credentials; no `pull_request_target` | Pinned digests need deliberate updates |
 | Committed secret | Gitleaks over full history including merge diffs, failing on findings or a scan that covered nothing; Trivy image secret scan at any severity | Detection after commit still requires credential rotation |

@@ -10,6 +10,7 @@ using FileSentry.Api.Infrastructure.Correlation;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Infrastructure.Storage;
+using FileSentry.Api.Infrastructure.Telemetry;
 using FileSentry.Api.Persistence;
 using FileSentry.Api.Security;
 using Microsoft.AspNetCore.Authentication;
@@ -101,9 +102,18 @@ builder.Services
     .Validate(options => !string.IsNullOrWhiteSpace(options.ConnectionString),
         "The required connection string 'ConnectionStrings:PostgreSql' is missing.")
     .ValidateOnStart();
+bool exportsMetrics = !string.IsNullOrEmpty(builder.Configuration[TelemetryOptions.EndpointKey]);
 builder.Services.AddDbContext<FileSentryDbContext>((serviceProvider, options) =>
     options.UseNpgsql(
-        serviceProvider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ConnectionString));
+        serviceProvider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ConnectionString,
+        npgsql =>
+        {
+            if (exportsMetrics)
+            {
+                // Npgsql adds the pool name to its metrics. The default is the connection string.
+                npgsql.ConfigureDataSource(static dataSource => dataSource.Name = "filesentry");
+            }
+        }));
 
 builder.Services
     .AddIdentityCore<ApplicationUser>(options =>
@@ -266,6 +276,15 @@ builder.Services.AddSingleton<
     StorageMaintenanceOptionsValidator>();
 
 builder.Services
+    .AddOptions<TelemetryOptions>()
+    .Bind(
+        builder.Configuration.GetSection(TelemetryOptions.SectionName),
+        // Fail startup on unknown or malformed keys instead of silently running with defaults.
+        binder => binder.ErrorOnUnknownConfiguration = true)
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<TelemetryOptions>, TelemetryOptionsValidator>();
+
+builder.Services
     .AddAuthentication(options =>
     {
         options.DefaultAuthenticateScheme = FileSentryAuthenticationDefaults.Scheme;
@@ -396,6 +415,13 @@ builder.Services.AddScoped<DatabaseMigrationRunner>();
 builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
 builder.Services.AddScoped<StorageMaintenanceRunner>();
+builder.Services.AddSingleton<FileSentryMeter>();
+if (exportsMetrics)
+{
+    // Before the other services, so that it stops after them and sends their last values.
+    builder.Services.AddHostedService<MetricExportService>();
+}
+
 builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
 
@@ -420,6 +446,7 @@ _ = app.Services.GetRequiredService<IOptions<StorageQuotaOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageCapacityOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
+_ = app.Services.GetRequiredService<IOptions<TelemetryOptions>>().Value;
 _ = app.Services.GetRequiredService<StoragePathProvider>();
 
 if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordinal))

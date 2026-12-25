@@ -37,6 +37,11 @@ x-filesentry-environment: &filesentry-environment
   StorageMaintenance__Mode: ${FILESENTRY_STORAGE_MAINTENANCE_MODE:-ReportOnly}
   StorageMaintenance__ScanFailedRetentionDays: ${FILESENTRY_SCAN_FAILED_RETENTION_DAYS:-0}
   StorageMaintenance__DeletedRecordRetentionDays: ${FILESENTRY_DELETED_RECORD_RETENTION_DAYS:-0}
+  # Empty means off for the endpoint, and the default for the others.
+  Telemetry__Endpoint: "${FILESENTRY_OTLP_ENDPOINT:-}"
+  Telemetry__Protocol: "${FILESENTRY_OTLP_PROTOCOL:-}"
+  Telemetry__Headers: "${FILESENTRY_OTLP_HEADERS:-}"
+  Telemetry__IntervalSeconds: "${FILESENTRY_OTLP_INTERVAL_SECONDS:-}"
 
 # Third-party images are pinned by exact tag and digest. CI reads them from this file and
 # runs the integration tests on the same digests.

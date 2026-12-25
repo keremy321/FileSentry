@@ -31,6 +31,9 @@ updates:
           - "Microsoft.Bcl.*"
           - "Npgsql*"
           - "dotnet-ef"
+      opentelemetry:
+        patterns:
+          - "OpenTelemetry*"
       test-tooling:
         patterns:
           - "xunit*"
