@@ -382,7 +382,7 @@ released without a scan. For 3 GB, see [servers with less memory](#servers-with-
 - 1 GiB that always stays free (`FILESENTRY_MINIMUM_FREE_BYTES`), and 30 MiB more so that an upload is
   accepted;
 - 20 MiB for each upload in progress;
-- about 5 GB for the container images, signatures, logs, and a small database, and 2 GB for every
+- about 5 GB for the container images, signatures, logs, and a small database, and 3 GB for every
   [million files](#large-installations);
 - backups, if you keep them on the same disk for a short time.
 
@@ -412,7 +412,7 @@ Uploads and scans were measured with files of 100 KB.
 |---|---|---|
 | Size of the database | 28 MiB | 1.9 GiB |
 | Highest memory of PostgreSQL during maintenance | 39 MiB | 160 MiB |
-| Restart of the API until ready | 5 s | 8 s |
+| Restart of the API until ready, before the start was [made faster](performance.md#since-the-storage-identity) | 5 s | 8 s |
 | Storage maintenance, report mode | 2 s | 3 minutes |
 | CPU time of the API and PostgreSQL for it | 5 s | 3.4 minutes |
 | File list, one page of 100 files, first or last pages | 20 ms | 13 to 24 ms |
@@ -451,14 +451,19 @@ Waiting files, with 1 million files in total:
 
 What this means:
 
-- **Disk.** Plan 2 GB for the database per million files, and more if you keep its backups on the same disk.
-- **Total limit.** The first upload after a start of the API waits until all stored files are listed, 76 to 113 seconds here.
-  So does one upload every 10 minutes. If its client or the proxy stops waiting, the upload fails, and the next one starts
-  again from the beginning. **If all timeouts are too short, no upload succeeds.** The example proxy waits 120 seconds. So
-  with several hundred thousand files, watch the time of the first upload, and set all timeouts well above it. If that is
+- **Disk.** Plan 3 GB for the database per million files, and more if you keep its backups on the same disk. The table shows
+  the size of freshly loaded records. Records that were changed several times need more.
+- **Total limit.** After a start of the API, all uploads wait until all stored files are listed: 76 to 113 seconds in five of
+  six measurements, and more than 120 seconds in the other. Later, one upload every 10 minutes waits for a new list. If its
+  client or the proxy stops waiting, the upload fails, and the next one starts
+  again from the beginning. **If all timeouts are too short, no upload succeeds.** The example proxy waits 120 seconds, which
+  is too short for 1 million files, and the C# client 100 seconds. So
+  with several hundred thousand files, watch the time of the first upload, and set `proxy_read_timeout` and the timeouts of all
+  clients (`HttpClient.Timeout` in .NET) well above it. If that is
   not possible, leave the limit off, put the files on a disk of their own, and monitor it.
   `FILESENTRY_MINIMUM_FREE_BYTES` still works then.
-- **File list.** Clients should always send `limit`.
+- **File list.** Clients should always send `limit`. With the C# client, use `ListFilesPageAsync` instead of `ListFilesAsync`. The
+  memory in the table is for one request, and several at once need more. This cannot be turned off.
 - **Maintenance.** Above 1.6 million files in one directory, the check divides its work into more parts. With 2 million files it
   took 14 to 18 minutes, five to six times as long as with 1 million. That is still within the limit of 30 minutes. With many
   more files, one check needs several runs, and the API uses most of a CPU core during that time. Then raise
@@ -470,7 +475,7 @@ The measurements confirm these defaults:
 |---|---|---|
 | `FILESENTRY_MAXIMUM_WAITING_FILES` | 1,000 | The checks cost little even with 10,000 files, so the waiting time and the space decide. [1,000 files](performance.md#backlog-of-1000-files) need 2 to 26 minutes and up to 10 GiB, 10,000 would need ten times as much. A rejected client is asked to try again after 30 seconds, and with small files there is space again within one second |
 | `StorageMaintenance`: limit of a run, pause | 30 and 60 minutes | One run is enough for up to about 2 million files |
-| Metrics: pauses, time limit of a query | 1 and 10 minutes, 5 s | Together less than 0.3% of a CPU core with 1 million files. Only the first count comes close to 5 s. If it is stopped, the values are missing until the next try |
+| Metrics: pauses, time limit of a query | 1 and 10 minutes, 5 s | Together less than 0.3% of a CPU core with 1 million files. The first count comes close to 5 s. With more files or a slower disk it can be stopped. The values are then missing for at least 10 minutes |
 | `FILESENTRY_MINIMUM_FREE_BYTES` | 1 GiB | It does not depend on the number of files |
 
 To repeat the measurements, on a machine that does nothing else:
@@ -483,7 +488,8 @@ scripts/benchmark-large.sh
 scripts/benchmark-large.sh --records 2000000 --steps maintenance
 ```
 
-Not measured: a slow disk, the low-resource profile with this many files, and the retention of deleted records.
+Not measured: a slow disk, the time directly after a restart of the server, when no file is in the cache, the low-resource
+profile with this many files, and the retention of deleted records.
 
 ### Servers with less memory
 

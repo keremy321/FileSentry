@@ -183,6 +183,9 @@ continue_test() {
   projects=("${sides[@]/#/$project-}")
   # shellcheck disable=SC1090
   source <(sed 's/^declare --/declare -g/; s/^declare -A/declare -gA/' "$work_dir/state")
+  # A round that failed starts again, so its first values must not stay.
+  awk -F '\t' -v last="$round" '$2 <= last' "$work_dir/results.tsv" > "$work_dir/results.new"
+  mv "$work_dir/results.new" "$work_dir/results.tsv"
   project_claimed=true
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -410,7 +413,7 @@ measure_requests() {
 measure_rejections() {
   local number
   for ((number = 0; number < 20; number++)); do
-    [[ "$(curl -q --silent --noproxy '*' --output /dev/null --write-out '%{http_code} %header{retry-after} %{time_total}' \
+    [[ "$(curl -q --silent --noproxy '*' --max-time 60 --output /dev/null --write-out '%{http_code} %header{retry-after} %{time_total}' \
       --header "@$work_dir/$1-other.header" --form "file=@$work_dir/files/0.png" "$base_url/api/v1/files")" =~ ^503\ 30\ (.*)$ ]] \
       || fail "A full backlog did not reject the upload."
     record "$1" "$2" "$(jq --null-input "${BASH_REMATCH[1]} * 1000")"
