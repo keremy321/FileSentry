@@ -968,13 +968,18 @@ public sealed class FileScanWorkflowService(
         DateTimeOffset now = timeProvider.GetUtcNow();
         int maximumAttempts = options.Value.MaximumAttempts;
         dbContext.ChangeTracker.Clear();
+        // After MaximumAttempts was lowered, files can have a planned attempt that they may not use
+        // anymore. They lose it at once and are finally failed, like every file without attempts left.
         return await dbContext.FileRecords
             .Where(record => record.Status == FileRecordStatus.ScanFailed
                 && record.NextScanAttemptAtUtc != null
-                && record.NextScanAttemptAtUtc <= now
-                && record.ScanAttemptCount < maximumAttempts)
+                && (record.NextScanAttemptAtUtc <= now || record.ScanAttemptCount >= maximumAttempts))
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(record => record.Status, FileRecordStatus.PendingScan)
+                .SetProperty(
+                    record => record.Status,
+                    record => record.ScanAttemptCount < maximumAttempts
+                        ? FileRecordStatus.PendingScan
+                        : FileRecordStatus.ScanFailed)
                 .SetProperty(record => record.NextScanAttemptAtUtc, (DateTimeOffset?)null)
                 .SetProperty(record => record.UpdatedAtUtc, now),
                 cancellationToken);

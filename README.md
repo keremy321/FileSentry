@@ -338,7 +338,7 @@ many end users may need a higher concurrency limit. Compose forwards
 After an upload was rejected early, the server accepts the rest of its body for about 5 seconds
 and then closes the connection. A client that reads the response only after sending everything,
 as .NET's `HttpClient` does, then reports a connection error (`HttpRequestException`) instead of
-the `408` or `429`.
+the `408`, `429`, or `503`.
 
 **Total limit.** `MaximumTotalBytes` counts:
 
@@ -376,6 +376,37 @@ What these limits do not cover:
   limit for committed files is also enforced in PostgreSQL, but the free-space reserve and
   uploads in progress are not coordinated between processes. The limits per owner are held in
   the process, too.
+
+### Scan backlog
+
+If scanning stops or cannot keep up, uploads are accepted only until too many files wait for a
+result:
+
+| Setting (`ScanBacklog:`) | Default | Range and meaning |
+|---|---|---|
+| `MaximumWaitingFiles` | `1000` | 1..100000 files of all owners together; `0` disables the limit; empty means the default |
+
+Waiting files are those in `PendingScan` or `Scanning`, and `ScanFailed` files for which another
+attempt is planned. A clean file that waits for its move to clean storage is still `Scanning`, so it
+counts too. Compose forwards `FILESENTRY_MAXIMUM_WAITING_FILES`. Unknown or malformed keys fail
+startup.
+
+Above the limit an upload returns `503` ProblemDetails with `SCAN_BACKLOG_FULL` and
+`Retry-After: 30`, normally before its body is read. Uploads in progress count as well, because each
+of them can add a file. The limit is checked again directly before the file is stored, so the
+rejection can also come after the body was received. The upload then leaves no record and no charge.
+Uploads are accepted again as soon as files are finished or deleted. Downloads, lists, and deletes
+keep working.
+
+The check asks PostgreSQL, so it works after a restart. If the number cannot be read, the upload is
+rejected with `500`. An installation that already has more waiting files starts normally, works them
+off, and accepts uploads once it is below the limit. The API logs a warning at most every 10 minutes
+while it rejects uploads for this reason.
+
+If several API processes use one database, give all of them the same limit. Otherwise the highest one
+applies. All owners share the limit, so one busy owner can use it up for the others. See the
+[threat model](docs/threat-model.md). Without the limit, uploads continue until a quota or the disk is
+full, and every new file waits longer.
 
 ### Storage maintenance
 

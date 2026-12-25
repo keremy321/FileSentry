@@ -184,6 +184,32 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
     }
 
     [Fact]
+    public async Task LoweredMaximumAttempts_EndsPlannedRetries_AsFinallyFailed()
+    {
+        Guid fileRecordId = await CreatePendingFileAsync("retry content"u8.ToArray());
+        ScannerWorkerOptions workerOptions = CreateWorkerOptions();
+        using (ProcessorHarness before = CreateHarness(
+            new QueueClamAvClient(ClamAvScanResult.Failed(ScanFailureCode.Timeout, isRetryable: true)),
+            workerOptions: workerOptions))
+        {
+            Assert.True(await before.Processor.ProcessNextAsync(default));
+        }
+
+        Assert.NotNull((await LoadRecordAsync(fileRecordId)).Record.NextScanAttemptAtUtc);
+        workerOptions.MaximumAttempts = 1;
+        using ProcessorHarness after = CreateHarness(new QueueClamAvClient(), workerOptions: workerOptions);
+
+        await after.Processor.PrepareDurableWorkAsync(default);
+
+        (FileRecord record, List<ScanAttempt> attempts) = await LoadRecordAsync(fileRecordId);
+        Assert.Equal(FileRecordStatus.ScanFailed, record.Status);
+        Assert.Null(record.NextScanAttemptAtUtc);
+        Assert.Equal(FileStorageState.Quarantine, record.StorageState);
+        Assert.Single(attempts);
+        Assert.True(File.Exists(Path.Combine(factory.QuarantineRootPath, record.StorageName)));
+    }
+
+    [Fact]
     public async Task ProcessNext_RetryableFailures_UseCappedExponentialBackoff()
     {
         Guid fileRecordId = await CreatePendingFileAsync("backoff content"u8.ToArray());

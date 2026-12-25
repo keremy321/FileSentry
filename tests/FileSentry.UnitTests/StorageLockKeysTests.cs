@@ -45,6 +45,17 @@ public sealed class StorageLockKeysTests
     }
 
     [Fact]
+    public void ScanBacklogKey_IsConstantAndMatchesIndependentDerivation()
+    {
+        long expected = BinaryPrimitives.ReadInt64BigEndian(
+            SHA256.HashData(Encoding.ASCII.GetBytes("FileSentry.ScanBacklog.v1")));
+
+        Assert.Equal(expected, StorageLockKeys.ScanBacklogKey);
+        Assert.NotEqual(StorageLockKeys.TotalCapacityKey, StorageLockKeys.ScanBacklogKey);
+        Assert.NotEqual(StorageLockKeys.MaintenanceRunKey, StorageLockKeys.ScanBacklogKey);
+    }
+
+    [Fact]
     public void GetFileKey_IsDomainSeparatedFromOwnerQuotaKey()
     {
         for (int iteration = 0; iteration < 100; iteration++)

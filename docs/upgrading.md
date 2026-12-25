@@ -31,9 +31,14 @@ These limits are new and apply as soon as the new version starts:
 | `FILESENTRY_DEFAULT_OWNER_QUOTA_BYTES` (`StorageQuota:DefaultOwnerQuotaBytes`) | 1 GiB | Existing files count. Owners above the limit keep their files, but new uploads return `409`. |
 | `FILESENTRY_MAXIMUM_CONCURRENT_UPLOADS_PER_OWNER` (`UploadLimits:MaximumConcurrentPerOwner`) | 5 | Further simultaneous uploads of one owner return `429`. |
 | `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (`UploadLimits:MaximumReceiveSeconds`) | 300 | An upload that takes longer to arrive returns `408`. |
+| `FILESENTRY_MAXIMUM_WAITING_FILES` (`ScanBacklog:MaximumWaitingFiles`) | 1,000 files | Existing files that wait for a scan count. While more are waiting, uploads return `503`, and the API works them off. |
 
-The README explains them under [Storage quotas](../README.md#storage-quotas) and
-[Storage capacity](../README.md#storage-capacity).
+The README explains them under [Storage quotas](../README.md#storage-quotas),
+[Storage capacity](../README.md#storage-capacity), and [Scan backlog](../README.md#scan-backlog).
+
+If you lower `ScannerWorker:MaximumAttempts`, files that already used up the new number of attempts fail
+finally. This is permanent: a higher number later does not plan them again, and failed-scan retention can
+delete them if maintenance runs in `Enforce` mode.
 
 The Docker volumes must be on a filesystem with hard links, such as ext4, XFS, Btrfs, or ZFS. This is
 normal for Docker on Linux. Without hard links, clean files end as `ScanFailed` or keep waiting. If the
@@ -208,6 +213,8 @@ afterwards.
 
 1. Compare `deploy/.env.example` of both versions. New settings are optional and have a default. The
    [limits](#1-check-the-new-limits) in the table above that v1.1.0 already has did not change.
+   New is `FILESENTRY_MAXIMUM_WAITING_FILES`: while more than 1,000 files wait for a scan, uploads return `503`.
+   The text below the table explains what happens if you lower `ScannerWorker:MaximumAttempts`.
 2. Make a backup as described in the [backup and restore guide](backup-restore.md#back-up), but do not
    start the API again in step 4. Save `deploy/.env` too. **Do not continue without this backup.** It is
    the only supported way back to v1.1.0.

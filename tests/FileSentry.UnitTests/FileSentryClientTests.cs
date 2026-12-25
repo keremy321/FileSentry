@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using FileSentry.Client;
@@ -259,6 +260,34 @@ public sealed class FileSentryClientTests
         Assert.Contains("[REDACTED]", exception.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain(ApiKey, exception.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(ApiKey, exception.Detail, StringComparison.Ordinal);
+    }
+
+    // A code that this version of the client does not know, on an upload with Retry-After.
+    [Fact]
+    public async Task ServiceUnavailableWithUnknownCode_IsReportedClearly()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            HttpResponseMessage response = JsonResponse(
+                HttpStatusCode.ServiceUnavailable,
+                """
+                {"title":"Scan backlog full","status":503,"detail":"Too many files are waiting for a scan. Try again later.","code":"SCAN_BACKLOG_FULL"}
+                """);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
+            return Task.FromResult(response);
+        });
+        using HttpClient httpClient = new(handler);
+        using var client = CreateClient(httpClient);
+        using var content = new MemoryStream([1, 2, 3]);
+
+        FileSentryApiException exception = await Assert.ThrowsAsync<FileSentryApiException>(
+            () => client.UploadAsync(content, "document.pdf"));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, exception.StatusCode);
+        Assert.Equal(503, exception.ProblemStatus);
+        Assert.Equal("SCAN_BACKLOG_FULL", exception.Code);
+        Assert.Equal("Scan backlog full", exception.Title);
+        Assert.Equal("Too many files are waiting for a scan. Try again later.", exception.Detail);
     }
 
     [Theory]
