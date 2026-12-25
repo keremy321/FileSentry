@@ -13,6 +13,15 @@ internal static class MetricAllowList
     public static IReadOnlyList<AllowedMetric> Metrics { get; } =
     [
         // Uploads and storage space
+        new(FileSentryMeter.Name, "filesentry.uploads", "filesentry.upload.outcome"),
+        new(FileSentryMeter.Name, "filesentry.upload.duration"),
+        new(FileSentryMeter.Name, "filesentry.upload.step.duration", "filesentry.upload.step"),
+        new(FileSentryMeter.Name, "filesentry.upload.size"),
+        new(FileSentryMeter.Name, "filesentry.upload.active"),
+        new(FileSentryMeter.Name, "filesentry.storage.free", "filesentry.storage.area"),
+        new(FileSentryMeter.Name, "filesentry.storage.reserved", "filesentry.storage.area"),
+        new(FileSentryMeter.Name, "filesentry.storage.free.minimum"),
+        new(FileSentryMeter.Name, "filesentry.storage.readable", "filesentry.storage.area"),
 
         // Scanning and workers
 

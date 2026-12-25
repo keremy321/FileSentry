@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using Microsoft.AspNetCore.Connections;
 
 namespace FileSentry.Api.Application.Files;
 
@@ -9,6 +10,9 @@ namespace FileSentry.Api.Application.Files;
 // before the client has received the response. Ending the pending read avoids that.
 public sealed class CancelableBodyStream(PipeReader body) : Stream
 {
+    // True if the client went away before the body was complete. Only the metrics use it.
+    public bool ConnectionLost { get; private set; }
+
     public override bool CanRead => true;
 
     public override bool CanSeek => false;
@@ -29,11 +33,19 @@ public sealed class CancelableBodyStream(PipeReader body) : Stream
     {
         cancellationToken.ThrowIfCancellationRequested();
         ReadResult result;
-        await using (cancellationToken.UnsafeRegister(
-            static reader => ((PipeReader)reader!).CancelPendingRead(),
-            body))
+        try
         {
-            result = await body.ReadAsync(CancellationToken.None);
+            await using (cancellationToken.UnsafeRegister(
+                static reader => ((PipeReader)reader!).CancelPendingRead(),
+                body))
+            {
+                result = await body.ReadAsync(CancellationToken.None);
+            }
+        }
+        catch (Exception exception) when (IsConnectionLoss(exception))
+        {
+            ConnectionLost = true;
+            throw;
         }
 
         ReadOnlySequence<byte> available = result.Buffer;
@@ -71,4 +83,10 @@ public sealed class CancelableBodyStream(PipeReader body) : Stream
 
     public override void Write(byte[] buffer, int offset, int count) =>
         throw new NotSupportedException();
+
+    // Kestrel cancels the request only a moment after this exception. It has no type or status of its own
+    // for a body that ends too early, so only the message tells it from an invalid body.
+    private static bool IsConnectionLoss(Exception exception) =>
+        exception is ConnectionResetException or ConnectionAbortedException
+            or BadHttpRequestException { Message: "Unexpected end of request content." };
 }

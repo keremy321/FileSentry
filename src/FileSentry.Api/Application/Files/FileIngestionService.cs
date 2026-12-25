@@ -36,7 +36,8 @@ public sealed class FileIngestionService(
     IOptions<UploadLimitOptions> uploadLimits,
     TimeProvider timeProvider,
     ILogger<FileIngestionService> logger,
-    StorageDisk? storageDisk = null)
+    StorageDisk? storageDisk = null,
+    UploadMeasurement? measurement = null)
 {
     public const long MaximumFileSizeBytes = 10 * 1024 * 1024;
     public const string ConcurrencyLimitedCode = "UPLOAD_CONCURRENCY_LIMITED";
@@ -79,6 +80,7 @@ public sealed class FileIngestionService(
 
         try
         {
+            measurement?.Enter(UploadStep.Receive);
             UploadedTempFile uploadedFile = await ReceiveBodyAsync(
                 requestBody,
                 requestContentType,
@@ -87,6 +89,7 @@ public sealed class FileIngestionService(
                 cancellationToken);
             reservation.ShrinkToFileSize(uploadedFile.SizeBytes);
 
+            measurement?.Enter(UploadStep.Validate);
             FileFormatValidationResult validation = await formatValidator.ValidateAsync(
                 tempUpload.Content,
                 cancellationToken);
@@ -115,6 +118,7 @@ public sealed class FileIngestionService(
 
             // Writing and flushing the bytes can take long, so it happens before any database lock
             // is taken. No file has the generated name yet.
+            measurement?.Enter(UploadStep.Store);
             retainedBytes = record.SizeBytes;
             storedUpload = new StoredUpload(
                 storagePaths.GetQuarantinePath(storageName),
@@ -124,6 +128,7 @@ public sealed class FileIngestionService(
                 storageDisk ?? StorageDisk.Default);
             await storedUpload.PrepareAsync(cancellationToken);
 
+            measurement?.Enter(UploadStep.Commit);
             await using IDbContextTransaction transaction =
                 await dbContext.Database.BeginTransactionAsync(
                     IsolationLevel.ReadCommitted,
@@ -150,7 +155,9 @@ public sealed class FileIngestionService(
             // The bytes and their name must be on disk before the record can be committed. Only the
             // flush of the directory has to happen under the locks, because the name may exist
             // only while the file lock is held.
+            measurement?.Enter(UploadStep.Store);
             await storedUpload.PublishAsync(cancellationToken);
+            measurement?.Enter(UploadStep.Commit);
             TryReleaseTempFile(tempUpload);
             auditWriter.Add(
                 AuditEventType.UploadAccepted,
@@ -192,6 +199,7 @@ public sealed class FileIngestionService(
                     correlationId);
             }
 
+            measurement?.Enter(null);
             scanWakeUp.Set();
             logger.LogInformation(
                 "File {FileRecordId} was accepted for owner {ActorUserId} in state {NewStatus}. CorrelationId={CorrelationId}",
@@ -242,6 +250,7 @@ public sealed class FileIngestionService(
             {
                 // If the row did commit, the bytes count twice until the next measurement.
                 capacityService.RecordUnchargedBytes(retainedBytes);
+                measurement?.End(UploadOutcome.CommitUnknown);
             }
 
             // Released after the removals, which compare the entries with these open files. Before
