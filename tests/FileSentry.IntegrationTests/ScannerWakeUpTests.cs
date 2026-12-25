@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
@@ -252,6 +253,33 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
         Assert.Equal(FileStorageState.Deleted, (await _context.LoadRecordAsync(record.Id))!.StorageState);
     }
 
+    [Fact]
+    public async Task InfectedBytesThatCannotBeDeleted_AreTriedAgainAfterOneSecond()
+    {
+        await StartAsync();
+        FileRecord file = await _context.InsertWaitingAsync("infected");
+        string path = _context.QuarantinePath(file.Id);
+        _clamd.Answer = _ =>
+        {
+            // A directory in its place cannot be deleted as a file. The scan has already read the bytes.
+            File.Delete(path);
+            Directory.CreateDirectory(path);
+            return "stream: Test FOUND";
+        };
+        await StepAsync(() => _host.Services.GetRequiredService<ScanWakeUpSignal>().Set());
+        FileRecord infected = (await _context.LoadRecordAsync(file.Id))!;
+        Assert.Equal(FileRecordStatus.Infected, infected.Status);
+        Assert.Equal(FileStorageState.Quarantine, infected.StorageState);
+        Directory.Delete(path);
+        await File.WriteAllTextAsync(path, "infected");
+
+        await RunForAsync(TimeSpan.FromSeconds(1));
+
+        Assert.False(File.Exists(path));
+        Assert.Equal(FileStorageState.Deleted, (await _context.LoadRecordAsync(file.Id))!.StorageState);
+        Assert.Single(_clamd.Scans);
+    }
+
     // Lowering the number of attempts needs a restart, and must take effect before the planned time.
     [Fact]
     public async Task PlannedAttemptThatIsNotAllowedAnymore_EndsAtTheStart()
@@ -292,6 +320,79 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
 
         Assert.Equal(FileRecordStatus.Clean, await GetStatusAsync(fileId));
         Assert.Equal(FileRecordStatus.Clean, await GetStatusAsync(second));
+    }
+
+    // The result of ClamAV is stored, but the file is not finished.
+    [Fact]
+    public async Task ErrorAfterTheScan_IsFinishedAfterOneSecond_WithoutAnotherScan()
+    {
+        await StartAsync();
+        FileRecord file = await _context.InsertWaitingAsync("clean");
+        _clamd.Answer = _ =>
+        {
+            _commands.FailOnce = "INSERT INTO \"AuditEvents\"";
+            return "stream: OK";
+        };
+        await StepAsync(() => _host.Services.GetRequiredService<ScanWakeUpSignal>().Set());
+        Assert.Null(_commands.FailOnce);
+        Assert.Equal(FileRecordStatus.Scanning, await GetStatusAsync(file.Id));
+
+        await RunForAsync(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(FileRecordStatus.Clean, await GetStatusAsync(file.Id));
+        Assert.Equal(1, await _context.CountScanAttemptsAsync(file.Id));
+        Assert.Single(_clamd.Scans);
+    }
+
+    // It runs at every look, so it must not become slower with the number of finished files.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QueryForDueWork_UsesTheExistingIndexes(bool withStatistics)
+    {
+        const int Finished = 20_000;
+        const int Infected = 2_000;
+        await using DatabaseSession session = await _context.OpenSessionAsync();
+        // Statistics of empty tables are as wrong as they can be.
+        await session.ExecuteAsync("""VACUUM ANALYZE "FileRecords", "ScanAttempts";""");
+        await StartAsync();
+        string query = "EXPLAIN (ANALYZE, FORMAT JSON) " + _commands.QueryForDueWork!;
+        await session.ExecuteAsync(
+            """
+            WITH files AS (
+                INSERT INTO "FileRecords" ("Id", "OwnerId", "OriginalFileName", "StorageName", "StorageState",
+                    "SizeBytes", "Sha256", "DetectedMediaType", "Status", "ScanAttemptCount", "ScanCompletedAtUtc",
+                    "ScanningStartedAtUtc", "ActiveScanAttemptId", "NextScanAttemptAtUtc", "CreatedAtUtc")
+                SELECT id, @owner, 'seed.pdf', replace(id::text, '-', '') || '.bin',
+                    CASE status WHEN 'Clean' THEN 'Clean' WHEN 'Infected' THEN 'Deleted' ELSE 'Quarantine' END,
+                    16, repeat('0', 64), 'application/pdf', status, 1, now(),
+                    CASE status WHEN 'Scanning' THEN now() END,
+                    CASE status WHEN 'Scanning' THEN id END,
+                    CASE WHEN planned THEN now() + interval '1 hour' END, now()
+                FROM (SELECT gen_random_uuid() AS id,
+                          CASE WHEN n <= @finished - @infected THEN 'Clean'
+                               WHEN n <= @finished THEN 'Infected'
+                               WHEN n <= @finished + 1000 THEN 'ScanFailed'
+                               ELSE 'Scanning' END AS status,
+                          n > @finished AND n <= @finished + 100 AS planned
+                      FROM generate_series(1, @finished + 1010) AS n) AS seeds
+                RETURNING "Id")
+            INSERT INTO "ScanAttempts" ("Id", "FileRecordId", "AttemptNumber", "StartedAtUtc", "Result", "IsRetryable")
+            SELECT "Id", "Id", 1, now(), 'InProgress', false FROM files
+            """,
+            ("owner", await _context.CreateOwnerAsync()),
+            ("finished", Finished),
+            ("infected", Infected));
+        if (withStatistics)
+        {
+            await session.ExecuteAsync("""ANALYZE "FileRecords", "ScanAttempts";""");
+        }
+
+        string plan = await session.ScalarAsync<string>(query, ("p0", TimeSpan.FromSeconds(120)));
+
+        Assert.DoesNotContain("Seq Scan", plan, StringComparison.Ordinal);
+        // The infected files, 10 scans with their attempts, and the first planned attempt.
+        Assert.InRange(CountRowsRead(plan), Infected, Infected + 30);
     }
 
     [Fact]
@@ -481,6 +582,31 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
         }
     }
 
+    private static int CountRowsRead(string plan)
+    {
+        using JsonDocument document = JsonDocument.Parse(plan);
+        return Count(document.RootElement[0].GetProperty("Plan"));
+
+        static int Count(JsonElement node)
+        {
+            double rows = 0;
+            if (node.TryGetProperty("Relation Name", out _))
+            {
+                rows = node.GetProperty("Actual Rows").GetDouble();
+                foreach (string removed in new[] { "Rows Removed by Filter", "Rows Removed by Index Recheck" })
+                {
+                    rows += node.TryGetProperty(removed, out JsonElement count) ? count.GetDouble() : 0;
+                }
+
+                rows *= node.GetProperty("Actual Loops").GetDouble();
+            }
+
+            return (int)rows + (node.TryGetProperty("Plans", out JsonElement children)
+                ? children.EnumerateArray().Sum(Count)
+                : 0);
+        }
+    }
+
     // A file that another process claimed, and whose scan it may have completed as clean.
     private async Task<FileRecord> InsertClaimedAsync(TimeSpan age, bool completed)
     {
@@ -523,6 +649,9 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
 
         // The next command with this text fails.
         public string? FailOnce { get; set; }
+
+        // As it was sent last.
+        public string? QueryForDueWork { get; private set; }
 
         // Runs once, after the worker looked for a file and found none.
         public Func<Task>? AfterNothingFound { get; set; }
@@ -579,6 +708,11 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
             }
 
             Interlocked.Increment(ref _count);
+            if (command.CommandText.Contains("SELECT LEAST(", StringComparison.Ordinal))
+            {
+                QueryForDueWork = command.CommandText;
+            }
+
             if (FailOnce is string text && command.CommandText.Contains(text, StringComparison.Ordinal))
             {
                 FailOnce = null;

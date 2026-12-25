@@ -14,8 +14,8 @@ public sealed class FileScanProcessor(
     IOptions<ClamAvOptions> clamAvOptions,
     ILogger<FileScanProcessor> logger)
 {
-    // True if the last claimed file is not finished: another attempt is planned, or its result or its
-    // promotion waits. GetNextDueTimeAsync did not know about it yet.
+    // True if the last claimed file is not finished: another attempt is planned, its result or its
+    // promotion waits, or its infected bytes remain. GetNextDueTimeAsync did not know about it yet.
     public bool LeftWork { get; private set; }
 
     public Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken) =>
@@ -129,7 +129,7 @@ public sealed class FileScanProcessor(
         }
 
         LeftWork = !await workflow.CompleteAndFinalizeAsync(job, result, cancellationToken)
-            || workflow.PlannedAnotherAttempt;
+            || workflow.FinalizedFileNeedsWork;
         return true;
     }
 

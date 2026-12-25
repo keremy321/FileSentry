@@ -171,7 +171,7 @@ file or change its result; it can only delay it.
 - **Planned work.** One query returns the earliest time of a planned retry, a waiting promotion, and a scan that
   counts as interrupted. The worker waits until then. The recovery itself, with one query for each kind of
   work, only runs if something is due, and once at the start. It does not run before every file. If a file of
-  this process fails or has to wait, the time is read again at once.
+  this process fails, has to wait, or leaves infected bytes, the time is read again at once.
 - **Without a notice** the worker looks after `ScannerWorker:PollingIntervalMilliseconds`, 10 seconds by default.
   This is the longest delay if a signal is lost, if another process stored the file and its worker does not run,
   if a restored backup or a changed clock brings work, or if the row of a waiting file was locked. After a
