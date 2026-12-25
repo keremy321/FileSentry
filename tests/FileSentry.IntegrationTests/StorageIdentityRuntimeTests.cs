@@ -4,7 +4,9 @@ using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Storage;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using static FileSentry.IntegrationTests.StorageMaintenanceTestContext;
 
 namespace FileSentry.IntegrationTests;
@@ -151,6 +153,161 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
         Assert.All(removable, path => Assert.False(File.Exists(path)));
     }
 
+    // The volume is replaced directly after the first check, so the bytes go to the wrong one, or between
+    // the write and the commit, so they stay in the old one without a record.
+    [Theory]
+    [InlineData("quarantine", true)]
+    [InlineData("quarantine", false)]
+    [InlineData("clean", true)]
+    [InlineData("clean", false)]
+    public async Task Upload_IsNotAccepted_IfTheVolumeIsReplacedMeanwhile(string area, bool beforeTheWrite)
+    {
+        using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
+        using HttpClient client = _context.CreateClient(host);
+        Guid owner = await _context.CreateOwnerAsync();
+        SwappedVolume? swapped = null;
+        gate().Checks = 0;
+        if (beforeTheWrite)
+        {
+            gate().AfterCheck = () => swapped ??= new SwappedVolume(factory, area);
+        }
+        else
+        {
+            gate().BeforeCheck = () => swapped ??= gate().Checks == 2 ? new SwappedVolume(factory, area) : null;
+        }
+
+        await AssertStoppedAsync(await _context.UploadAsync(client, owner, SizedPdf(4096)));
+
+        Assert.NotNull(swapped);
+        swapped.AssertUnchangedAndRestore();
+        gate().AfterCheck = null;
+        gate().BeforeCheck = null;
+        Assert.Equal(0, await _context.GetChargedBytesAsync(owner));
+        Assert.Empty(ListNames(factory.TempRootPath));
+        // Without a record, these bytes are never served, and maintenance removes them.
+        Assert.True(ListNames(factory.QuarantineRootPath).Count() <= (beforeTheWrite ? 0 : 1));
+        Assert.Equal(
+            HttpStatusCode.Accepted,
+            (await _context.UploadAsync(client, owner, SizedPdf(4096))).StatusCode);
+    }
+
+    // In the wrong volume the file looks missing, which would be a final result.
+    [Theory]
+    [InlineData("quarantine")]
+    [InlineData("clean")]
+    public async Task Scan_GivesTheClaimBack_IfTheVolumeIsReplacedMeanwhile(string area)
+    {
+        using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
+        FileRecord waiting = await _context.InsertWaitingAsync("waiting");
+        SwappedVolume? swapped = null;
+        gate().Checks = 0;
+        gate().AfterCheck = () => swapped ??= new SwappedVolume(factory, area);
+
+        Assert.False(await ProcessNextAsync(host));
+
+        Assert.NotNull(swapped);
+        Assert.Equal(2, gate().Checks);
+        swapped.AssertUnchangedAndRestore();
+        gate().AfterCheck = null;
+        FileRecord released = (await _context.LoadRecordAsync(waiting.Id))!;
+        Assert.Equal(FileRecordStatus.PendingScan, released.Status);
+        Assert.Equal(0, released.ScanAttemptCount);
+        Assert.True(File.Exists(_context.QuarantinePath(waiting.Id)));
+    }
+
+    // One run for each check that a complete run makes. Nothing may change after the volume was replaced,
+    // also not in a volume that has files with the same names.
+    [Theory]
+    [InlineData("temp")]
+    [InlineData("quarantine")]
+    [InlineData("clean")]
+    public async Task Maintenance_StopsAtTheNextCheck_IfTheVolumeIsReplacedMeanwhile(string area)
+    {
+        using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
+        WriteRemovableFiles();
+        gate().Checks = 0;
+        Assert.Equal(
+            StorageMaintenanceOutcome.Complete,
+            (await _context.EnforceAsync(services: host.Services)).Outcome);
+        int checks = gate().Checks;
+        Assert.True(checks > 10, $"A run made only {checks} checks.");
+
+        for (int check = 1; check <= checks; check++)
+        {
+            WriteRemovableFiles();
+            SwappedVolume? swapped = null;
+            string? before = null;
+            gate().Checks = 0;
+            gate().BeforeCheck = () =>
+            {
+                if (gate().Checks == check)
+                {
+                    swapped = new SwappedVolume(factory, area);
+                    before = SnapshotFiles();
+                }
+            };
+
+            StorageMaintenanceReport report = await _context.EnforceAsync(services: host.Services);
+
+            gate().BeforeCheck = null;
+            Assert.NotNull(swapped);
+            Assert.NotEqual(StorageMaintenanceOutcome.Complete, report.Outcome);
+            Assert.Equal(before, SnapshotFiles());
+            swapped.AssertUnchangedAndRestore();
+        }
+
+        Assert.Equal(
+            StorageMaintenanceOutcome.Complete,
+            (await _context.EnforceAsync(services: host.Services)).Outcome);
+    }
+
+    // Every request asks, so a lasting problem must not fill the log, and it must not become silent either.
+    [Fact]
+    public async Task LastingProblem_IsLoggedAgainOnlyAfterAnInterval_AndItsEndOnce()
+    {
+        var time = new SteppedTime();
+        var log = new List<(LogLevel Level, string Message)>();
+        var gate = new StorageIdentityGate(
+            factory.Services.GetRequiredService<StoragePathProvider>(),
+            new RepeatedWarningFilter(time),
+            new ListLogger(log));
+        string marker = await File.ReadAllTextAsync(Path.Combine(factory.CleanRootPath, StorageMarker.FileName));
+        gate.Open(Guid.Parse(marker.Trim().Split(' ')[^1]));
+        await using (await BreakAsync("clean", "missing"))
+        {
+            for (int request = 0; request < 50; request++)
+            {
+                Assert.False(gate.IsVerified());
+            }
+
+            (LogLevel _, string message) = Assert.Single(log, entry => entry.Level == LogLevel.Critical);
+            Assert.StartsWith("Storage is not verified", message, StringComparison.Ordinal);
+            Assert.DoesNotContain(factory.StorageRootPath, message, StringComparison.Ordinal);
+
+            time.Now += RepeatedWarningFilter.Interval;
+            Assert.False(gate.IsVerified());
+            Assert.Equal(2, log.Count(entry => entry.Level == LogLevel.Critical));
+        }
+
+        Assert.True(gate.IsVerified());
+        Assert.True(gate.IsVerified());
+        Assert.Single(log, entry => entry.Level == LogLevel.Information);
+    }
+
+    private void WriteRemovableFiles()
+    {
+        for (int index = 0; index < 3; index++)
+        {
+            WriteFile(_context.NewTempPath(), 4, Old);
+            WriteFile(_context.QuarantinePath(Guid.NewGuid()), 4, Old);
+            WriteFile(_context.CleanPath(Guid.NewGuid()), 4, Old);
+        }
+    }
+
+    private string SnapshotFiles() => string.Join('\n', Directory
+        .GetFiles(factory.StorageRootPath, "*", SearchOption.AllDirectories)
+        .Order(StringComparer.Ordinal));
+
     private static long CountFindings(StorageMaintenanceReport report) =>
         Enum.GetValues<StorageFinding>().Sum(finding => report.Detected(finding));
 
@@ -185,9 +342,9 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
         return await scope.ServiceProvider.GetRequiredService<FileScanProcessor>().PrepareDurableWorkAsync(default);
     }
 
-    private async Task<bool> ProcessNextAsync()
+    private async Task<bool> ProcessNextAsync(WebApplicationFactory<Program>? host = null)
     {
-        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        await using AsyncServiceScope scope = (host ?? factory).Services.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<FileScanProcessor>().ProcessNextAsync(default);
     }
 
@@ -223,5 +380,58 @@ public sealed class StorageIdentityRuntimeTests(AuthenticationApiFactory factory
     private sealed class Repair(string marker, byte[] content) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync() => await File.WriteAllBytesAsync(marker, content);
+    }
+
+    // Another volume in the place of an area: with the marker of another installation, and with files of
+    // the same names but other content.
+    private sealed class SwappedVolume
+    {
+        private readonly string _path;
+        private readonly string _aside;
+        private readonly string[] _names;
+
+        public SwappedVolume(AuthenticationApiFactory factory, string area)
+        {
+            _path = Path.Combine(factory.StorageRootPath, area);
+            _aside = _path + "-aside";
+            Directory.Move(_path, _aside);
+            Directory.CreateDirectory(_path);
+            _names = [.. StoredFiles(_aside).Select(file => Path.GetFileName(file)!)];
+            foreach (string name in _names)
+            {
+                WriteFile(Path.Combine(_path, name), 7, Old);
+            }
+
+            File.WriteAllText(
+                Path.Combine(_path, StorageMarker.FileName), $"filesentry-storage 1 {area} {Guid.NewGuid():N}\n");
+        }
+
+        public void AssertUnchangedAndRestore()
+        {
+            Assert.Equal(
+                _names.Order(StringComparer.Ordinal),
+                StoredFiles(_path).Select(file => Path.GetFileName(file)!).Order(StringComparer.Ordinal));
+            Assert.All(StoredFiles(_path), file => Assert.Equal(7, new FileInfo(file).Length));
+            Directory.Delete(_path, recursive: true);
+            Directory.Move(_aside, _path);
+        }
+    }
+
+    private sealed class SteppedTime : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class ListLogger(List<(LogLevel Level, string Message)> entries) : ILogger<StorageIdentityGate>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            entries.Add((logLevel, formatter(state, exception)));
     }
 }

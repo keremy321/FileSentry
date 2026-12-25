@@ -615,7 +615,8 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
     // ------------------------------------------------------------------ one directory for both areas
 
     // The file in clean storage is then the original itself, and removing it would lose the file.
-    // The areas become one only after the start, because the API does not start with such storage.
+    // The areas become one only after the start, because the API does not start with such storage. The gate
+    // is bypassed, as if this happened directly after its check. See the next test for the gate itself.
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
@@ -630,7 +631,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
 
         TryUseFilesystems(two: false);
         FileRecord record = await InsertScannedCleanAsync();
-        using WebApplicationFactory<Program> host = CreateHost();
+        using WebApplicationFactory<Program> host = CreateHost(out Func<ControlledStorageGate> gate);
         _ = host.Services;
         if (afterAFailedFlush)
         {
@@ -643,6 +644,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         }
 
         LinkAreas(cleanIsTheLink);
+        gate().IsBypassed = true;
         File.WriteAllBytes(QuarantinePath(record), _content);
         string original = await InodeAsync(QuarantinePath(record));
 
@@ -653,6 +655,30 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         // Not even a copy with the same content took its place.
         Assert.Equal(original, await InodeAsync(QuarantinePath(record)));
         Assert.Empty(LengthOf(TemporaryPath(record)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AreasThatBecomeOneDirectory_StopThePromotion_AndTheFileWaits(bool cleanIsTheLink)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        using WebApplicationFactory<Program> host = CreateHost();
+        _ = host.Services;
+        LinkAreas(cleanIsTheLink);
+        File.WriteAllBytes(QuarantinePath(record), _content);
+        string before = DescribeStorage();
+
+        Assert.Equal(0, await PrepareAsync(host));
+
+        Assert.Equal(before, DescribeStorage());
+        await AssertUnfinishedAsync(host, record);
     }
 
     // Clean storage changes after its file was verified, which was the original itself or a real
@@ -673,12 +699,15 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Directory.CreateDirectory(replacement);
         byte[] other = RandomNumberGenerator.GetBytes(Size);
         File.WriteAllBytes(Path.Combine(replacement, record.StorageName), other);
-        using WebApplicationFactory<Program> host = CreateHost();
+        using WebApplicationFactory<Program> host = CreateHost(out Func<ControlledStorageGate> gate);
         _ = host.Services;
         if (oneDirectoryBefore)
         {
             LinkAreas(cleanIsTheLink: true);
         }
+
+        // As if everything happened directly after a check. The next test has the gate itself.
+        gate().IsBypassed = true;
 
         File.WriteAllBytes(QuarantinePath(record), _content);
 
@@ -695,6 +724,44 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         await AssertFailedAsync(host, record);
         Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
         Assert.Equal(other, File.ReadAllBytes(CleanPath(record)));
+    }
+
+    [Fact]
+    public async Task CleanStorageReplacedByOtherStorage_KeepsTheOriginal_AndTheFileWaits()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        TryUseFilesystems(two: false);
+        FileRecord record = await InsertScannedCleanAsync();
+        string replacement = Path.Combine(_root, "replacement");
+        Directory.CreateDirectory(replacement);
+        byte[] other = RandomNumberGenerator.GetBytes(Size);
+        File.WriteAllBytes(Path.Combine(replacement, record.StorageName), other);
+        using WebApplicationFactory<Program> host = CreateHost();
+        _ = host.Services;
+        File.WriteAllBytes(QuarantinePath(record), _content);
+
+        Assert.Equal(0, await PrepareAsync(host, step =>
+        {
+            if (step == RemovingOriginal)
+            {
+                Directory.Move(CleanRoot, Path.Combine(_root, "before"));
+                Directory.Move(replacement, CleanRoot);
+            }
+        }));
+
+        await AssertUnfinishedAsync(host, record);
+        Assert.Equal(_content, File.ReadAllBytes(QuarantinePath(record)));
+        Assert.Equal(other, File.ReadAllBytes(CleanPath(record)));
+
+        Directory.Delete(CleanRoot, recursive: true);
+        Directory.Move(Path.Combine(_root, "before"), CleanRoot);
+        _time.Now += TimeSpan.FromHours(1);
+        Assert.Equal(1, await PrepareAsync(host));
+        await AssertPromotedAsync(host, record);
     }
 
     [Theory]
@@ -2081,9 +2148,13 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         (string link, string target) = cleanIsTheLink
             ? (CleanRoot, QuarantineRoot)
             : (QuarantineRoot, CleanRoot);
+        File.Delete(Path.Combine(link, StorageMarker.FileName));
         Directory.Delete(link);
         Directory.CreateSymbolicLink(link, target);
     }
+
+    private WebApplicationFactory<Program> CreateHost(out Func<ControlledStorageGate> gate) =>
+        WithControlledGate(CreateHost(), out gate);
 
     private WebApplicationFactory<Program> CreateHost(params IInterceptor[] interceptors)
     {

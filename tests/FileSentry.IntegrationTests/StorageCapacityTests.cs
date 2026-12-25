@@ -664,7 +664,8 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
             maximumTotalBytes: 100 * MiB);
         using HttpClient client = _context.CreateClient(host);
         Guid ownerId = await _context.CreateOwnerAsync();
-        SetDirectoryMode(factory.CleanRootPath, UnixFileMode.None);
+        // The area cannot be listed, but its marker can still be opened.
+        SetDirectoryMode(factory.CleanRootPath, UnixFileMode.UserExecute);
         try
         {
             await AssertCapacityProblemAsync(

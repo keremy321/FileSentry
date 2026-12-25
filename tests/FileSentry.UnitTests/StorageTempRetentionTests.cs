@@ -148,7 +148,10 @@ public sealed class StorageTempRetentionTests : IDisposable
             new StorageMaintenanceCheck(),
             new StorageMaintenanceOptions { MaximumActionsPerPass = limit },
             _paths,
-            new StorageIdentityGate(_paths, NullLogger<StorageIdentityGate>.Instance),
+            new StorageIdentityGate(
+                _paths,
+                new RepeatedWarningFilter(TimeProvider.System),
+                NullLogger<StorageIdentityGate>.Instance),
             TimeProvider.System,
             NullLogger.Instance);
 

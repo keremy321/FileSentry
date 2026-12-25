@@ -359,6 +359,7 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
     [InlineData("failed", false)]
     [InlineData("stopped", false)]
     [InlineData("unverifiable", false)]
+    [InlineData("other storage", false)]
     [InlineData("skipped", true)]
     public async Task AnInterruptedCheck_StartsAgain_UnlessTheRunOnlyWaited(string interruption, bool continues)
     {
@@ -394,15 +395,29 @@ public sealed partial class StorageMaintenanceTimeLimitTests(AuthenticationApiFa
                     StorageMaintenanceMode.Enforce, OneMinute, host.Services, stopping.Token));
                 interrupt = false;
                 break;
-            case "unverifiable":
+            case "unverifiable" or "other storage":
                 string moved = factory.CleanRootPath + "-moved";
                 Directory.Move(factory.CleanRootPath, moved);
+                bool isLink = interruption == "unverifiable";
+                if (isLink)
+                {
+                    // The marker is still found, but an area that is a link is not trusted.
+                    Directory.CreateSymbolicLink(factory.CleanRootPath, moved);
+                }
+
                 try
                 {
-                    Assert.Equal(StorageMaintenanceOutcome.Incomplete, (await RunOnceAsync(host, 1)).Outcome);
+                    Assert.Equal(
+                        isLink ? StorageMaintenanceOutcome.Incomplete : StorageMaintenanceOutcome.Skipped,
+                        (await RunOnceAsync(host, 1)).Outcome);
                 }
                 finally
                 {
+                    if (isLink)
+                    {
+                        Directory.Delete(factory.CleanRootPath);
+                    }
+
                     Directory.Move(moved, factory.CleanRootPath);
                 }
 

@@ -117,6 +117,37 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
         Assert.NotNull(lastComplete);
         clock.Offset = TimeSpan.FromHours(1);
 
+        // The marker is still found through the link, but an area that is a link is not trusted.
+        string moved = factory.CleanRootPath + "-moved";
+        Directory.Move(factory.CleanRootPath, moved);
+        Directory.CreateSymbolicLink(factory.CleanRootPath, moved);
+        try
+        {
+            await _context.EnforceAsync(services: host.Services);
+        }
+        finally
+        {
+            Directory.Delete(factory.CleanRootPath);
+            Directory.Move(moved, factory.CleanRootPath);
+        }
+
+        Assert.Equal(["enforce complete", "enforce incomplete"], metrics.Runs);
+        Assert.Equal(new Dictionary<string, long> { ["unverifiable_root"] = 1 }, metrics.ReadFindings());
+        Assert.Equal(lastComplete, metrics.ReadLastComplete());
+    }
+
+    [Fact]
+    public async Task StorageThatIsNotVerified_SkipsTheRun()
+    {
+        var clock = new AdjustableTimeProvider();
+        using WebApplicationFactory<Program> host = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(clock)));
+        using var metrics = new Recorder(host);
+        await _context.EnforceAsync(services: host.Services);
+        long? lastComplete = metrics.ReadLastComplete();
+        var findings = metrics.ReadFindings();
+        clock.Offset = TimeSpan.FromHours(1);
+
         string moved = factory.CleanRootPath + "-moved";
         Directory.Move(factory.CleanRootPath, moved);
         try
@@ -128,8 +159,10 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
             Directory.Move(moved, factory.CleanRootPath);
         }
 
-        Assert.Equal(["enforce complete", "enforce incomplete"], metrics.Runs);
-        Assert.Equal(new Dictionary<string, long> { ["unverifiable_root"] = 1 }, metrics.ReadFindings());
+        Assert.Equal(["enforce complete", "enforce skipped"], metrics.Runs);
+        // A skipped run found nothing and does not replace what the last run found.
+        Assert.NotEmpty(findings);
+        Assert.Equal(findings, metrics.ReadFindings());
         Assert.Equal(lastComplete, metrics.ReadLastComplete());
     }
 

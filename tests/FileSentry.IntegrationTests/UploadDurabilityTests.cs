@@ -284,7 +284,8 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
     // After a failed flush the upload is rejected, and the leftover is counted as well.
     [Theory]
     [InlineData(Unwritable, FlushDirectory, HttpStatusCode.Accepted)]
-    [InlineData(Unsearchable, FlushDirectory, HttpStatusCode.Accepted)]
+    // The marker of temp storage cannot be read any more, so the upload is not accepted.
+    [InlineData(Unsearchable, FlushDirectory, HttpStatusCode.ServiceUnavailable)]
     [InlineData(Unwritable, FlushData, HttpStatusCode.InternalServerError)]
     [InlineData(Unsearchable, FlushData, HttpStatusCode.InternalServerError)]
     public async Task TempFileThatCannotBeRemoved_IsCounted(
@@ -303,7 +304,7 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
             if (step == blockedAt)
             {
                 SetDirectoryMode(TempRoot, mode);
-                if (!accepted)
+                if (blockedAt == FlushData)
                 {
                     throw FlushFailure(5);
                 }
@@ -386,12 +387,18 @@ public sealed class UploadDurabilityTests : IAsyncLifetime
         using WebApplicationFactory<Program> host = CreateHost(probe);
         using HttpClient client = _context.CreateClient(host);
 
-        using HttpResponseMessage response =
-            await _context.UploadAsync(client, await _context.CreateOwnerAsync(), _pdf);
+        Guid ownerId = await _context.CreateOwnerAsync();
 
-        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        using HttpResponseMessage response = await _context.UploadAsync(client, ownerId, _pdf);
+
+        // The marker is gone too, so the upload is not accepted and leaves nothing in quarantine.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(StorageIdentityGate.ErrorCode, await ReadProblemCodeAsync(response));
+        Assert.Empty(Names(QuarantineRoot));
+        Assert.Equal(0, await _context.GetChargedBytesAsync(ownerId));
         Assert.Single(Names(moved));
         Assert.Equal(FileIngestionService.MaximumFileSizeBytes, Guard(host).Uncharged.CurrentBytes);
+        Assert.Equal(0, Guard(host).ReservedBytes);
     }
 
     // ------------------------------------------------------------------ replaced entries

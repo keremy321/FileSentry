@@ -8,6 +8,7 @@ using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Security;
 using FileSentry.Client;
+using Microsoft.AspNetCore.Mvc.Testing;
 using static FileSentry.IntegrationTests.StorageMaintenanceTestContext;
 
 namespace FileSentry.IntegrationTests;
@@ -570,6 +571,37 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         Assert.Equal(64, await _context.GetChargedBytesAsync(ownerId));
     }
 
+    // The same if the area disappears directly after the check of the storage identity.
+    [Fact]
+    public async Task OwnerDelete_WithAStorageRootThatDisappearsAfterTheCheck_FailsClosedAndStaysCharged()
+    {
+        Guid ownerId = await _context.CreateOwnerAsync();
+        FileRecord pending = NewRecord(ownerId, FileRecordStatus.PendingScan, FileStorageState.Quarantine, 32);
+        await _context.InsertAsync(pending);
+        WriteFile(_context.QuarantinePath(pending.Id), 32, Old);
+        string root = factory.QuarantineRootPath;
+        string away = root + "-unmounted";
+        using WebApplicationFactory<Program> host = WithControlledGate(factory, out Func<ControlledStorageGate> gate);
+        using HttpClient client = _context.CreateClient(host);
+        gate().AfterCheck = () => Directory.Move(root, away);
+        HttpResponseMessage delete;
+        try
+        {
+            delete = await _context.SendAsync(
+                client, HttpMethod.Delete, $"/api/v1/files/{pending.Id}", ownerId);
+        }
+        finally
+        {
+            gate().AfterCheck = null;
+            Directory.Move(away, root);
+        }
+
+        Assert.Equal(HttpStatusCode.InternalServerError, delete.StatusCode);
+        Assert.Equal(FileRecordStatus.PendingScan, (await _context.LoadRecordAsync(pending.Id))!.Status);
+        Assert.Equal(32, await _context.GetChargedBytesAsync(ownerId));
+        Assert.True(File.Exists(_context.QuarantinePath(pending.Id)));
+    }
+
     [Fact]
     public async Task OwnerDelete_WithMissingStorageRoot_FailsClosedAndStaysCharged()
     {
@@ -594,7 +626,8 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         }
 
         // A missing directory proves nothing about where the bytes are.
-        Assert.Equal(HttpStatusCode.InternalServerError, delete.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, delete.StatusCode);
+        Assert.Equal(StorageIdentityGate.ErrorCode, await ReadProblemCodeAsync(delete));
         Assert.Equal(FileRecordStatus.PendingScan, (await _context.LoadRecordAsync(pending.Id))!.Status);
         Assert.Equal(32, await _context.GetChargedBytesAsync(ownerId));
         Assert.True(File.Exists(_context.QuarantinePath(pending.Id)));

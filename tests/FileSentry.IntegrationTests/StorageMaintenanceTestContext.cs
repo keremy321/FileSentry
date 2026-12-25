@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
@@ -432,6 +433,18 @@ internal sealed class StorageMaintenanceTestContext(AuthenticationApiFactory fac
     // The full paths of all files except the marker of the storage identity.
     public static string[] StoredFiles(string root) =>
         [.. Directory.GetFiles(root).Where(path => Path.GetFileName(path) != StorageMarker.FileName)];
+
+    // A host whose storage gate the test controls. The gate exists once the host has started.
+    public static WebApplicationFactory<Program> WithControlledGate(
+        WebApplicationFactory<Program> factory,
+        out Func<ControlledStorageGate> gate)
+    {
+        WebApplicationFactory<Program> host = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+                services.AddSingleton<StorageIdentityGate, ControlledStorageGate>()));
+        gate = () => (ControlledStorageGate)host.Services.GetRequiredService<StorageIdentityGate>();
+        return host;
+    }
 
     // Gives another storage root the markers of the test installation, because all hosts of a test
     // class share one database.
@@ -863,5 +876,37 @@ internal sealed class GatedContent : HttpContent
     {
         length = 0;
         return false;
+    }
+}
+
+// The real gate, plus a callback directly after each check: what it changes is noticed only by the next one.
+// Bypassed, it stands for the moment between a check and the next access, so a test still reaches the code
+// behind the gate with storage that is wrong.
+internal sealed class ControlledStorageGate(
+    StoragePathProvider storagePaths,
+    RepeatedWarningFilter warningFilter,
+    ILogger<StorageIdentityGate> logger)
+    : StorageIdentityGate(storagePaths, warningFilter, logger)
+{
+    public Action? BeforeCheck { get; set; }
+
+    public Action? AfterCheck { get; set; }
+
+    public bool IsBypassed { get; set; }
+
+    public int Checks { get; set; }
+
+    public override bool IsVerified()
+    {
+        if (IsBypassed)
+        {
+            return true;
+        }
+
+        Checks++;
+        BeforeCheck?.Invoke();
+        bool isVerified = base.IsVerified();
+        AfterCheck?.Invoke();
+        return isVerified;
     }
 }

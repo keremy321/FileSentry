@@ -572,7 +572,8 @@ public sealed class StorageReconciliationTests(AuthenticationApiFactory factory)
         string expiredTemp = WriteFile(_context.NewTempPath(), 4, Old);
         StorageMaintenanceReport report;
 
-        SetDirectoryMode(factory.QuarantineRootPath, UnixFileMode.None);
+        // The area cannot be listed, but its marker can still be opened.
+        SetDirectoryMode(factory.QuarantineRootPath, UnixFileMode.UserExecute);
         try
         {
             report = await _context.EnforceAsync(options => options.ScanFailedRetentionDays = 1);
@@ -616,7 +617,8 @@ public sealed class StorageReconciliationTests(AuthenticationApiFactory factory)
         string orphan = WriteFile(_context.QuarantinePath(Guid.NewGuid()), 4, Old);
         StorageMaintenanceReport report;
 
-        SetDirectoryMode(factory.TempRootPath, UnixFileMode.None);
+        // The area cannot be listed, but its marker can still be opened.
+        SetDirectoryMode(factory.TempRootPath, UnixFileMode.UserExecute);
         try
         {
             report = await _context.EnforceAsync();
@@ -633,10 +635,12 @@ public sealed class StorageReconciliationTests(AuthenticationApiFactory factory)
         Assert.False(File.Exists(orphan));
     }
 
-    // r-- lists names but cannot inspect entries, so the area fails verification as a whole;
+    // r-- lists names but cannot open the marker, so the complete run is skipped;
+    // --x opens the marker but cannot list, so the area fails verification as a whole;
     // r-x inspects entries but cannot unlink them, so each removal is unconfirmed.
     [Theory]
-    [InlineData(UnixFileMode.UserRead, StorageFinding.UnverifiableRoot, 1)]
+    [InlineData(UnixFileMode.UserRead, StorageFinding.UnverifiableRoot, 0)]
+    [InlineData(UnixFileMode.UserExecute, StorageFinding.UnverifiableRoot, 1)]
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserExecute, StorageFinding.UnverifiableEntry, 2)]
     public async Task QuarantineEntriesThatCannotBeInspectedOrRemoved_AreKeptWithoutAudit(
         UnixFileMode mode,
@@ -666,6 +670,9 @@ public sealed class StorageReconciliationTests(AuthenticationApiFactory factory)
             RestoreDirectoryMode(factory.QuarantineRootPath);
         }
 
+        Assert.Equal(
+            mode == UnixFileMode.UserRead,
+            report.Outcome == StorageMaintenanceOutcome.Skipped);
         Assert.Equal(0, report.TotalResolved);
         Assert.Equal(expectedCount, report.Detected(expectedFinding));
         // Inspectable entries are still classified; only their removal fails.
