@@ -429,6 +429,7 @@ builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IStorageSpaceProbe, StorageSpaceProbe>();
 builder.Services.AddSingleton<RepeatedWarningFilter>();
 builder.Services.AddSingleton<StorageCapacityGuard>();
+builder.Services.AddSingleton<UnchargedStorageMeasurement>();
 builder.Services.AddSingleton<ScanBacklogGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
@@ -476,6 +477,7 @@ if (exportsMetrics)
 
 // Before the services that use storage, so that it stops after them.
 builder.Services.AddHostedService(services => services.GetRequiredService<StorageUseLock>());
+builder.Services.AddHostedService(services => services.GetRequiredService<UnchargedStorageMeasurement>());
 builder.Services.AddHostedService<WorkerWatchdog>();
 builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
