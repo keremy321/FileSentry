@@ -379,17 +379,17 @@ from about 2,100 MiB to about 1,800 MiB. The operating system, Docker, and the f
 3 GB for the server. **2 GB are not enough.** Append `:deploy/docker-compose.low-resource.yml` to
 `COMPOSE_FILE`, as described in [Start the stack](#start-the-stack), and run `docker compose up --detach`.
 
-It changes one setting: ClamAV removes the old signatures from memory before it loads the new ones. Signatures,
-limits, and checks stay the same, and new signatures are still tested before ClamAV uses them. In return:
+ClamAV then removes the old signatures from memory before it loads the new ones. Signatures, limits, and checks stay
+the same, and new signatures are still tested before ClamAV uses them. In return:
 
 - **No file is scanned while ClamAV loads signatures**, normally once a day. In our
-  [measurements](performance.md#low-resource-profile) this took up to about a minute. Files wait, and
-  `/health/ready` returns `503` for that time. Uploads and downloads continue.
+  [measurements](performance.md#low-resource-profile) an update took up to half a minute, and longer on a slow server.
+  Files wait, and `/health/ready` can return `503` during that time. Uploads and downloads continue.
 - **If ClamAV cannot load the new signatures, it has none**, while the default deployment keeps the old ones. This should be
-  rare, because they were tested before. ClamAV then answers every scan with an error and still looks healthy.
-  Files get the status `ScanFailed` and are never released. The API logs `The age of the virus signatures is unknown`
-  within an hour. Look at `docker compose logs clamav`, correct the problem, restart ClamAV, and upload the
-  failed files again.
+  rare, because they were tested before. A health check in the file notices this and restarts the ClamAV container,
+  normally within 10 seconds. Files that are scanned in between can get the status `ScanFailed`. Look at
+  [the instructions for an outage](#during-a-clamav-outage) if ClamAV does not come back. ClamAV does not start with
+  broken signatures, so files wait until you have repaired them.
 
 The file sets no memory limits. A limit that is too low would stop ClamAV during an update. To go back,
 remove the file from `COMPOSE_FILE` and run the command again.
