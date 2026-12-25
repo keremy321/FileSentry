@@ -24,6 +24,15 @@ internal static class MetricAllowList
         new(FileSentryMeter.Name, "filesentry.storage.readable", "filesentry.storage.area"),
 
         // Scanning and workers
+        new(FileSentryMeter.Name, "filesentry.scan.attempts", "filesentry.scan.outcome", "error.type"),
+        new(FileSentryMeter.Name, "filesentry.scan.retries"),
+        new(FileSentryMeter.Name, "filesentry.scan.files", "filesentry.file.status"),
+        new(FileSentryMeter.Name, "filesentry.scan.step.duration", "filesentry.scan.step"),
+        new(FileSentryMeter.Name, "filesentry.scan.time_to_result"),
+        new(FileSentryMeter.Name, "filesentry.promotion.deferrals", "filesentry.promotion.reason"),
+        new(FileSentryMeter.Name, "filesentry.scanner.available"),
+        new(FileSentryMeter.Name, "filesentry.worker.stalled", "filesentry.worker"),
+        new(FileSentryMeter.Name, "filesentry.worker.progress.age", "filesentry.worker"),
 
         // Storage maintenance
         new(FileSentryMeter.Name, "filesentry.maintenance.runs",

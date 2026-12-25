@@ -110,18 +110,61 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
   `scanner_unavailable`, `malformed_response`, `scanner_error`, `scanner_size_limit`, `file_missing`, `storage_error`,
   `worker_interrupted`, `unknown`, or `other`.
 - An attempt counts once, when it is finalized. If a clean file cannot be promoted and the attempt fails, it counts as
-  `failed` with `storage_error` or `file_missing`. A deferred promotion counts only when it ends.
+  `failed` with `storage_error` or `file_missing`. A deferred promotion counts only when it ends. A scan that could not reach
+  ClamAV and was given back is no attempt, and neither is one whose file was deleted in the meantime.
+- All results count directly after the database has stored them. If the worker loses its connection between the scan and that
+  moment, nothing counts yet. The recovery finishes the scan if the answer of ClamAV was already stored. Otherwise the attempt
+  counts as `worker_interrupted`, and the file is scanned again. If the connection is lost during the last commit, or the
+  process stops then, a stored result can be missing here. No result counts twice.
 - `filesentry.scan.retries` counts each failed attempt for which another one is planned.
 - `filesentry.file.status` here: `clean`, `infected`, `scan_failed`. A file counts once, when its final result is stored. A
-  failed scan is final only if no other attempt is planned. `filesentry.scan.time_to_result` follows the same rule.
-- `filesentry.scan.step`: `claim`, `scan`, `copy`, `finalize`.
-- `filesentry.promotion.reason`: `low_space`, `not_writable`, `flush_failed`, `unreadable`, `locked`, `other`. One waiting file
-  counts again at every try.
+  failed scan is final only if no other attempt is planned. `filesentry.scan.time_to_result` follows the same rule. It starts
+  when the complete body was received and its format was checked, and includes all waiting and retries. A file whose planned
+  attempt is dropped at a start, because `ScannerWorker:MaximumAttempts` was lowered, is missing in both.
+- `filesentry.scan.step`:
+  - `claim`: the transaction that takes the next file;
+  - `scan`: opening the file, sending it to ClamAV, and its answers, also if the scan fails;
+  - `copy`: the promotion of a file that became clean: copying, flushing, and checking it, and removing the original;
+  - `finalize`: storing the result without the time of `copy`. If the recovery finishes a stored result, only the part of the
+    recovery.
+- `filesentry.promotion.reason`: why a clean file waits. One waiting file counts again at every try.
+  - `low_space`: the free space is too low or unknown, or the disk or its quota is full;
+  - `not_writable`: storage is read-only, permission is missing, or the original cannot be removed;
+  - `flush_failed`: a flush to disk failed, now or at an earlier try;
+  - `unreadable`: a stored file or a storage area cannot be read, or the disk reports an I/O error;
+  - `locked`: another worker or process uses the file, or it cannot be locked;
+  - `other`: any other reason.
 - `filesentry.scanner.available` is the result of the last check by the worker. An answer directly after a scan counts as a
-  check. The worker also checks while it is idle, at least once a minute. The value is missing before the first check, if the last check is older than two minutes, or if the
-  scanner is disabled.
-- `filesentry.worker`: `scanner`, `maintenance`. A worker that is idle, waits for ClamAV, or waits for its next run makes
-  progress. A disabled worker has no series.
+  check. The worker also checks while it is idle, at least once a minute. The value is missing before the first check, if
+  the last check is older than two minutes, or if the scanner is disabled. It is also missing during a single step of more than
+  two minutes, for example a very slow scan: ClamAV has then answered nothing for that time, so neither `1` nor `0` would be
+  known. An alert should therefore look for `0` and not for a missing value. A stuck scanner has its own metric.
+- `filesentry.worker`: `scanner`, `maintenance`. A disabled worker has no series.
+
+### When a worker is stuck
+
+A worker reports progress before each step and before each planned wait. `filesentry.worker.progress.age` is the time since then.
+It is `0` during a planned wait, whatever the worker waits for: the next look for files, a planned retry, ClamAV, the pause after an
+error, or the next maintenance run. If the worker does not continue after the wait, the age counts from the planned end. So an
+idle worker never looks stuck, and a worker that hangs is visible in the next export, because its age grows.
+
+`filesentry.worker.stalled` is `1` if the age is above the longest time that a healthy worker can need for one step:
+
+| Worker | Steps | Limit | Default |
+|---|---|---|---|
+| `scanner` | Looking for work, claiming a file, its scan, storing its result, its promotion, and each file of the recovery | `ClamAV:ScanTimeoutSeconds` + `ClamAV:TimeoutSeconds` + 5 minutes | 5 minutes and 35 seconds |
+| `maintenance` | A complete run | `StorageMaintenance:MaximumRunMinutes` + 30 minutes | 60 minutes |
+
+- The 5 minutes are for work without a time limit of its own: several database commands, each of which may take 30 seconds, and
+  copying and flushing one file of at most 10 MiB on a slow disk. A longer `Command Timeout` in the connection string is not
+  taken into account.
+- The 30 minutes are for the last step of a run, because a run checks its time limit only between two steps.
+- An age above `0` alone is normal, because work takes time. Use `filesentry.worker.stalled` for alerts.
+- A worker whose work fails, for example because the database does not answer, is not stuck. It tries again every second. The
+  metrics of the database, readiness, and the logs show such problems.
+- Also without metrics, the API checks this once a minute and logs `The background worker ... has made no progress`, at most two
+  minutes after the limit and then every 10 minutes for each worker. Nothing is restarted, and `/health/live` and `/health/ready`
+  do not change.
 
 ## Storage maintenance
 

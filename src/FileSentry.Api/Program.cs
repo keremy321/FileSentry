@@ -420,6 +420,7 @@ builder.Services.AddSingleton<ScanBacklogGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
 builder.Services.AddSingleton<ScanWakeUpSignal>();
+builder.Services.AddSingleton<WorkerHealth>();
 builder.Services.AddSingleton<ActiveUploadRegistry>();
 builder.Services.AddSingleton<OwnerUploadLimiter>();
 builder.Services.AddSingleton<IngestionCommitResolver>();
@@ -445,10 +446,12 @@ if (exportsMetrics)
     builder.Services.AddHostedService<MetricExportService>();
     builder.Services.AddScoped<UploadMeasurement>();
     builder.Services.AddSingleton<UploadMetrics>();
+    builder.Services.AddSingleton<ScanMetrics>();
     builder.Services.AddSingleton<StorageSpaceSampler>();
     builder.Services.AddHostedService(services => services.GetRequiredService<StorageSpaceSampler>());
 }
 
+builder.Services.AddHostedService<WorkerWatchdog>();
 builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
 
@@ -487,6 +490,11 @@ if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordina
 
 StorageLayoutCheck.Run(app.Services.GetRequiredService<StoragePathProvider>(), app.Logger);
 app.Services.GetRequiredService<StorageCapacityGuard>().WarnIfSpaceIsInsufficientAtStartup();
+if (exportsMetrics)
+{
+    // Its gauges must exist before the first scan, and also if the scanner is disabled.
+    _ = app.Services.GetRequiredService<ScanMetrics>();
+}
 
 if (app.Environment.IsDevelopment())
 {

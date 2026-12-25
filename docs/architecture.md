@@ -205,6 +205,19 @@ file or change its result; it can only delay it.
 
 The waits do not use the wall clock. The planned times do, as before: a clock that is set back delays them.
 
+## Workers that make no progress
+
+A worker that hangs keeps the process, liveness, and readiness healthy, so it needs a signal of its own. Each of the two
+workers has a `WorkerHeartbeat`. Before each step it stores the current time, and before a planned wait the
+time at which the wait ends. A worker is stuck if that time is longer ago than its longest possible step.
+[docs/metrics.md](metrics.md#when-a-worker-is-stuck) defines the limits.
+
+- `WorkerWatchdog` has its own timer and looks once a minute, also without telemetry. It logs a warning after two checks in
+  a row, because after a pause of the whole process its timer can be faster than the worker.
+- A new reason to wait needs no change here, as long as the worker keeps looking or says how long it waits.
+- Nothing restarts a worker, and nothing decides about a file from a heartbeat. A stuck scanner keeps files waiting in
+  quarantine, which is safe.
+
 ## Waiting for ClamAV
 
 An outage of ClamAV must not use up the attempts of a file, and a file that breaks ClamAV must not be
