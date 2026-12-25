@@ -745,6 +745,14 @@ use Testcontainers with real PostgreSQL and, for real scanner paths, ClamAV. The
 EICAR test value is assembled inside tests rather than committed as a standalone
 sample.
 
+`scripts/test-stack-failures.sh` breaks a complete stack in a disposable Compose project while files are uploaded,
+scanned, and released: a full disk, PostgreSQL and ClamAV stopped for longer than all retries, a reload of the
+signatures, a full scan backlog, an API that is killed, read-only clean storage, and a collector that is stopped, slow,
+or answers garbage. After each failure it downloads every accepted file and compares the SHA-256, checks that nothing
+else can be downloaded, and requires that storage maintenance reports nothing unexplained and that the metrics showed
+the failure and its end. It starts with a proof that these checks notice a problem. The script needs Bash, Docker,
+curl, jq, and Python 3, and takes about 20 minutes. It accepts the names of single scenarios.
+
 ## Continuous integration
 
 All workflows start from `permissions: {}` and grant each job only what it needs.
@@ -762,6 +770,7 @@ workflow uses `pull_request_target` or repository secrets.
 | `release-candidate.yml` | A dry run of the container release for pull requests that change the release files: tests of the release scripts, one image build, scan, SBOM, and a publication to a local registry. The owner can also start it by hand to publish a release candidate. |
 | `release.yml` | Runs only for `v*` tags. Promotes the verified candidate of the tagged commit and creates a draft release. See [Releasing](docs/releasing.md). |
 | `upgrade.yml` | Installs v1.0.0 and, in a second job, v1.1.0, follows `docs/upgrading.md`, checks the data, and rolls back. A third job restores a backup of the current version, following `docs/backup-restore.md`, and a fourth one starts it with wrong, moved, and lost volumes. Runs weekly, on demand, and when related files change. |
+| `stack-failures.yml` | Breaks a complete stack with `scripts/test-stack-failures.sh`, once with the default deployment and once with the low-resource profile. Runs weekly and on demand, and is not a required check. |
 | `nuget-preview.yml` | Tests the client package and publishes a preview after the owner approves. See [docs/releasing-client.md](docs/releasing-client.md). |
 
 Dependabot (`.github/dependabot.yml`) proposes weekly updates for NuGet, the .NET SDK,
