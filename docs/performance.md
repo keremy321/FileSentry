@@ -78,11 +78,47 @@ within all budgets. Memory and CPU time differ by at most about 3%. Durations va
 complete image is smaller because the local build reused an older layer with Ubuntu updates.
 
 ClamAV needs about 90% of the memory, and almost twice as much while it loads new signatures. The API and
-PostgreSQL use about 11% of one core while nothing happens, because the worker runs several queries every second.
+PostgreSQL of v1.1.0 use about 11% of one core while nothing happens. One reason is the worker, which runs about five
+queries every second. Since #87 it runs two every 10 seconds, see below.
 
 The download sizes in the tables are computed in the same way on every machine and are about 4% below the real
 download. The real downloads are 112 MB for the API, 41 MB for ClamAV, and 177 MB for PostgreSQL, plus the
 signatures.
+
+### Since the worker is woken by uploads
+
+Issue #87 changed [when the worker looks for work](architecture.md#when-the-worker-looks-for-work). Measured on 2026-12-25
+with [four full runs](https://github.com/keremy321/FileSentry/actions/runs/51740722048) against v1.1.0, each on a
+GitHub machine with another processor. The candidate is commit `0d8e162`.
+
+| Value | Change against v1.1.0, 4 runs | Budget |
+|---|---|---|
+| CPU, idle, all containers | -34.2 to -32.3% | -20%, new |
+| CPU per small file, API | -9.5 to -6.5% | +10% |
+| CPU per small file, all containers | -5.8 to -4.2% | +10% |
+| CPU per large file, all containers | +0.2 to +3.0% | +10% |
+| Upload until Clean, one small file, median | -96.1 to -95.0%, from about 520 to 25 ms | +20% |
+| Throughput, small files | -3.2 to +1.7% | -15% |
+| Throughput, backlog of 1,000 files | +9.6 to +12.5% | none |
+| Memory, idle, API | -11.5 to -10.9 MiB | +10 MiB |
+| Memory, large files, API | +12.6 to +16.6 MiB | +10 MiB, **broken in all runs** |
+| Upload, 4 at once, small files, median | +28.3 to +40.4% | +25%, **broken in all runs** |
+| Upload, 4 at once, large files, median | +0.2 to +47.5% | +30%, **broken in one run** |
+
+The broken budgets are not changed here. The owner decides about them. What is known:
+
+- **Uploads at the same time** most likely compete with the scans now. In v1.1.0 the worker sleeps for up to one second
+  before it sees the first file, and the 200 uploads take only half a second. So most of them run alone. With 800
+  uploads the worker of v1.1.0 is awake for most of the time as well, and the difference was +13% in
+  [one run](https://github.com/keremy321/FileSentry/actions/runs/51737064445). `main` before #87 was 7% to 23% slower than
+  v1.1.0 in six runs with 200 uploads.
+- **The memory of the API** most likely depends on when the garbage collector of .NET runs. The process now allocates
+  less, so it collects less often. In a local test it had made 10 collections instead of 13 after 200 files. It
+  then had 8 MiB more reserved, although its objects did not need more space. The difference became smaller with more
+  files: +4 MiB after 800 files in one run, and -4 to +7% in the backlog of 1,000 files.
+
+Idle CPU time did not fall by half, as #87 had expected. In one local test the API used about as much CPU time as with
+the worker switched off. So most of the rest is probably the .NET runtime and the health checks.
 
 ## Budgets
 
@@ -125,7 +161,7 @@ limit only catches large additions, such as a new system package. If it is reach
 | Memory, idle, PostgreSQL | +5 MiB | +5 MiB | -0.0 MiB | -0.2 to +0.4 MiB |
 | Memory, small files, PostgreSQL | +5 MiB | +5 MiB | +0.2 MiB | -0.2 to +1.2 MiB |
 | Memory, large files, PostgreSQL | +5 MiB | +5 MiB | +0.0 MiB | -0.1 to +1.2 MiB |
-| CPU, idle, all containers | +10% | +15% | -2.4% | -1.2 to +3.1% |
+| CPU, idle, all containers | -20% | -15% | -2.4% | -1.2 to +3.1% |
 | CPU per small file, all containers | +10% | +15% | +1.3% | -0.7 to +2.6% |
 | CPU per small file, API | +10% | +15% | +2.0% | +0.1 to +1.8% |
 | CPU per large file, API | +20% | +25% | +10.1% | -2.9 to +3.7% |
@@ -142,7 +178,8 @@ limit only catches large additions, such as a new system package. If it is reach
 
 The last two columns show the changes that were measured between two copies of v1.1.0. They are the noise of the
 method: one full run on the machine above, and 3 full and 3 short runs on GitHub machines with 4 cores. All 7 runs
-stayed within all budgets of their kind.
+stayed within all budgets of their kind at that time. The idle CPU time must now be lower than in v1.1.0, so equal
+versions break this budget.
 
 `--fault` makes the API larger and slower, to show that budgets can break. It ran only on GitHub machines. The
 full run broke the budgets for both sizes, the memory of the API and of all containers, all CPU times, the
@@ -170,8 +207,8 @@ The reasons:
   proposal was 10% for latency and 5% for throughput. This machine cannot confirm such small
   differences, so the wider budgets only find a clear regression. More CPU work can show up in the CPU
   time per file, but added waiting time does not. See [what a passing run does not show](#limits-of-the-method).
-- **Idle CPU time** may not grow. The 10% only covers the noise. Issue #87 is expected to halve it and
-  then sets a lower budget.
+- **Idle CPU time** must stay clearly below v1.1.0. #87 lowered it by 32% to 34% in full runs and by 27% in short
+  runs, which measure earlier after the start. The budgets leave room for the noise.
 - The **short run** checks sizes, memory, CPU time, the restart, and the throughput. It has fewer files, so
   it only reports the latencies.
 
@@ -221,8 +258,9 @@ One full run has 4 rounds. Each round does this for both sides:
 1. Remove the containers and start them again on the same volumes: the start time.
 2. Restart the API: the restart time. After that, both APIs are equally old.
 3. Wait 20 seconds, then measure 60 seconds without any request: idle memory and CPU time.
-4. Upload 30 files of 100 KB, one every 1.4 seconds: the time from the upload to `Clean`. The worker looks
-   for work once per second, and with this interval the uploads spread evenly over that second.
+4. Upload 30 files of 100 KB, one every 1.4 seconds: the time from the upload to `Clean`. The worker of
+   v1.1.0 looks for work once per second, and with this interval the uploads spread evenly over that second. The
+   current worker starts at once.
 5. Upload 200 files of 100 KB, 4 at once, and wait for all scans. Then the same with 15 files of 8 MiB.
    Uploads are faster than scans, so most files wait in the backlog.
 6. In the first two rounds, reload the signatures.
@@ -267,7 +305,7 @@ scripts/benchmark.sh
 # An image, for example a release candidate.
 scripts/benchmark.sh --candidate ghcr.io/keremy321/filesentry-api@<digest>
 
-# The method itself: equal versions must stay within the budgets.
+# The method itself: equal versions must stay within the budgets, except for the idle CPU time.
 scripts/benchmark.sh --candidate v1.1.0
 
 # A slower and larger candidate. This must fail.
@@ -316,8 +354,8 @@ server with half the speed, the times double.
 clearly larger than the budgets. Noise can hide a change somewhat above a budget, and the short run does not check
 latencies at all. For example, these changes pass a full run:
 
-- up to 20% more time from the upload to `Clean`. That is about 150 ms on the machine above, and it does not
-  show in the CPU time if the worker only waits;
+- up to 20% more time from the upload to `Clean` than in v1.1.0. The current worker is about 20 times as fast there, so
+  even a worker that waits for half a second again would pass. `ScannerWakeUpTests` checks that it does not wait;
 - up to 20% more CPU time in the API for each large file, or 10% for each small file;
 - more CPU time in PostgreSQL, as long as the sum of all containers stays within its budget;
 - a few MiB in a single container, or slower p95 values of uploads and scans, which have no budget.
