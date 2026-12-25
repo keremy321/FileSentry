@@ -356,7 +356,9 @@ the `408`, `429`, or `503`.
 
 - the files of all owners that count toward their quotas;
 - stored bytes that belong to no record, such as leftovers of a crash. They are measured on
-  the first upload after startup and then at most every 10 minutes, not on every upload;
+  the first upload after startup and then at most every 10 minutes, not on every upload. The upload
+  that starts the measurement waits for it, which takes minutes with very many files. If its client
+  stops waiting, the measurement still continues, and the next upload can use the result;
 - 20 MiB for every upload whose body is being received, and twice the file size from then until
   it is stored. An upload is therefore rejected once less than 20 MiB of the limit is left, even
   if the file itself is smaller;

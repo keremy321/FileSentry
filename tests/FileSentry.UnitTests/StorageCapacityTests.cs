@@ -390,7 +390,7 @@ public sealed class StorageCapacityTests : IDisposable
         var time = new ManualTime();
         var estimate = new UnchargedStorageEstimate();
         int measurements = 0;
-        Task<long> Measure(CancellationToken _) => Task.FromResult(++measurements * 100L);
+        Task<long> Measure() => Task.FromResult(++measurements * 100L);
 
         Assert.Equal(100, await estimate.GetAsync(Measure, time, default));
         estimate.Add(7);
@@ -407,7 +407,7 @@ public sealed class StorageCapacityTests : IDisposable
         var estimate = new UnchargedStorageEstimate();
 
         long result = await estimate.GetAsync(
-            _ =>
+            () =>
             {
                 estimate.Add(5);
                 return Task.FromResult(100L);
@@ -426,14 +426,89 @@ public sealed class StorageCapacityTests : IDisposable
         var estimate = new UnchargedStorageEstimate();
 
         await Assert.ThrowsAsync<IOException>(() =>
-            estimate.GetAsync(_ => throw new IOException(), time, default));
-        Assert.Equal(3, await estimate.GetAsync(_ => Task.FromResult(3L), time, default));
+            estimate.GetAsync(() => throw new IOException(), time, default));
+        Assert.Equal(3, await estimate.GetAsync(() => Task.FromResult(3L), time, default));
 
         time.Now += UnchargedStorageEstimate.RefreshInterval;
         await Assert.ThrowsAsync<IOException>(() =>
-            estimate.GetAsync(_ => throw new IOException(), time, default));
+            estimate.GetAsync(() => throw new IOException(), time, default));
         await Assert.ThrowsAsync<IOException>(() =>
-            estimate.GetAsync(_ => throw new IOException(), time, default));
+            estimate.GetAsync(() => throw new IOException(), time, default));
+    }
+
+    [Fact]
+    public async Task UnchargedEstimate_CanceledCaller_NeitherStopsNorRestartsTheMeasurement()
+    {
+        var estimate = new UnchargedStorageEstimate();
+        var listing = new TaskCompletionSource<long>();
+        int measurements = 0;
+        Task<long> Measure()
+        {
+            measurements++;
+            return listing.Task;
+        }
+
+        for (int caller = 0; caller < 3; caller++)
+        {
+            using var cancellation = new CancellationTokenSource();
+            Task<long> waiting = estimate.GetAsync(Measure, new ManualTime(), cancellation.Token);
+            Assert.False(waiting.IsCompleted);
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        }
+
+        // Nobody waits while it ends.
+        listing.SetResult(100);
+        await estimate.WaitForMeasurementAsync(default);
+
+        Assert.Equal(100, await estimate.GetAsync(Measure, new ManualTime(), default));
+        Assert.Equal(1, measurements);
+    }
+
+    [Fact]
+    public async Task UnchargedEstimate_FailureWhileOthersWait_FailsForAll_AndIsNotRepeatedForEach()
+    {
+        var estimate = new UnchargedStorageEstimate();
+        var listing = new TaskCompletionSource<long>();
+        int measurements = 0;
+        Task<long> Measure()
+        {
+            measurements++;
+            return listing.Task;
+        }
+
+        Task<long>[] waiting =
+            [.. Enumerable.Range(0, 5).Select(_ => estimate.GetAsync(Measure, new ManualTime(), default))];
+        listing.SetException(new IOException());
+
+        foreach (Task<long> caller in waiting)
+        {
+            await Assert.ThrowsAsync<IOException>(() => caller);
+        }
+
+        Assert.Equal(1, measurements);
+        listing = new TaskCompletionSource<long>();
+        listing.SetResult(3);
+        Assert.Equal(3, await estimate.GetAsync(Measure, new ManualTime(), default));
+        Assert.Equal(2, measurements);
+    }
+
+    [Fact]
+    public async Task UnchargedEstimate_LaterMeasurement_IsAwaitedByTheCallerThatStartsIt_WhileOthersUseTheLastResult()
+    {
+        var time = new ManualTime();
+        var estimate = new UnchargedStorageEstimate();
+        Assert.Equal(100, await estimate.GetAsync(() => Task.FromResult(100L), time, default));
+        time.Now += UnchargedStorageEstimate.RefreshInterval;
+        var listing = new TaskCompletionSource<long>();
+
+        Task<long> starting = estimate.GetAsync(() => listing.Task, time, default);
+        estimate.Add(7);
+        Assert.Equal(107, await estimate.GetAsync(() => throw new InvalidOperationException(), time, default));
+        Assert.False(starting.IsCompleted);
+
+        listing.SetResult(200);
+        Assert.Equal(207, await starting);
     }
 
     // ------------------------------------------------------------------ options

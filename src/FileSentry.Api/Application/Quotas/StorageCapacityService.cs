@@ -17,17 +17,13 @@ namespace FileSentry.Api.Application.Quotas;
 // found in storage, and the full reservation of every upload and promotion in progress.
 public sealed class StorageCapacityService(
     FileSentryDbContext dbContext,
-    StoragePathProvider storagePaths,
     StorageCapacityGuard guard,
-    ActiveUploadRegistry activeUploads,
+    UnchargedStorageMeasurement measurement,
     IOptions<StorageCapacityOptions> options,
-    TimeProvider timeProvider,
     RepeatedWarningFilter warningFilter,
     ILogger<StorageCapacityService> logger)
 {
     public const string CapacityExceededCode = "STORAGE_CAPACITY_EXCEEDED";
-
-    private const int LookupBatchSize = 500;
 
     // Identical for every cause, so a caller cannot tell a full disk from a reached cap or from
     // unreadable free space, and learns no sizes.
@@ -126,16 +122,14 @@ public sealed class StorageCapacityService(
         long unchargedBytes;
         try
         {
-            unchargedBytes = await guard.Uncharged.GetAsync(
-                MeasureUnchargedBytesAsync,
-                timeProvider,
-                cancellationToken);
+            unchargedBytes = await measurement.GetBytesAsync(cancellationToken);
         }
         catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            exception is IOException or UnauthorizedAccessException or System.Security.SecurityException
+            // The measurement ends when the API stops.
+            || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            logger.Log(
-                warningFilter.GetLevel("stored-bytes-unreadable", LogLevel.Error, LogLevel.Information),
+            logger.LogInformation(
                 "Upload was rejected because stored bytes could not be measured ({ExceptionType}). CorrelationId={CorrelationId}",
                 exception.GetType().Name,
                 correlationId);
@@ -155,80 +149,6 @@ public sealed class StorageCapacityService(
             .AsNoTracking()
             .Where(record => record.StorageState != FileStorageState.Deleted)
             .SumAsync(record => record.SizeBytes, cancellationToken);
-
-    // Lists all three areas once. A file that is being committed or promoted at that moment can
-    // be counted although it is not a leftover; the next measurement corrects that.
-    private async Task<long> MeasureUnchargedBytesAsync(CancellationToken cancellationToken)
-    {
-        long unchargedBytes = 0;
-        foreach (StorageEntry entry in EnumerateFiles(storagePaths.TempRootPath))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            // Uploads in progress are covered by their reservations. The length is read after
-            // this check, so a file that was moved away in the meantime counts as zero.
-            if (!activeUploads.IsActive(entry.Name))
-            {
-                unchargedBytes += ReadLength(storagePaths.TempRootPath, entry.Name);
-            }
-        }
-
-        unchargedBytes += await MeasureUnchargedBytesAsync(
-            storagePaths.QuarantineRootPath,
-            FileStorageState.Quarantine,
-            cancellationToken);
-        unchargedBytes += await MeasureUnchargedBytesAsync(
-            storagePaths.CleanRootPath,
-            FileStorageState.Clean,
-            cancellationToken);
-        return unchargedBytes;
-    }
-
-    private async Task<long> MeasureUnchargedBytesAsync(
-        string root,
-        FileStorageState chargedState,
-        CancellationToken cancellationToken)
-    {
-        long unchargedBytes = 0;
-        foreach (StorageEntry[] batch in EnumerateFiles(root).Chunk(LookupBatchSize))
-        {
-            string[] names = [.. batch.Select(entry => entry.Name)];
-            // A record is charged for one copy, in the area its state names. A second copy in
-            // the other area is uncharged.
-            Dictionary<string, long> chargedSizes = await dbContext.FileRecords
-                .AsNoTracking()
-                .Where(record => names.Contains(record.StorageName)
-                    && record.StorageState == chargedState)
-                .ToDictionaryAsync(
-                    record => record.StorageName,
-                    record => record.SizeBytes,
-                    StringComparer.Ordinal,
-                    cancellationToken);
-            foreach (string name in names)
-            {
-                unchargedBytes += Math.Max(
-                    0,
-                    ReadLength(root, name) - chargedSizes.GetValueOrDefault(name));
-            }
-        }
-
-        return unchargedBytes;
-    }
-
-    private static IEnumerable<StorageEntry> EnumerateFiles(string root) =>
-        StorageInspector.EnumerateEntries(root).Where(entry =>
-            entry.Kind is StorageEntryKind.RegularFile or StorageEntryKind.Unverifiable);
-
-    private static long ReadLength(string root, string name)
-    {
-        try
-        {
-            return new FileInfo(Path.Combine(root, name)).Length;
-        }
-        catch (FileNotFoundException)
-        {
-            return 0;
-        }
-    }
 
     private void LogTotalCapReached(
         long storedBytes,

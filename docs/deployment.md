@@ -379,7 +379,7 @@ released without a scan. For 3 GB, see [servers with less memory](#servers-with-
 
 - the stored files. Set `FILESENTRY_MAXIMUM_TOTAL_BYTES`, because it is off by default and the quota
   of 1 GiB applies per owner. Everyone who can register is an owner, so the quota alone does not limit
-  the total. With several hundred thousand files, read [this](#large-installations) first;
+  the total. With several hundred thousand files, some uploads then [wait longer](#large-installations);
 - 1 GiB that always stays free (`FILESENTRY_MINIMUM_FREE_BYTES`), and 30 MiB more so that an upload is
   accepted;
 - 20 MiB for each upload in progress;
@@ -454,15 +454,13 @@ What this means:
 
 - **Disk.** Plan 3 GB for the database per million files, and more if you keep its backups on the same disk. The table shows
   the size of freshly loaded records. Records that were changed several times need more.
-- **Total limit.** After a start of the API, all uploads wait until all stored files are listed: 76 to 113 seconds in five of
-  six measurements, and more than 120 seconds in the other. Later, one upload every 10 minutes waits for a new list. If its
-  client or the proxy stops waiting, the upload fails, and the next one starts
-  again from the beginning. **If all timeouts are too short, no upload succeeds.** The example proxy waits 120 seconds, which
-  is too short for 1 million files, and the C# client 100 seconds. So
-  with several hundred thousand files, watch the time of the first upload, and set `proxy_read_timeout` and the timeouts of all
-  clients (`HttpClient.Timeout` in .NET) well above it. If that is
-  not possible, leave the limit off, put the files on a disk of their own, and monitor it.
-  `FILESENTRY_MINIMUM_FREE_BYTES` still works then.
+- **Total limit.** After a start of the API, all uploads wait until all stored files are listed, 1 to 2 minutes here. The list
+  is then used for 10 minutes. The next upload after that waits for a new one, while others continue with the old one.
+  A client that stops waiting does not stop the listing, so it should simply try again: with a client that waits 45 seconds,
+  the second upload succeeded 66 to 76 seconds after the first one had started. To avoid the failed attempts, set
+  `proxy_read_timeout` (120 seconds in the example) and the timeout of the clients (`HttpClient.Timeout` in .NET, 100
+  seconds) above the time of the first upload. This matters for a client that uploads less often than every 10 minutes and
+  never tries again: each of its uploads can wait for a new list.
 - **File list.** Clients should always send `limit`. With the C# client, use `ListFilesPageAsync` instead of `ListFilesAsync`. The
   memory in the table is for one request, and several at once need more. This cannot be turned off.
 - **Maintenance.** Above 1.6 million files in one directory, the check divides its work into more parts. With 2 million files it
