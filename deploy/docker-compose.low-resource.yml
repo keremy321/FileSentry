@@ -16,3 +16,4 @@ services:
         - CMD-SHELL
         - clamdcheck.sh && case "$$(echo VERSION | nc -w 5 localhost 3310)" in */4294967295/*) kill 1; exit 1 ;; esac
       interval: 10s
+      start_period: 10m # the first start downloads the signatures

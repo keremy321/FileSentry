@@ -379,7 +379,7 @@ failed: it had no `IdleTimeout` yet, and the script had a mistake that is correc
 - Real daily updates often download only the changes. The test uses the complete daily file, because the ClamAV
   servers allow only few downloads. ClamAV tests and loads the same signatures in both cases.
 - On the slower machine [above](#results), before `IdleTimeout` was added, the peak was 1,804 MiB. The time until the signatures were in
-  use was up to 84 seconds, and a file waited up to 4 minutes for its result. The machine also did other work.
+  use was up to 84 seconds, and a file waited up to 4 minutes for its result. The machine also did other work. These logs are not published.
 
 Each memory setting alone, one full run of the benchmark
 [on GitHub machines](https://github.com/keremy321/FileSentry/actions/runs/51749281700), the same version on both sides:
@@ -392,8 +392,10 @@ Each memory setting alone, one full run of the benchmark
 | PostgreSQL with 32 MB `shared_buffers`, 60 connections, 2 MB `work_mem` | 5 to 7 MiB less, below 1% of the stack | Left out. Fewer connections could also reject requests |
 | Memory limits | Not needed for the goal. ClamAV grows with every signature update, so a limit becomes too low one day | Left out |
 
+All four settings together had a peak of 1,112 MiB during a reload, so the others add nothing to the first one.
+
 The profile also sets ClamAV `IdleTimeout 5` instead of 30. It saves no memory. Without a second copy of the signatures, ClamAV waits before a
-reload until its unused threads have ended. The setting shortened a reload under load from 38 to 42 seconds to 13 to 21 seconds.
+reload until its unused threads have ended. The setting shortened a reload under load from 38 to 39 seconds to 13 to 21 seconds.
 
 **When something goes wrong,** no file is released. The same script checks this:
 
