@@ -64,6 +64,8 @@ public sealed partial class StorageMaintenanceRunMetricsTests(AuthenticationApiF
 
         await _context.EnforceAsync(services: host.Services);
 
+        // PostgreSQL can release the lock of a closed session a moment later, during the next test.
+        await other.ExecuteAsync("SELECT pg_advisory_unlock(@key)", ("key", StorageLockKeys.MaintenanceRunKey));
         Assert.Equal(["enforce skipped"], metrics.Runs);
         Assert.Empty(metrics.ReadFindings());
         Assert.Null(metrics.ReadLastComplete());
