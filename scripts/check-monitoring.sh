@@ -14,10 +14,13 @@ rules="$repository_root/deploy/prometheus/alerts.yml"
 tests=("$repository_root"/tests/prometheus/*.test.yml)
 
 # The variables are not interpolated, so an image that depends on the environment is rejected too.
-image="$(docker compose --file "$repository_root/deploy/docker-compose.monitoring.yml" \
-  config --no-interpolate --format json | jq --raw-output '.services.prometheus.image')"
+images="$(docker compose --file "$repository_root/deploy/docker-compose.monitoring.yml" \
+  config --no-interpolate --format json | jq --raw-output '.services.prometheus.image, .services["prometheus-proxy"].image')"
+{ read -r image; read -r proxy_image; } <<< "$images"
 [[ "$image" =~ ^prom/prometheus:v3\.[0-9]+\.[0-9]+-distroless@sha256:[0-9a-f]{64}$ ]] \
   || fail "Prometheus uses '$image' instead of an exact version with a digest."
+[[ "$proxy_image" =~ ^nginx:1\.[0-9]+\.[0-9]+-alpine-slim@sha256:[0-9a-f]{64}$ ]] \
+  || fail "The proxy uses '$proxy_image' instead of an exact version with a digest."
 
 deployment="$(env --ignore-environment "PATH=$PATH" "HOME=$HOME" ${DOCKER_HOST:+"DOCKER_HOST=$DOCKER_HOST"} \
   docker compose --env-file "$repository_root/deploy/.env.example" \
@@ -25,16 +28,23 @@ deployment="$(env --ignore-environment "PATH=$PATH" "HOME=$HOME" ${DOCKER_HOST:+
   --file "$repository_root/deploy/docker-compose.monitoring.yml" config --format json)"
 
 services="$(jq --raw-output '.services | keys | sort | join(" ")' <<< "$deployment")"
-[[ "$services" == "api clamav migrate postgresql prometheus" ]] \
+[[ "$services" == "api clamav migrate postgresql prometheus prometheus-proxy" ]] \
   || fail "With monitoring, the deployment starts '$services'."
-ports="$(jq --compact-output '[.services.prometheus.ports[] | [.host_ip, .target]]' <<< "$deployment")"
-[[ "$ports" == '[["127.0.0.1",9090]]' ]] || fail "Prometheus is published on '$ports', not only on loopback."
+# Only the proxy publishes a port besides the API, and only on loopback.
+ports="$(jq --compact-output '[.services | to_entries[] | select(.key != "api" and .value.ports)
+  | [.key, (.value.ports[] | .host_ip, .target)]]' <<< "$deployment")"
+[[ "$ports" == '[["prometheus-proxy","127.0.0.1",8080]]' ]] || fail "These ports are published: $ports."
 jq --exit-status '
-  (.services.prometheus.networks | keys) as $networks
-  | .networks.monitoring.internal and ($networks | sort) == ["monitoring", "prometheus-ui"]
-    and ([.services | to_entries[] | select(.key != "prometheus" and .key != "api") | .value.networks | keys[]]
-      | all(. as $network | $networks | index($network) | not))' <<< "$deployment" > /dev/null \
-  || fail "Prometheus shares a network with PostgreSQL or ClamAV, or the network of the API is not internal."
+  def networks(service): .services[service].networks | keys | sort;
+  .networks.monitoring.internal
+    and .networks.monitoring.driver_opts["com.docker.network.bridge.gateway_mode_ipv4"] == "isolated"
+    and networks("prometheus") == ["monitoring"]
+    and networks("prometheus-proxy") == ["monitoring", "prometheus-ui"]
+    and networks("api") == ["default", "monitoring"]
+    and ([networks("postgresql", "clamav", "migrate")[]] | unique) == ["default"]' <<< "$deployment" > /dev/null \
+  || fail "The containers are in other networks than expected, or the network of Prometheus is not isolated."
+docker run --rm --network none --read-only --tmpfs /tmp --user 101:101 --entrypoint nginx \
+  --volume "$repository_root/deploy/nginx/prometheus.conf:/etc/nginx/nginx.conf:ro" "$proxy_image" -t
 
 promtool() {
   docker run --rm --network none --volume "$repository_root:/src:ro" --entrypoint /bin/promtool "$image" "$@"
@@ -59,4 +69,4 @@ while read -r alert; do
   grep --quiet "docs/monitoring.md#${alert,,}\$" "$rules" || fail "$alert has no link to its instructions."
 done <<< "$alerts"
 
-log "PASSED: $(wc --lines <<< "$alerts") alert rules, and Prometheus only on loopback."
+log "PASSED: $(wc --lines <<< "$alerts") alert rules, and only the proxy is published, on loopback."

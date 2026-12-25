@@ -7,10 +7,12 @@ This is optional. The default deployment does not start Prometheus and sends no 
 Every other system that accepts OTLP works as well; see [Another monitoring system](#another-monitoring-system).
 
 ```text
-API --metrics, once a minute--> Prometheus <--127.0.0.1:9090-- you
+API --metrics, once a minute--> Prometheus <--only reading-- small proxy <--127.0.0.1:9090-- you
 ```
 
 ## Start
+
+This needs Docker 28 or newer. `docker version` shows yours. See [Security](#security) for the reason.
 
 Follow the [deployment guide](deployment.md) first. All commands run in the repository directory, with its two variables
 `COMPOSE_ENV_FILES` and `COMPOSE_FILE`. Append the file for monitoring to the second one, and start the stack again:
@@ -21,11 +23,11 @@ docker compose up --detach
 docker compose ps
 ```
 
-This starts the API again, and it starts one new container, `prometheus`. Use the same `COMPOSE_FILE` for every later command.
+This starts the API again, and it starts two new containers, `prometheus` and `prometheus-proxy`. Use the same `COMPOSE_FILE` for every later command.
 The file also sets all `FILESENTRY_OTLP_*` settings, so your own values have no effect while you use it.
 
-The files in `deploy/prometheus` must be readable for all users of the host, because Prometheus does not run as root. Otherwise it
-stops with `permission denied` in `docker compose logs prometheus`.
+`deploy/nginx/prometheus.conf` and the files in `deploy/prometheus` must be readable for all users of the host, because the two containers
+do not run as root. Otherwise they stop with `permission denied` in `docker compose logs prometheus prometheus-proxy`.
 
 If port 9090 is in use, set another one with `FILESENTRY_PROMETHEUS_PORT` in `deploy/.env`.
 
@@ -36,9 +38,9 @@ docker compose exec prometheus promtool query instant http://localhost:9090 file
 ```
 
 The command that finds the [address for `FILESENTRY_TRUSTED_PROXIES`](deployment.md#client-ip-addresses-behind-the-proxy) now also
-prints `invalid IP` or an empty line for the new network. Ignore that. The address of the proxy does not change.
+prints `invalid IP` or an empty line for the new network, which has no gateway. Ignore that. The address of the proxy does not change.
 
-To go back, run `docker compose rm --stop --force prometheus`, remove the file from `COMPOSE_FILE`, and run
+To go back, run `docker compose rm --stop --force prometheus prometheus-proxy`, remove the file from `COMPOSE_FILE`, and run
 `docker compose up --detach`. The volume `prometheus-data` keeps the collected values until you delete it.
 
 ## Look at alerts and values
@@ -71,17 +73,27 @@ Prometheus uses other names than [docs/metrics.md](metrics.md): dots become unde
 
 **Prometheus sends no messages.** You have to look at the page, or add
 [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/), which can send mails and chat messages. It is
-not part of this example. Nobody warns you if the whole host is down, so check `https://<your-host>/api/v1/files` from outside
+not part of this example. Prometheus reaches only the network `monitoring`, so Alertmanager must be in it too, and in a second
+network from which it can send.
+
+Nobody warns you if the whole host is down, so check `https://<your-host>/api/v1/files` from outside
 too. It must answer `401`.
 
 ## Security
 
-- **Prometheus has no login.** Whoever reaches its port can read all metrics, and can also send false ones, because the interface and the
-  receiver share one port. The Compose file publishes it only on `127.0.0.1`. Never change that to another address. If others need access,
-  put a proxy with a login and TLS in front.
-- Every user and program on the host can reach the port. False metrics can hide a problem or cause a false alert. They can do nothing else:
-  FileSentry never decides about a file from a metric.
-- Prometheus can reach neither PostgreSQL nor ClamAV. It shares only an internal network with the API.
+- **Prometheus has no login, and its interface and its receiver for metrics share one port.** So it publishes no port. A small nginx,
+  `prometheus-proxy`, publishes the interface on `127.0.0.1`. It has a list of the pages and requests that only read, and refuses everything
+  else with `403`: sending metrics, reloading, stopping, and the administration. The list is in `deploy/nginx/prometheus.conf`.
+- Every user and program on the host can read all metrics on `127.0.0.1:9090`. Never publish the port on another address. If others need
+  access, put a proxy with a login and TLS in front, which sends the header `Host: localhost`. The small proxy refuses all other names, because a website could
+  point its own name to `127.0.0.1` and then read the metrics in your browser.
+- **Docker 28 or newer closes the direct way too.** Normally, programs on a Linux host can reach every container at its own address, also
+  without a published port. The network `monitoring` uses the option `gateway_mode_ipv4: isolated`, so the host has no address in it. Docker 27
+  refuses this option: the start stops with an error, and the API keeps running as before. **Docker 26 and older ignore it without a message.** Every
+  program on the host that finds the address of the container can then send false metrics.
+- Whoever may use Docker, or is root on the host, can still do everything. The API can send metrics, because this is its task.
+- False metrics can hide a problem or cause a false alert. They can do nothing else: FileSentry never decides about a file from a metric.
+- Prometheus and the proxy can reach neither PostgreSQL nor ClamAV. They share only an internal network with the API.
 - Metrics contain no file names, users, or addresses, but they show how much FileSentry is used and when.
 - The metrics are not encrypted between the two containers. They do not leave the host.
 
@@ -90,11 +102,11 @@ too. It must answer `401`.
 Measured on 2026-12-25 on a shared server with 6 cores. The API sent about 450 time series once a minute, while a client uploaded one
 small file every 7 seconds. The values of the last 15 days were generated.
 
-| | Prometheus |
-|---|---|
-| Memory | 25 to 35 MiB on average, and up to 92 MiB in the first minutes after a start. With the file cache, at most 116 MiB. The Compose file allows 256 MiB |
-| CPU | 2 to 3% of one core. Prometheus needs this even with an empty configuration. The alert rules take a few milliseconds per minute |
-| Disk | 20 MB for 15 days, plus a few MB for the newest hours. Older values are deleted after 15 days or above 512 MB. The image needs about 360 MB (a download of 106 MB) |
+| | Prometheus | Proxy |
+|---|---|---|
+| Memory | 25 to 35 MiB on average, and up to 92 MiB in the first minutes after a start. With the file cache, at most 116 MiB. The Compose file allows 256 MiB | 2 MiB, and at most 5 MiB with the file cache. The Compose file allows 32 MiB |
+| CPU | 2 to 3% of one core. Prometheus needs this even with an empty configuration. The alert rules take a few milliseconds per minute | Nothing measurable while nobody looks. 1% of one core while the page was loaded again every 5 seconds |
+| Disk | 20 MB for 15 days, plus a few MB for the newest hours. Older values are deleted after 15 days or above 512 MB. The image needs about 360 MB (a download of 106 MB) | Only the image, about 30 MB (a download of 9 MB) |
 
 The API needs a little more too. With metrics on, an idle API uses about 12% more CPU time than before, which is 0.2% of
 one core. [Performance](performance.md#with-metrics-on) has the values under load.
@@ -272,6 +284,8 @@ in Git, or [silence](https://prometheus.io/docs/alerting/latest/alertmanager/#si
 docker compose exec prometheus promtool check config /etc/prometheus/prometheus.yml
 docker compose restart prometheus
 ```
+
+After a change of `deploy/nginx/prometheus.conf`, run `docker compose restart prometheus-proxy`.
 
 `scripts/check-monitoring.sh` runs the test cases of all rules, and `scripts/test-monitoring.sh` tests them with a real stack.
 

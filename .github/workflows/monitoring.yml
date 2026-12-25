@@ -9,6 +9,7 @@ on:
       - .github/workflows/monitoring.yml
       - deploy/docker-compose.yml
       - deploy/docker-compose.monitoring.yml
+      - deploy/nginx/prometheus.conf
       - deploy/prometheus/**
       - scripts/lib/stack-test.sh
       - scripts/test-monitoring.sh

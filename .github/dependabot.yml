@@ -97,7 +97,8 @@ updates:
   # cannot order ClamAV "_base" tags: it refreshes the digest of the pinned tag, but a new
   # ClamAV version must be set by hand. The optional docker-compose.monitoring.yml stays on a
   # long-term support version of Prometheus: other minor versions get fixes for only 6 weeks.
-  # Move to the next one by hand, at the latest when the support of this one ends.
+  # Move to the next one by hand, at the latest when the support of this one ends. The same applies to
+  # its proxy, which stays on the stable branch of nginx.
   - package-ecosystem: docker-compose
     directory: /deploy
     schedule:
@@ -114,6 +115,8 @@ updates:
       - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]
       - dependency-name: "prom/prometheus"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "nginx"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: github-actions

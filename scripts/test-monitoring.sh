@@ -2,6 +2,7 @@
 # Tests the optional monitoring, deploy/docker-compose.monitoring.yml, with a real stack: every metric
 # and attribute in the alert rules must arrive in Prometheus under that name, a healthy installation must
 # have no alert, and a stopped ClamAV, a full backlog, low disk space, and a stuck worker must have one.
+# From the host, it must be possible to read from Prometheus, but not to write.
 #
 # The test uses shorter intervals and shortens the time that an alert waits ("for"). The expressions of
 # the rules are not changed. The first start downloads the ClamAV signatures.
@@ -45,6 +46,72 @@ wait_for_no_alert() {
   done
 }
 
+# Usage: metrics_request <metric>. Prints a valid OTLP request with one value.
+metrics_request() {
+  jq --null-input --compact-output --arg name "$1" --arg time "$(date +%s)000000000" '{resourceMetrics: [{
+    resource: {attributes: [{key: "service.name", value: {stringValue: "test"}}]},
+    scopeMetrics: [{metrics: [{name: $name, gauge: {dataPoints: [{timeUnixNano: $time, asDouble: 1}]}}]}]}]}'
+}
+
+# Usage: check_refused <method> <path> [curl arguments]. Sends metrics to the published port. The path goes
+# out exactly as given. The answer must come from the proxy, not from Prometheus.
+check_refused() {
+  local method="$1" path="$2" status
+  shift 2
+  status="$(curl -q --silent --noproxy '*' --max-time 10 --request "$method" --request-target "$path" \
+    --header 'Content-Type: application/json' --data "$(metrics_request intruder)" \
+    --output "$work_dir/body" --write-out '%{http_code}' "$@" "$prometheus_url/")" || fail "$method $path did not complete."
+  if [[ ! "$status" =~ ^4(00|03|05|13)$ || "$(< "$work_dir/body")" != *'<center>nginx</center>'* ]]; then
+    fail "$method $path returned HTTP $status and was not refused by the proxy."
+  fi
+}
+
+check_proxy() {
+  local receiver=/api/v1/otlp/v1/metrics path method names address
+  # The same request is valid, and works in the private network.
+  metrics_request allowed > "$work_dir/allowed.json"
+  "${compose[@]}" exec -T prometheus-proxy wget -q -O /dev/null --header 'Content-Type: application/json' \
+    --post-data "$(cat "$work_dir/allowed.json")" "http://prometheus:9090$receiver" || fail "Prometheus accepts no metrics."
+
+  for path in "$receiver" "/$receiver" "$receiver/" "$receiver?/api/v1/labels" /api/v1//otlp/v1/metrics \
+    /api/v1/labels/../otlp/v1/metrics /api/v1/labels/%2e%2e/otlp/v1/metrics /api/v1/labels/..%2fotlp/v1/metrics \
+    /api/v1%2Fotlp/v1/metrics /api/v1/%6ftlp/v1/metrics /API/V1/OTLP/v1/metrics "/api/v1/labels;/../otlp/v1/metrics" \
+    "/api/v1/labels#$receiver" "/assets/..$receiver" "http://localhost$receiver" \
+    /api/v1/write /api/v1//write /api/v1/read /api/v1/admin/tsdb/snapshot /api/v1/admin/tsdb/delete_series \
+    /-/reload /-/quit /debug/pprof/heap /metrics /federate; do
+    check_refused POST "$path" --header 'X-HTTP-Method-Override: GET' --header "X-Original-URL: $receiver"
+    check_refused GET "$path" --header 'X-HTTP-Method-Override: POST' --header "X-Original-URL: $receiver"
+  done
+  check_refused POST "/api/v1/labels?x=/../../otlp/v1/metrics"
+  for method in PUT PATCH DELETE OPTIONS TRACE; do
+    check_refused "$method" "$receiver"
+    check_refused "$method" /api/v1/labels
+  done
+  check_refused GET /query --header 'Host: website.example'
+  head --bytes=100000 /dev/zero | tr '\0' a > "$work_dir/large"
+  check_refused POST /api/v1/labels --data "@$work_dir/large"
+
+  names="$(prometheus label/__name__/values | jq --raw-output '.data[]')"
+  grep --line-regexp allowed <<< "$names" > /dev/null || fail "The valid metric did not arrive."
+  if grep intruder <<< "$names"; then fail "The host can send metrics to Prometheus."; fi
+
+  # The interface, its script, a query, and the suggestions of its input field.
+  curl -q --silent --fail --noproxy '*' --output "$work_dir/body" "$prometheus_url/query" || fail "The interface does not work."
+  path="$(grep --only-matching '/assets/[^"]*\.js' "$work_dir/body")"
+  curl -q --silent --fail --noproxy '*' --output /dev/null "$prometheus_url$path" || fail "The interface has no script."
+  [[ "$(prometheus query --get --data-urlencode 'query=1 + 1' | jq --raw-output '.data.result[1]')" == 2 ]] \
+    || fail "A query does not work."
+  prometheus series --data-urlencode 'match[]=allowed' | jq --exit-status '.data | length == 1' > /dev/null \
+    || fail "The input field gets no suggestions."
+
+  # Only over the proxy. With rootless Docker, the host never reaches the address of a container.
+  [[ -z "$("${compose[@]}" port prometheus 9090 2> /dev/null | grep --invert-match ':0$' || true)" ]] || fail "Prometheus publishes its port."
+  address="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${compose[@]}" ps --quiet prometheus)")"
+  if curl -q --silent --noproxy '*' --max-time 5 --output /dev/null "http://$address:9090/-/ready"; then
+    fail "The host reaches Prometheus without the proxy."
+  fi
+}
+
 require_commands docker git curl jq
 start_test monitoring
 clone_repository
@@ -80,7 +147,7 @@ compose+=(--file "$checkout/deploy/docker-compose.monitoring.yml" --file "$work_
 
 log "Building and starting the stack. The first ClamAV start takes several minutes."
 start_current_stack
-address="$("${compose[@]}" port prometheus 9090)"
+address="$("${compose[@]}" port prometheus-proxy 8080)"
 [[ "$address" == 127.0.0.1:* ]] || fail "Prometheus is published on '$address'."
 prometheus_url="http://$address"
 curl -q --silent --fail --noproxy '*' --retry 10 --retry-all-errors --output /dev/null "$prometheus_url/-/ready" \
@@ -88,6 +155,9 @@ curl -q --silent --fail --noproxy '*' --retry 10 --retry-all-errors --output /de
 prometheus query --request GET --header 'Origin: https://example.com' --data-urlencode query=1 --get \
   --dump-header "$work_dir/headers" --output /dev/null
 if grep --ignore-case '^access-control-allow-origin' "$work_dir/headers"; then fail "Other websites may read from Prometheus."; fi
+
+log "Checking what the host can do with the published port."
+check_proxy
 
 # Docker does not forward anything between two networks.
 container="$("${compose[@]}" ps --quiet prometheus)"

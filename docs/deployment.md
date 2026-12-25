@@ -232,8 +232,8 @@ curl --fail http://127.0.0.1:8080/health/ready
 | `/health/ready` | PostgreSQL and ClamAV answer too. Otherwise the status is `503` |
 
 `Healthy` does not mean that everything is fine. The optional [monitoring with Prometheus](monitoring.md) watches the points
-below and shows an alert with instructions, except for the certificate and the backup. It needs one more container. The name
-of each alert is in brackets. Without it, monitor these yourself with the logs:
+below and shows an alert with instructions, except for the certificate and the backup. It needs two more containers and Docker 28 or
+newer. The name of each alert is in brackets. Without it, monitor these yourself with the logs:
 
 - **Free disk space** (`FileSentryLowDiskSpace`). When it is low, uploads get `507` and scanned files stay in `Scanning`, but
   readiness stays `200`. The API logs a warning that starts with `Free storage space is unknown or
