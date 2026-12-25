@@ -561,7 +561,8 @@ measure them and keep the last result in memory. A failed or old result is not r
 
 - **`DatabaseSampler`** runs only while metrics are exported. It reads the backlog every minute and the totals of all files
   every 10 minutes, one query after the other on one connection. All queries use existing indexes, and PostgreSQL
-  stops them after 5 seconds. The definition of a waiting file is shared with `ScanBacklogService`.
+  stops them after 5 seconds. With 1 million records, the totals took 0.7 seconds, and up to 4 seconds before the first
+  `VACUUM` of the table. The definition of a waiting file is shared with `ScanBacklogService`.
 - **`SignatureMonitor`** sends `VERSION` to ClamAV once per hour, also without metrics, because it logs a warning about old
   signatures. The answer is limited in length and time and is read strictly: anything unexpected counts as unknown, never
   as current. Only the version number and the date leave the parser. They change neither a scan nor readiness.
