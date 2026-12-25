@@ -237,12 +237,16 @@ afterwards.
    ```
 
    The `migrate` service must show `Exited (0)`.
+   The first start marks the three storage volumes as the storage of this installation, see
+   [Storage markers](backup-restore.md#storage-markers). If the API stops with the message that none of the listed files
+   was found, a wrong or empty volume is mounted. Nothing was changed. Stop it, mount the right volume, and start again.
 5. [Check the result](#6-check-the-result). An interrupted scan starts again after at most 3 minutes.
 
 To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as described under
 [Replace an existing installation](backup-restore.md#replace-an-existing-installation). Set
 `FILESENTRY_IMAGE` back to v1.1.0 if you use a published image. **Everything that changed after the
-upgrade is lost.** Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
+upgrade is lost.** v1.1.0 does not know the markers of the newer version and does not check the volumes. If it finds
+one, it reports it as `UnexpectedEntry` and never removes it. Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
 is not supported.
 
 ## How this is tested

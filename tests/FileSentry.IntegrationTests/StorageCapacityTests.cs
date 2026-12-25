@@ -591,7 +591,7 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
 
         Assert.Equal(
             await GetTotalChargedBytesAsync(),
-            new DirectoryInfo(factory.QuarantineRootPath).EnumerateFiles().Sum(file => file.Length));
+            StoredFiles(factory.QuarantineRootPath).Sum(path => new FileInfo(path).Length));
         Assert.Empty(ListNames(factory.TempRootPath));
         Assert.Equal(0, Guard(host).ReservedBytes);
     }
@@ -664,7 +664,8 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
             maximumTotalBytes: 100 * MiB);
         using HttpClient client = _context.CreateClient(host);
         Guid ownerId = await _context.CreateOwnerAsync();
-        SetDirectoryMode(factory.CleanRootPath, UnixFileMode.None);
+        // The area cannot be listed, but its marker can still be opened.
+        SetDirectoryMode(factory.CleanRootPath, UnixFileMode.UserExecute);
         try
         {
             await AssertCapacityProblemAsync(
@@ -1125,6 +1126,7 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
         Directory.CreateDirectory(root);
         Directory.CreateDirectory(otherDevice);
         Directory.CreateSymbolicLink(Path.Combine(root, "quarantine"), otherDevice);
+        MarkStorage(factory, root);
         try
         {
             using WebApplicationFactory<Program> host = CreateHost(
@@ -1140,11 +1142,11 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
 
             Guid fileId = await UploadAcceptedAsync(client, ownerId, pdf);
 
-            string stored = Assert.Single(Directory.GetFiles(otherDevice));
+            string stored = Assert.Single(StoredFiles(otherDevice));
             Assert.Equal(SHA256.HashData(pdf), SHA256.HashData(File.ReadAllBytes(stored)));
             Assert.Empty(ListNames(Path.Combine(root, "temp")));
             Assert.True(await ScanCleanAsync(host, new ManualTime()));
-            Assert.Empty(Directory.GetFiles(otherDevice));
+            Assert.Empty(StoredFiles(otherDevice));
             Assert.Equal(pdf, File.ReadAllBytes(Path.Combine(root, "clean", Path.GetFileName(stored))));
             Assert.Equal(FileRecordStatus.Clean, (await _context.LoadRecordAsync(fileId))!.Status);
             Assert.Equal(0, Guard(host).ReservedBytes);
@@ -1220,7 +1222,7 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
     }
 
     private IEnumerable<long> TempLengths() =>
-        new DirectoryInfo(factory.TempRootPath).EnumerateFiles().Select(file => file.Length);
+        StoredFiles(factory.TempRootPath).Select(path => new FileInfo(path).Length);
 
     private async Task SeedChargedBytesAsync(long sizeBytes)
     {
@@ -1422,6 +1424,7 @@ public sealed class StorageCapacityTests(AuthenticationApiFactory factory) : IAs
                 .Where(entry => entry.Value.Filesystem == filesystem)
                 .Sum(entry => new DirectoryInfo(Path.Combine(StorageRoot, entry.Key))
                     .EnumerateFiles()
+                    .Where(file => file.Name != StorageMarker.FileName)
                     .Sum(file => file.Exists ? file.Length : 0));
             return new StorageSpace(filesystem, capacity - used);
         }

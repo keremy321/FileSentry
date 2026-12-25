@@ -1,3 +1,4 @@
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Infrastructure.Options;
 using Microsoft.Extensions.Options;
 
@@ -50,6 +51,14 @@ public sealed class StoragePathProvider
     public string QuarantineRootPath { get; }
 
     public string CleanRootPath { get; }
+
+    public string GetAreaPath(StorageArea area) => area switch
+    {
+        StorageArea.Temp => TempRootPath,
+        StorageArea.Quarantine => QuarantineRootPath,
+        StorageArea.Clean => CleanRootPath,
+        _ => throw new ArgumentOutOfRangeException(nameof(area))
+    };
 
     public const string StorageNameSuffix = ".quarantine";
 

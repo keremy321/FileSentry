@@ -1,5 +1,6 @@
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
+using FileSentry.Api.Persistence;
 
 namespace FileSentry.Api.Application.Storage;
 
@@ -20,6 +21,7 @@ internal sealed class StorageMaintenanceRun
     private readonly int[] _loggedLines = new int[Enum.GetValues<StorageFinding>().Length];
     private readonly HashSet<StorageArea> _unverifiableAreas = [];
     private readonly StoragePathProvider _storagePaths;
+    private readonly StorageIdentityGate _storageIdentity;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly long _startedTimestamp;
@@ -31,6 +33,7 @@ internal sealed class StorageMaintenanceRun
         StorageMaintenanceCheck check,
         StorageMaintenanceOptions options,
         StoragePathProvider storagePaths,
+        StorageIdentityGate storageIdentity,
         TimeProvider timeProvider,
         ILogger logger)
     {
@@ -44,6 +47,7 @@ internal sealed class StorageMaintenanceRun
         ScanFailedRetentionDays = options.ScanFailedRetentionDays;
         DeletedRecordRetentionDays = options.DeletedRecordRetentionDays;
         _storagePaths = storagePaths;
+        _storageIdentity = storageIdentity;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -88,8 +92,8 @@ internal sealed class StorageMaintenanceRun
     };
 
     // The one place that decides whether an area can be trusted now. Every run asks it for each area
-    // before its first step, and again before each removal in quarantine or clean storage. An area
-    // that failed once stays excluded from this run.
+    // before its first step, and again before each removal. An area that failed once stays excluded from this
+    // run.
     public bool VerifyArea(StorageArea area)
     {
         if (!IsVerified(area))
@@ -100,7 +104,10 @@ internal sealed class StorageMaintenanceRun
         try
         {
             StorageInspector.VerifyRoot(GetRootPath(area));
-            return true;
+            // An area of another installation is not trusted, and neither is one that cannot be checked.
+            return _storageIdentity.IsVerified()
+                ? true
+                : throw new IOException("The storage identity is not verified.");
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -108,6 +115,22 @@ internal sealed class StorageMaintenanceRun
             MarkAreaUnverifiable(area, exception);
             return false;
         }
+    }
+
+    // Directly before each change, after the records that allow it were read on the same connection: the
+    // database can have been replaced since the start of the run. Then the change is left out, so the run is not
+    // complete.
+    public async Task<bool> IsStorageVerifiedAsync(
+        FileSentryDbContext dbContext,
+        CancellationToken cancellationToken)
+    {
+        bool isVerified = await _storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
+        if (!isVerified)
+        {
+            MarkIncomplete();
+        }
+
+        return isVerified;
     }
 
     // Once an area fails verification or enumeration, every later pass of this run that

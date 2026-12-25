@@ -11,5 +11,6 @@ public enum AuditEventType
     FileDeleted = 6,
     OrphanedStorageRemoved = 7,
     FailedScanRetentionDeleted = 8,
-    DeletedRecordPurged = 9
+    DeletedRecordPurged = 9,
+    StorageAccepted = 10
 }

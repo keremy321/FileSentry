@@ -68,8 +68,8 @@ public sealed class StorageMaintenanceScaleTests(AuthenticationApiFactory factor
         Assert.Equal(2, first.Detected(StorageFinding.CircuitOpen));
         Assert.Equal(QuarantineOrphanCount + CleanOrphanCount, first.Detected(StorageFinding.OrphanedFile));
         Assert.Equal(0, first.Resolved(StorageFinding.OrphanedFile));
-        Assert.Equal(RecordCount - missing.Count + QuarantineOrphanCount, Directory.GetFiles(factory.QuarantineRootPath).Length);
-        Assert.Equal(CleanOrphanCount, Directory.GetFiles(factory.CleanRootPath).Length);
+        Assert.Equal(RecordCount - missing.Count + QuarantineOrphanCount, StoredFiles(factory.QuarantineRootPath).Length);
+        Assert.Equal(CleanOrphanCount, StoredFiles(factory.CleanRootPath).Length);
         Assert.Equal(missing.Count, first.Detected(StorageFinding.MissingBytes));
         Assert.Equal(0, first.Detected(StorageFinding.UnexpectedEntry));
         Assert.Equal(TempCount, first.Detected(StorageFinding.ExpiredTempFile));
@@ -84,8 +84,8 @@ public sealed class StorageMaintenanceScaleTests(AuthenticationApiFactory factor
         Assert.Equal(1, second.Detected(StorageFinding.CircuitOpen));
         Assert.Equal(QuarantineOrphanCount + CleanOrphanCount, second.Detected(StorageFinding.OrphanedFile));
         Assert.Equal(CleanOrphanCount, second.Resolved(StorageFinding.OrphanedFile));
-        Assert.Empty(Directory.GetFiles(factory.CleanRootPath));
-        Assert.Equal(RecordCount - missing.Count + QuarantineOrphanCount, Directory.GetFiles(factory.QuarantineRootPath).Length);
+        Assert.Empty(StoredFiles(factory.CleanRootPath));
+        Assert.Equal(RecordCount - missing.Count + QuarantineOrphanCount, StoredFiles(factory.QuarantineRootPath).Length);
         Assert.Equal(missing.Count, second.Detected(StorageFinding.MissingBytes));
         Assert.Equal(1000, second.Resolved(StorageFinding.ExpiredTempFile));
         AssertTempsRemaining(temps, TempCount - 1100);

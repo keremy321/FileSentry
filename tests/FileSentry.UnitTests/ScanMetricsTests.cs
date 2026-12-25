@@ -71,7 +71,7 @@ public sealed class ScanMetricsTests : IDisposable
         List<string> values = Record(() => Array.ForEach(reasons, _metrics.RecordDeferral));
 
         Assert.Equal(
-            new[] { "other", "low_space", "not_writable", "flush_failed", "unreadable", "locked", "other" }
+            new[] { "other", "low_space", "not_writable", "flush_failed", "unreadable", "locked", "storage_not_verified", "other" }
                 .Select(name => $"promotion.deferrals {name} 1"),
             values);
     }

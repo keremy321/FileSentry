@@ -13,6 +13,7 @@ namespace FileSentry.Api.Application.Storage;
 public sealed class StorageMaintenanceRunner(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     StorageReconciler reconciler,
     StorageRetentionService retention,
     StorageMaintenanceMetrics metrics,
@@ -97,6 +98,16 @@ public sealed class StorageMaintenanceRunner(
         StorageMaintenanceOptions configured,
         CancellationToken cancellationToken)
     {
+        if (!await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken))
+        {
+            logger.LogError(
+                "Storage maintenance run skipped because storage is not verified as the storage of this installation.");
+            // Its position belongs to storage that was replaced, so the next run starts again.
+            state.UnfinishedCheck = null;
+            report.Outcome = StorageMaintenanceOutcome.Skipped;
+            return;
+        }
+
         StorageMaintenanceCheck check = state.UnfinishedCheck ?? new StorageMaintenanceCheck();
         // Only a run that ends normally puts it back, so after an error the check starts again.
         state.UnfinishedCheck = null;
@@ -105,7 +116,7 @@ public sealed class StorageMaintenanceRunner(
             report.ContinueFrom(check.Report);
         }
 
-        var run = new StorageMaintenanceRun(report, check, configured, storagePaths, timeProvider, logger);
+        var run = new StorageMaintenanceRun(report, check, configured, storagePaths, storageIdentity, timeProvider, logger);
         logger.LogInformation(
             "Storage maintenance run {MaintenanceCorrelationId} started in {MaintenanceMode} mode.",
             run.CorrelationId,
@@ -122,8 +133,16 @@ public sealed class StorageMaintenanceRunner(
         run.VerifyArea(StorageArea.Quarantine);
         run.VerifyArea(StorageArea.Clean);
 
+        bool isStorageVerified = true;
         while (check.Pass != StorageMaintenancePass.Finished)
         {
+            // Also for the passes that only change records.
+            isStorageVerified = await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken);
+            if (!isStorageVerified)
+            {
+                break;
+            }
+
             if (await RunPassAsync(run, check.Pass, cancellationToken))
             {
                 check.Pass++;
@@ -151,7 +170,7 @@ public sealed class StorageMaintenanceRunner(
         }
 
         report.Outcome = StorageMaintenanceOutcome.Incomplete;
-        bool continues = !isFinished && run.AreAllAreasVerified;
+        bool continues = !isFinished && run.AreAllAreasVerified && isStorageVerified;
         if (continues)
         {
             check.Report = report;

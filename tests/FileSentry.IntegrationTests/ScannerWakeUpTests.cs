@@ -5,6 +5,7 @@ using System.Text.Json;
 using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
+using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Infrastructure.Storage;
@@ -174,6 +175,36 @@ public sealed class ScannerWakeUpTests(AuthenticationApiFactory factory) : IAsyn
         {
             Assert.Equal(FileRecordStatus.Clean, await GetStatusAsync(fileId));
         }
+    }
+
+    // The worker must neither run in a fast loop meanwhile nor need a restart afterwards.
+    [Fact]
+    public async Task StorageThatIsNotVerified_IsAskedAgainAfterTheUsualDelay()
+    {
+        string marker = Path.Combine(factory.CleanRootPath, StorageMarker.FileName);
+        byte[] content = await File.ReadAllBytesAsync(marker);
+        FileRecord file = await _context.InsertWaitingAsync("clean");
+        File.Delete(marker);
+        try
+        {
+            await StartAsync();
+            _commands.Clear();
+            await RunForAsync(6 * LongestDelay);
+
+            Assert.InRange(_commands.Count, 1, 40);
+            Assert.Equal(FileRecordStatus.PendingScan, await GetStatusAsync(file.Id));
+            Assert.Equal(0, await _context.CountScanAttemptsAsync(file.Id));
+            // It waits as planned, so nothing says that it hangs.
+            Assert.False(_host.Services.GetRequiredService<WorkerHealth>().Scanner.IsStalled);
+        }
+        finally
+        {
+            await File.WriteAllBytesAsync(marker, content);
+        }
+
+        await RunForAsync(LongestDelay);
+
+        Assert.Equal(FileRecordStatus.Clean, await GetStatusAsync(file.Id));
     }
 
     [Fact]

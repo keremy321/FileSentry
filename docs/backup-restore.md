@@ -13,7 +13,8 @@ See the [deployment guide](deployment.md) for everything else about running File
 | Users, file records, scan results, audit events | PostgreSQL, volume `postgres-data` | Yes, as `database.dump` |
 | Scanned files | volume `filesentry-clean` | Yes, in `files.tar` |
 | Files that wait for a scan or whose scan failed | volume `filesentry-quarantine` | Yes, in `files.tar` |
-| Unfinished uploads | volume `filesentry-temp` | No. They were never accepted |
+| Unfinished uploads | `*.tmp` in volume `filesentry-temp` | No. They were never accepted |
+| Storage markers | `.filesentry-storage` in each of the three volumes `filesentry-temp`, `filesentry-quarantine`, and `filesentry-clean` | Yes. Without them the restored API does not start |
 | Virus signatures | volume `clamav-signatures` | No. ClamAV downloads them again |
 | `deploy/.env` with all passwords and keys | host | **No. Keep it separately**, see below |
 | Your Compose override, proxy configuration, TLS key | host | **No. Keep them separately** |
@@ -56,6 +57,21 @@ FileSentry never repairs such differences. The simplest way to avoid them is to 
 the backup. Uploads, downloads, deletions, scans, and storage maintenance all run in the API
 process, so nothing changes while it is stopped. PostgreSQL keeps running for the dump.
 
+## Storage markers
+
+Since v1.2.0, the database holds a random ID of the installation, and each storage volume holds a small file
+`.filesentry-storage` with the same ID. The API does not start if they do not match, so a wrong or empty volume
+is noticed. The backup below contains the ID and all three markers, so a restore of both parts starts normally.
+
+- A backup from before v1.2.0 has neither the ID nor the markers. The first start creates them, as after an
+  upgrade.
+- A backup of v1.2.0 needs the marker in `temp` too. The command of older guides saved only `quarantine` and
+  `clean`. With such a backup the API reports that `Temp` does not belong to this installation. After all files
+  matched in [step 4 of the restore](#4-check-the-files-and-start-the-api), accept the empty `temp` volume as
+  described under [Accept storage](#accept-storage).
+- **The markers do not notice a database and files from two different backups of the same installation**,
+  because both have the same ID. Only the comparison below and the report of storage maintenance show this.
+
 ## Preparation
 
 Run these commands in the repository directory, in every new shell:
@@ -96,7 +112,7 @@ and keep the older ones.
      > "$backup/database.dump"
 
    docker compose run --rm --no-deps -T --entrypoint tar api \
-     --create --directory /var/lib/filesentry quarantine clean \
+     --create --directory /var/lib/filesentry --exclude='*.tmp' quarantine clean temp \
      > "$backup/files.tar"
 
    git rev-parse HEAD > "$backup/version.txt"
@@ -306,6 +322,105 @@ Then restore as above, and use the new name in the volume check of step 1. From 
 `COMPOSE_PROJECT_NAME` in every shell in which you use Compose; without it, Compose starts the old
 installation. Delete the old volumes only when the restored installation has been checked.
 
+## Move to a new server
+
+Make a [backup](#back-up), but do not start the API again, and [restore](#restore) it on the new server. The backup
+contains the ID and the markers, so the new installation starts normally. Never let both installations run:
+they have the same ID, so nothing notices if their volumes or databases are mixed later.
+
+## Move a volume to another disk
+
+Copy the volume completely, also the hidden marker, and keep the old one until the end. The example moves
+`filesentry-clean`. The new volume uses a directory on another disk, which must be empty:
+
+```bash
+docker compose stop api
+docker volume create --opt type=none --opt o=bind --opt device=/path/on/new/disk filesentry-clean-moved
+docker run --rm --user root \
+  --volume filesentry_filesentry-clean:/from:ro --volume filesentry-clean-moved:/to \
+  --entrypoint cp "$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps --all --quiet api)")" \
+  -a /from/. /to/
+```
+
+Add the new volume to your Compose override file, and start again:
+
+```yaml
+volumes:
+  filesentry-clean:
+    name: filesentry-clean-moved
+    external: true
+```
+
+```bash
+docker compose up --detach
+```
+
+If the API reports that `Clean` does not belong to this installation, the copy is not complete, or Compose does not
+use the new volume. Repeat the copy. **Do not accept the storage with the command below**, because files could be
+missing too. Compare the files as in [step 4 of the restore](#4-check-the-files-and-start-the-api), and delete the old
+volume only when they match.
+
+## A volume is lost
+
+The API does not start, or it answers with `503 STORAGE_NOT_VERIFIED`, and its log names a storage area that does not
+belong to this installation. Nothing was changed or deleted. Go through these steps in this order:
+
+1. **Look for the volume.** Often it still exists and only another one is mounted, for example because of another
+   project name or a missing override file. `docker volume ls` lists all volumes, and `docker compose config --volumes`
+   the ones that Compose uses. Mount the right one and start again.
+2. **Restore a backup**, database and files together, if the volume does not exist any more.
+3. Only if there is no usable backup either, continue without the files: [accept the storage](#accept-storage).
+
+### Accept storage
+
+`--accept-storage` is a one-time command of the FileSentry image. It writes the markers of this installation
+into volumes that do not have them, and one audit event. It deletes, moves, and changes no file and no file record.
+
+1. Set the values of [step 3 of the restore](#1-prepare-the-host) in `deploy/.env`, so that maintenance only
+   reports. The command refuses `Enforce`.
+2. Stop the API, also if it does not run at the moment.
+
+   ```bash
+   docker compose stop api
+   ```
+
+   The command refuses to run next to an API, but it only sees an API that is connected to the database. Docker
+   restarts an API that refused to start again and again. Between two attempts the command can run, and the next attempt
+   then starts with the storage you accepted, before you checked it. An API that just lost its database
+   connection is not seen either. It can continue uploads and downloads for up to about 20 seconds, and a file that it
+   accepts in that time can be missing afterwards. Then it stops all file operations until it is restarted.
+
+3. Show the differences. This changes nothing.
+
+   ```bash
+   docker compose run --rm migrate --accept-storage
+   ```
+
+   The command shows for each area whether its marker matches, whether files that the database lists were found, and
+   how many files the database lists in total. It ends with a code. Check that it is the right database, and that the
+   areas it wants to mark are the ones you expect. An area with the marker of **another installation** is almost
+   certainly the wrong volume.
+
+4. Accept them with this code. It works once. Another installation or other volumes have another code.
+
+   ```bash
+   docker compose run --rm migrate --accept-storage <code>
+   ```
+
+   If the command stops in the middle, run it again from step 3. Without any differences it says that there is nothing
+   to accept.
+
+5. Start the API, and [review the maintenance report](#5-review-the-maintenance-report).
+
+   ```bash
+   docker compose up --detach
+   ```
+
+The records of lost files stay. Maintenance reports them as `MissingBytes`, downloads fail with
+`FILE_CONTENT_UNAVAILABLE`, files that waited for a scan end as `ScanFailed`, and all of them still count toward the
+quota until their owners delete them. Files that no record knows are reported as `OrphanedFile`. Do not use `Enforce`
+before you know where they come from, because it deletes them.
+
 ## Practise the restore
 
 A backup that was never restored is not reliable. Practise regularly, and after each upgrade,
@@ -341,7 +456,9 @@ docker compose build
 
 [`scripts/test-backup-restore.sh`](../scripts/test-backup-restore.sh) runs the backup and the restore in
 a separate, disposable Compose project. It uses new passwords and keys, compares every SHA-256, and
-requires `Findings=none`. It runs weekly and for changes that affect upgrades.
+requires `Findings=none`. [`scripts/test-storage-identity.sh`](../scripts/test-storage-identity.sh) starts an
+installation with wrong, swapped, incompletely copied, moved, and lost volumes, and with a database that is older than
+the files. Both run weekly and for changes that affect upgrades.
 
 ### Recorded test by hand
 

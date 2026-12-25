@@ -1,4 +1,5 @@
 using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Contracts.Files;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
@@ -13,6 +14,7 @@ namespace FileSentry.Api.Application.Files;
 public sealed class FileAccessService(
     FileSentryDbContext dbContext,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     AuditEventWriter auditWriter,
     TimeProvider timeProvider,
     ILogger<FileAccessService> logger)
@@ -139,6 +141,7 @@ public sealed class FileAccessService(
             throw ContentUnavailable(record.Id);
         }
 
+        EnsureStorageIsVerified(storageIdentity.IsVerified());
         try
         {
             string cleanPath = storagePaths.GetCleanPath(record.StorageName);
@@ -229,6 +232,9 @@ public sealed class FileAccessService(
             throw NotFound();
         }
 
+        // In other storage the bytes look deleted although they still exist. So the check is repeated before the
+        // record says that they are gone.
+        EnsureStorageIsVerified(await storageIdentity.IsVerifiedAsync(dbContext, cancellationToken));
         try
         {
             DeleteStoredBytes(record.StorageName);
@@ -248,6 +254,7 @@ public sealed class FileAccessService(
                 "The file could not be deleted safely.");
         }
 
+        EnsureStorageIsVerified(storageIdentity.IsVerified());
         if (record.ActiveScanAttemptId is Guid attemptId)
         {
             ScanAttempt? attempt = await dbContext.ScanAttempts.SingleOrDefaultAsync(
@@ -296,6 +303,18 @@ public sealed class FileAccessService(
             previousStatus,
             FileRecordStatus.Deleted,
             correlationId);
+    }
+
+    private static void EnsureStorageIsVerified(bool isVerified)
+    {
+        if (!isVerified)
+        {
+            throw new FileAccessException(
+                StatusCodes.Status503ServiceUnavailable,
+                StorageIdentityGate.ErrorCode,
+                StorageIdentityGate.ErrorTitle,
+                StorageIdentityGate.ErrorDetail);
+        }
     }
 
     private void DeleteStoredBytes(string storageName)

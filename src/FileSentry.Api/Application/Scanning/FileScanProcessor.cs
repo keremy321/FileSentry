@@ -1,3 +1,4 @@
+using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Options;
@@ -12,6 +13,7 @@ public sealed class FileScanProcessor(
     IClamAvClient clamAvClient,
     ClamAvAvailability availability,
     StoragePathProvider storagePaths,
+    StorageIdentityGate storageIdentity,
     IOptions<ClamAvOptions> clamAvOptions,
     ILogger<FileScanProcessor> logger,
     ScanMetrics? metrics = null,
@@ -21,8 +23,11 @@ public sealed class FileScanProcessor(
     // promotion waits, or its infected bytes remain. GetNextDueTimeAsync did not know about it yet.
     public bool LeftWork { get; private set; }
 
-    public Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken) =>
-        workflow.PrepareDurableWorkAsync(cancellationToken);
+    // In storage that is not verified, files can look missing, so no work is done and no record changes.
+    public async Task<int> PrepareDurableWorkAsync(CancellationToken cancellationToken) =>
+        storageIdentity.IsVerified()
+            ? await workflow.PrepareDurableWorkAsync(cancellationToken)
+            : 0;
 
     public Task<DateTimeOffset?> GetNextDueTimeAsync(CancellationToken cancellationToken) =>
         workflow.GetNextDueTimeAsync(cancellationToken);
@@ -30,7 +35,9 @@ public sealed class FileScanProcessor(
     public async Task<bool> ProcessNextAsync(CancellationToken cancellationToken)
     {
         LeftWork = false;
-        if (!await CanClaimAsync(cancellationToken))
+        // The storage comes second: the worker sleeps until the next check of ClamAV is due, so that check
+        // must not be left out.
+        if (!await CanClaimAsync(cancellationToken) || !storageIdentity.IsVerified())
         {
             return false;
         }
@@ -63,6 +70,15 @@ public sealed class FileScanProcessor(
                 clamAvOptions.Value.StreamChunkSizeBytes,
                 out FileStream? opened);
             await using FileStream? content = opened;
+            if (!(content is null
+                ? await workflow.IsStorageVerifiedAsync(cancellationToken)
+                : storageIdentity.IsVerified()))
+            {
+                // The storage changed after the claim. The file waits, and the attempt is given back.
+                await workflow.ReleaseClaimAsync(job, ScanFailureCode.StorageError);
+                return false;
+            }
+
             if (content is null)
             {
                 logger.LogError(

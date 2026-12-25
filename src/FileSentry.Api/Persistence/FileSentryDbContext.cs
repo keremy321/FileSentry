@@ -1,6 +1,7 @@
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
+using FileSentry.Api.Domain.Storage;
 using FileSentry.Api.Persistence.Configurations;
 using FileSentry.Api.Security;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -16,6 +17,8 @@ public sealed class FileSentryDbContext(DbContextOptions<FileSentryDbContext> op
     public DbSet<ScanAttempt> ScanAttempts => Set<ScanAttempt>();
 
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+
+    public DbSet<StorageIdentity> StorageIdentities => Set<StorageIdentity>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -33,5 +36,6 @@ public sealed class FileSentryDbContext(DbContextOptions<FileSentryDbContext> op
         builder.ApplyConfiguration(new AuditEventConfiguration());
         builder.ApplyConfiguration(new FileRecordConfiguration());
         builder.ApplyConfiguration(new ScanAttemptConfiguration());
+        builder.ApplyConfiguration(new StorageIdentityConfiguration());
     }
 }
