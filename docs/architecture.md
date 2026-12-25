@@ -127,13 +127,13 @@ files, so a wrong `temp` volume without a marker cannot be noticed at the first 
 - before each step of the worker, after a claim, before a promotion, and before it removes the original;
 - before a maintenance run, before each of its passes, and before each removal in quarantine and clean storage.
 
-There is no stored result that could become old, and work continues once the markers match again. The worker asks again
-after its usual delay of at most 10 seconds. Requests
-get `503 STORAGE_NOT_VERIFIED`. The ID itself is read from the database only at the start, and again after the
-connection of the lock below was lost. A volume that is replaced between the check and the next access is noticed by
-the next check only. A file that is already open stays readable. If a volume is replaced while an upload is
-received, its bytes can be written to the wrong volume, but the upload is not accepted and removes them again. If it is
-replaced after the write, they can stay in the old volume without a record, like after a crash.
+There is no stored result that could become old, and work continues once the markers match again. The worker asks
+again after its usual delay of at most 10 seconds. Requests get `503 STORAGE_NOT_VERIFIED`. The ID itself is read
+from the database only at the start, and again after the connection of the lock below was lost. A volume that is
+replaced between the check and the next access is noticed by the next check only. A file that is already open stays
+readable. If a volume is replaced while an upload is received, its bytes can be written to the wrong volume, but the
+upload is not accepted and removes them again. If it is replaced after the write, they can stay in the old volume
+without a record, like after a crash.
 
 Readiness does not include the storage identity. The log repeats the problem at most every 10 minutes.
 

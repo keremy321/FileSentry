@@ -98,6 +98,22 @@ check_storage_maintenance
 log "Running the command while the API runs."
 accept_storage 1 "Stop the API first"
 check_download alice report.pdf
+log "Taking away a marker while the API runs."
+marker="$storage/clean/.filesentry-storage"
+run_in_storage "mv $marker $marker-aside" > /dev/null 2>&1
+for request in "GET /api/v1/files/${file_ids[report.pdf]}/download" "DELETE /api/v1/files/${file_ids[report.pdf]}"; do
+  as alice 503 "${request% *}" "${request#* }"
+  [[ "$(body_value .code)" == STORAGE_NOT_VERIFIED ]] || fail "$request failed with an unexpected code."
+done
+as alice 503 POST /api/v1/files --form "file=@$samples/report.pdf"
+[[ "$(body_value .code)" == STORAGE_NOT_VERIFIED ]] || fail "The upload failed with an unexpected code."
+"${compose[@]}" logs --no-color api | grep --quiet "Storage is not verified" || fail "The API did not log the problem."
+run_in_storage "mv $marker-aside $marker" > /dev/null 2>&1
+check_download alice report.pdf
+check_new_upload alice after-repair.pdf
+as alice 204 DELETE "/api/v1/files/${file_ids[after-repair.pdf]}"
+unset 'file_ids[after-repair.pdf]' 'file_owners[after-repair.pdf]'
+
 # --- docs/deployment.md: the API starts before the database ----------------------------------------------
 
 log "Starting the API without the database."
@@ -140,8 +156,13 @@ services:
 YAML
 check_refused "storage area Quarantine does not belong to this installation"
 
-log "Mounting the right volumes again."
+log "Starting with a marker that cannot be read."
 use_volumes
+run_in_storage "chmod a-r $marker" > /dev/null 2>&1
+check_refused "storage area Clean could not be checked, so it is uncertain"
+run_in_storage "chmod --reference=$storage/temp/.filesentry-storage $marker" > /dev/null 2>&1
+
+log "Mounting the right volumes again."
 start_api
 check_download alice report.pdf
 
