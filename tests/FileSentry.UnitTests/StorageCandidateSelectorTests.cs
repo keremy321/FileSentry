@@ -200,6 +200,7 @@ public sealed class StorageCandidateSelectorTests
             Now,
             MinimumAge,
             limit,
+            resumeAfter: null,
             counts.Add,
             CancellationToken.None);
 
@@ -211,6 +212,39 @@ public sealed class StorageCandidateSelectorTests
         Assert.Equal(Now.AddMinutes(-120 - (LargeEntryCount - 1)), selectedTimes[0]);
         Assert.Equal(expectedNewestSelected, selectedTimes[^1]);
         Assert.Equal(0, counts.Total);
+    }
+
+    // Index 0 is the oldest entry. Entries 4 and 5 have the same time, so their names decide.
+    [Theory]
+    [InlineData(null, new[] { 0, 1, 2 })]
+    [InlineData(2, new[] { 3, 4, 5 })]
+    [InlineData(4, new[] { 5, 6, 7 })]
+    [InlineData(6, new[] { 7, 0, 1 })]
+    [InlineData(7, new[] { 0, 1, 2 })]
+    public void SelectExpiredTemp_ContinuesAfterThePosition_AndThenWithTheOldest(
+        int? resumeAfter,
+        int[] expected)
+    {
+        long[] ages = [900, 800, 700, 600, 500, 500, 400, 300];
+        StorageEntry[] entries = [.. ages.Select((age, index) => StorageEntryFor(index, ".tmp", -age))];
+        StorageEntry? position = resumeAfter is int last ? entries[last] : null;
+
+        // The order of the directory does not matter.
+        foreach (IEnumerable<StorageEntry> listing in new[] { entries, entries.Reverse() })
+        {
+            TempSelection selection = StorageCandidateSelector.SelectExpiredTemp(
+                listing,
+                _ => false,
+                Now,
+                MinimumAge,
+                expected.Length,
+                position,
+                _ => { },
+                CancellationToken.None);
+
+            Assert.Equal(expected.Select(index => entries[index]), selection.OldestCandidates);
+            Assert.Equal(entries.Length, selection.ExpiredCount);
+        }
     }
 
     [Fact]
@@ -238,6 +272,7 @@ public sealed class StorageCandidateSelectorTests
             Now,
             MinimumAge,
             10,
+            resumeAfter: null,
             counts.Add,
             CancellationToken.None);
 
@@ -273,6 +308,7 @@ public sealed class StorageCandidateSelectorTests
             Now,
             MinimumAge,
             10,
+            resumeAfter: null,
             _ => { },
             CancellationToken.None);
     }

@@ -119,6 +119,10 @@ jobs:
           FILESENTRY_TEST_REQUIRE_PREPULLED_IMAGES: "true"
         run: dotnet test FileSentry.slnx --configuration Release --no-build --no-restore
 
+      # Fixed limits only. The timing and the memory are compared weekly, in benchmark.yml.
+      - name: Check the services, the telemetry default, and the image size
+        run: scripts/check-default-deployment.sh filesentry-api:ci
+
       - name: Validate client package
         run: dotnet pack src/FileSentry.Client/FileSentry.Client.csproj --configuration Release --no-build --no-restore --output artifacts/packages
 

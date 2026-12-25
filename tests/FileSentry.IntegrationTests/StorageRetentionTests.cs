@@ -49,7 +49,7 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         Assert.False(File.Exists(oldest));
         Assert.True(File.Exists(older));
         Assert.Contains(factory.LogMessages, message => message.Contains(
-            "found 2 expired temp files; the oldest 1 are processed in this run",
+            "found 2 expired temp files; 1 were checked in this run",
             StringComparison.Ordinal));
 
         StorageMaintenanceReport second = await _context.EnforceAsync(options => options.MaximumActionsPerPass = 1);
@@ -63,6 +63,39 @@ public sealed class StorageRetentionTests(AuthenticationApiFactory factory) : IA
         Assert.True(File.Exists(foreign));
         // Temp files are never charged or audited.
         Assert.Empty(await _context.LoadAuditsAsync());
+    }
+
+    [Fact]
+    public async Task TempRetention_LockedFilesBeyondTheLimit_DoNotDelayNewerFiles()
+    {
+        // Leases without a registration, as held by uploads of another process.
+        string[] locked = [.. Enumerable.Range(0, 5).Select(index =>
+            WriteFile(_context.NewTempPath(), 4, TimeSpan.FromHours(10 - index)))];
+        string[] newer = [.. Enumerable.Range(0, 3).Select(index =>
+            WriteFile(_context.NewTempPath(), 4, TimeSpan.FromHours(5 - index)))];
+        List<FileStream> leases = [.. locked.Select(path =>
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))];
+        try
+        {
+            StorageMaintenanceReport first = await _context.EnforceAsync(options => options.MaximumActionsPerPass = 2);
+
+            Assert.Equal(2, first.Resolved(StorageFinding.ExpiredTempFile));
+            Assert.Equal(locked.Length, first.Detected(StorageFinding.InFlightEntry));
+            Assert.Equal([false, false, true], newer.Select(File.Exists));
+
+            StorageMaintenanceReport second = await _context.EnforceAsync(options => options.MaximumActionsPerPass = 2);
+
+            Assert.Equal(1, second.Resolved(StorageFinding.ExpiredTempFile));
+            Assert.All(newer, path => Assert.False(File.Exists(path)));
+            Assert.All(locked, path => Assert.True(File.Exists(path)));
+        }
+        finally
+        {
+            leases.ForEach(lease => lease.Dispose());
+        }
+
+        StorageMaintenanceReport released = await _context.EnforceAsync();
+        Assert.Equal(locked.Length, released.Resolved(StorageFinding.ExpiredTempFile));
     }
 
     [Fact]

@@ -1,10 +1,12 @@
 using System.Data;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
 using FileSentry.Api.Application.Files;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
+using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -24,10 +26,21 @@ public sealed class StorageRetentionService(
 {
     private const int RetentionPageSize = 500;
 
+    // Bounds the memory and the attempts of the temp pass. It is much higher than the default
+    // MaximumActionsPerPass and never lower, so files that cannot be removed do not use up the
+    // limit for removals.
+    internal const int MaximumTempAttemptsPerPass = StorageMaintenanceOptions.MaximumActionsPerPassLimit;
+
     private static readonly string ScanFailedStatus = FileRecordStatus.ScanFailed.ToString();
     private static readonly string DeletedStatus = FileRecordStatus.Deleted.ToString();
     private static readonly string DeletedState = FileStorageState.Deleted.ToString();
     private static readonly string InfectedResult = ScanAttemptResult.Infected.ToString();
+
+    // The last temp file of a pass that used all its attempts and left files unchecked. The next
+    // pass starts behind it. It only decides the order: losing it at a restart is harmless, and
+    // every file is checked again before its removal. This service is created for each run, so
+    // the position belongs to the storage, which exists once per host.
+    private static readonly ConditionalWeakTable<StoragePathProvider, StorageEntry> s_tempResumeAfter = [];
 
     private static int s_fileLockingWarningLogged;
 
@@ -37,6 +50,7 @@ public sealed class StorageRetentionService(
     internal Task CleanTempAsync(StorageMaintenanceRun run, CancellationToken cancellationToken)
     {
         long unexpectedEntries = 0;
+        _ = s_tempResumeAfter.TryGetValue(storagePaths, out StorageEntry? resumeAfter);
         TempSelection selection;
         try
         {
@@ -45,7 +59,8 @@ public sealed class StorageRetentionService(
                 activeUploads.IsActive,
                 run.StartedAtUtc,
                 run.MinimumAge,
-                run.MaximumActionsPerPass,
+                MaximumTempAttemptsPerPass,
+                resumeAfter,
                 finding =>
                 {
                     if (finding == StorageFinding.UnexpectedEntry)
@@ -83,16 +98,6 @@ public sealed class StorageRetentionService(
         }
 
         run.Count(StorageFinding.ExpiredTempFile, selection.ExpiredCount);
-        if (selection.ExpiredCount > selection.OldestCandidates.Count)
-        {
-            logger.LogInformation(
-                "Storage maintenance pass {StorageArea} found {CandidateCount} expired temp files; the oldest {Limit} are processed in this run. CorrelationId={CorrelationId}",
-                StorageArea.Temp,
-                selection.ExpiredCount,
-                selection.OldestCandidates.Count,
-                run.CorrelationId);
-        }
-
         if (selection.OldestCandidates.Count == 0)
         {
             return Task.CompletedTask;
@@ -114,10 +119,39 @@ public sealed class StorageRetentionService(
         }
 
         // The enumeration has completed; only the bounded candidate list is acted on.
+        // MaximumActionsPerPass bounds removals (or eligible files in ReportOnly), so files that
+        // are locked or cannot be removed do not starve newer ones.
+        int attempted = 0;
+        int counted = 0;
         foreach (StorageEntry candidate in selection.OldestCandidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ProcessTempCandidate(run, candidate);
+            attempted++;
+            if (ProcessTempCandidate(run, candidate) && ++counted >= run.MaximumActionsPerPass)
+            {
+                break;
+            }
+        }
+
+        if (selection.ExpiredCount > attempted)
+        {
+            logger.LogInformation(
+                "Storage maintenance pass {StorageArea} found {CandidateCount} expired temp files; {AttemptedCount} were checked in this run, and the others wait for a later run. CorrelationId={CorrelationId}",
+                StorageArea.Temp,
+                selection.ExpiredCount,
+                attempted,
+                run.CorrelationId);
+        }
+
+        // A pass that reached the limit for removals made progress, so the next one starts with
+        // the oldest files again.
+        if (selection.ExpiredCount > attempted && counted < run.MaximumActionsPerPass)
+        {
+            s_tempResumeAfter.AddOrUpdate(storagePaths, selection.OldestCandidates[^1]);
+        }
+        else
+        {
+            s_tempResumeAfter.Remove(storagePaths);
         }
 
         return Task.CompletedTask;
@@ -299,12 +333,14 @@ public sealed class StorageRetentionService(
         }
     }
 
-    private void ProcessTempCandidate(StorageMaintenanceRun run, StorageEntry candidate)
+    // Returns true when the file counts against MaximumActionsPerPass: it was removed, may have
+    // been removed (Enforce), or was found eligible (ReportOnly).
+    private bool ProcessTempCandidate(StorageMaintenanceRun run, StorageEntry candidate)
     {
         if (activeUploads.IsActive(candidate.Name))
         {
             run.DetectObject(StorageFinding.InFlightEntry, StorageArea.Temp, null, StorageMaintenanceRun.ActionKept);
-            return;
+            return false;
         }
 
         string path;
@@ -315,7 +351,7 @@ public sealed class StorageRetentionService(
         catch (InvalidOperationException)
         {
             run.DetectObject(StorageFinding.UnverifiableEntry, StorageArea.Temp, null, StorageMaintenanceRun.ActionKept);
-            return;
+            return false;
         }
 
         if (!IsStillExpired(run, path, out StorageFinding reclassified))
@@ -325,7 +361,7 @@ public sealed class StorageRetentionService(
                 run.DetectObject(reclassified, StorageArea.Temp, null, StorageMaintenanceRun.ActionKept);
             }
 
-            return;
+            return false;
         }
 
         ExclusiveOpenResult openResult = StorageInspector.TryOpenExclusive(
@@ -334,13 +370,13 @@ public sealed class StorageRetentionService(
         switch (openResult)
         {
             case ExclusiveOpenResult.Absent:
-                return;
+                return false;
             case ExclusiveOpenResult.InUse:
                 run.DetectObject(StorageFinding.InFlightEntry, StorageArea.Temp, null, StorageMaintenanceRun.ActionKept);
-                return;
+                return false;
             case ExclusiveOpenResult.Unverifiable:
                 run.DetectObject(StorageFinding.UnverifiableEntry, StorageArea.Temp, null, StorageMaintenanceRun.ActionKept);
-                return;
+                return false;
         }
 
         // Delete while still holding the exclusive handle, so no upload can take a lease on
@@ -354,12 +390,12 @@ public sealed class StorageRetentionService(
                     run.DetectObject(reclassified, StorageArea.Temp, null, StorageMaintenanceRun.ActionKept);
                 }
 
-                return;
+                return false;
             }
 
             if (!run.Enforce)
             {
-                return;
+                return true;
             }
 
             try
@@ -378,11 +414,13 @@ public sealed class StorageRetentionService(
                         run.CorrelationId);
                 }
 
-                return;
+                // Only a file that is still there was certainly not removed.
+                return StorageInspector.Probe(path).Status != StorageProbeStatus.Present;
             }
         }
 
         run.Resolve(StorageFinding.ExpiredTempFile);
+        return true;
     }
 
     // Re-checks a temp candidate without following links. reclassified is Consistent when the

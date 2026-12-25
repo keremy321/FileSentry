@@ -300,9 +300,10 @@ remove it afterwards. It writes about 500 MB per day even without requests:
 
 ## Sizing
 
-**Memory and CPU.** Plan at least 4 GB of memory and 2 CPU cores. ClamAV needs most of it. In a small
-test it used about 1 GB, the API about 110 MB, and PostgreSQL about 60 MB. ClamAV needs about twice as
-much for a short time when it loads new signatures; its
+**Memory and CPU.** Plan at least 4 GB of memory and 2 CPU cores. ClamAV needs most of it. In our
+[measurements](performance.md) it used about 1 GB, the API about 140 MB, and PostgreSQL about 40 MB.
+ClamAV needs about twice as much for a short time when it loads new signatures, so the whole stack then
+needs about 2.1 GB, without the file cache; its
 [documentation](https://docs.clamav.net/manual/Installing/Docker.html) recommends 3 to 4 GiB. If the
 memory is too small, ClamAV can be stopped by the system. Files then wait or fail, but are never
 released without a scan.
@@ -319,6 +320,9 @@ released without a scan.
 - backups, if you keep them on the same disk for a short time.
 
 Example: with a limit of 50 GiB for all files, use a disk with at least 60 GiB.
+
+**Scan speed.** Files are scanned one after the other. In the same measurements, on a shared server, that
+was 9 files of 100 KB per second, but only about one file of 8 MiB per second. Files that arrive faster wait.
 
 **Slow clients.** With 300 seconds, a 10 MiB file needs about 0.3 Mbit/s. For slower clients raise
 `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (up to 3600). The timeouts in the example proxy can stay
