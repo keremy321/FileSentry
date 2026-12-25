@@ -174,16 +174,21 @@ limit only catches large additions, such as a new system package. If it is reach
 | Throughput, small files | -15% | -20% | +0.4% | -2.7 to +3.5% |
 | Throughput, large files | -10% | -15% | -0.9% | -0.9 to +1.7% |
 
-The last two columns show the changes that were measured between two copies of v1.1.0. They are the noise of the
-method: one full run on the machine above, and 3 full and 3 short runs on GitHub machines with 4 cores. All 7 runs
+The last two columns show the changes that were measured between two copies of v1.1.0, with 200 small files. They are the
+noise of the method: one full run on the machine above, and 3 full and 3 short runs on GitHub machines with 4 cores. All 7 runs
 stayed within all budgets of their kind. The benchmark uses the lower budget for the idle CPU time only for a newer
 version against v1.1.0. If both sides have the same worker, the budget is +10%, and +15% in a short run.
 
+With 800 files, as the benchmark uses now, two copies were compared twice, in
+[this run](https://github.com/keremy321/FileSentry/actions/runs/51746992129). Both comparisons are within the budgets of
+this document. Their jobs are marked as failed, because the script still used the budget of -20% for the idle CPU time.
+
 `--fault` makes the API larger and slower, to show that budgets can break. It ran only on GitHub machines. The
-full run broke the budgets for both sizes, the memory of the API and of all containers, all CPU times, the
-restart, and for small files the upload with 4 at once, the scan, and the throughput. The budgets for the memory
-of PostgreSQL, for the time until `Clean`, and for the upload, scan, and throughput of large files did not break,
-so no run has shown yet that they can fail.
+full run with 200 files broke the budgets for both sizes, the memory of the API and of all containers, all CPU times, the
+restart, and for small files the upload with 4 at once, the scan, and the throughput. The run with 800
+files broke 19 budgets, also the one for the upload of large files with 4 at once. The budgets for the memory of PostgreSQL, for the
+time until `Clean`, and for the scan and throughput of large files did not break in any run, so no run has shown yet
+that they can fail.
 
 The reports of the GitHub machines are attached to
 [this workflow run](https://github.com/keremy321/FileSentry/actions/runs/51691852912) until March 2027. Some
