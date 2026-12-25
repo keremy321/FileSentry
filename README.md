@@ -151,6 +151,7 @@ store rather than treating a local `.env` file as secret management.
 Other validated defaults are in `src/FileSentry.Api/appsettings.json`, including:
 
 - ClamAV host, ports, timeouts, and stream limit;
+- a log warning if the virus signatures are older than 7 days;
 - three bounded scan attempts with exponential backoff and stale-job recovery; a file that waits for
   ClamAV uses up none;
 - authentication and upload fixed-window limits;

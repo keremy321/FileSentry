@@ -391,9 +391,11 @@ public sealed class UploadMetricsTests(AuthenticationApiFactory factory) : IAsyn
         }
 
         byte[] body = _receiver.Requests[^1].Body;
+        // SampledMetricsTests covers the used storage, which comes from the database.
         List<OtlpMetrics.Point> points = [.. new OtlpMetrics(body).Points.Where(point =>
             point.Name.StartsWith("filesentry.upload", StringComparison.Ordinal)
-            || point.Name.StartsWith("filesentry.storage.", StringComparison.Ordinal))];
+            || (point.Name.StartsWith("filesentry.storage.", StringComparison.Ordinal)
+                && point.Name != "filesentry.storage.used"))];
         Assert.Equal(
             [
                 "filesentry.storage.free, Gauge, By, filesentry.storage.area=clean",
@@ -631,7 +633,8 @@ public sealed class UploadMetricsTests(AuthenticationApiFactory factory) : IAsyn
                         _steps[tag] = value;
                         break;
                     default:
-                        if (instrument.Name.StartsWith("filesentry.storage.", StringComparison.Ordinal))
+                        if (instrument.Name.StartsWith("filesentry.storage.", StringComparison.Ordinal)
+                            && instrument.Name != "filesentry.storage.used")
                         {
                             _gauges.Add($"{instrument.Name["filesentry.storage.".Length..]} {tag}".Trim(), (long)value);
                         }

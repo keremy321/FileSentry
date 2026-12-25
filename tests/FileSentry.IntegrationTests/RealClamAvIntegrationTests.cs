@@ -39,6 +39,31 @@ public sealed class RealClamAvIntegrationTests(ClamAvContainerFixture fixture)
         Assert.NotNull(infected.ScannerVersion);
     }
 
+    // The container has downloaded its signatures, so their date is close to the one of today. A date in
+    // another time zone or format would not pass.
+    [Fact]
+    public async Task Version_RealDaemon_HasTheVersionAndDateOfTheSignatures()
+    {
+        var client = new ClamAvClient(Options.Create(new ClamAvOptions
+        {
+            Host = fixture.Host,
+            Port = fixture.Port,
+            TimeoutSeconds = 30
+        }));
+
+        string? answer = await client.GetVersionAsync(default);
+
+        ClamAvSignatures? signatures = ClamAvSignatures.Parse(answer, DateTimeOffset.UtcNow);
+        Assert.True(signatures is not null, answer);
+        Assert.InRange(signatures.Version, 28221, 100_000);
+        // The header of the signatures has the same date with its time zone.
+        Assert.Contains(
+            signatures.BuiltAtUtc.ToString("'ClamAV-VDB:'dd MMM yyyy HH-mm '+0000:'", CultureInfo.InvariantCulture)
+                + signatures.Version.ToString(CultureInfo.InvariantCulture) + ":",
+            await fixture.ReadDailySignatureHeaderAsync(),
+            StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Container_PublishesClamAvOnLoopbackOnly()
     {

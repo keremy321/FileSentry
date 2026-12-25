@@ -150,6 +150,8 @@ builder.Services
     .Validate(options => options.StreamChunkSizeBytes is >= 1024 and <= 1048576
             && options.StreamChunkSizeBytes <= options.MaximumStreamSizeBytes,
         $"{ClamAvOptions.SectionName}:StreamChunkSizeBytes must be between 1 KiB and 1 MiB and not exceed the stream limit.")
+    .Validate(options => options.SignatureWarningDays is >= 0 and <= 365,
+        $"{ClamAvOptions.SectionName}:SignatureWarningDays must be 0 (disabled) or between 1 and 365.")
     .ValidateOnStart();
 
 builder.Services
@@ -440,10 +442,15 @@ builder.Services.AddScoped<StorageMaintenanceRunner>();
 builder.Services.AddSingleton<StorageMaintenanceMetrics>();
 builder.Services.AddSingleton<StorageMaintenanceState>();
 builder.Services.AddSingleton<FileSentryMeter>();
+builder.Services.AddSingleton<ClamAvClient>();
+builder.Services.AddSingleton<SignatureMonitor>();
 if (exportsMetrics)
 {
     // Before the other services, so that it stops after them and sends their last values.
     builder.Services.AddHostedService<MetricExportService>();
+    builder.Services.AddSingleton<SampledMetrics>();
+    builder.Services.AddSingleton<DatabaseSampler>();
+    builder.Services.AddHostedService(services => services.GetRequiredService<DatabaseSampler>());
     builder.Services.AddScoped<UploadMeasurement>();
     builder.Services.AddSingleton<UploadMetrics>();
     builder.Services.AddSingleton<ScanMetrics>();
@@ -454,6 +461,7 @@ if (exportsMetrics)
 builder.Services.AddHostedService<WorkerWatchdog>();
 builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
+builder.Services.AddHostedService(services => services.GetRequiredService<SignatureMonitor>());
 
 builder.Services
     .AddHealthChecks()
@@ -492,7 +500,8 @@ StorageLayoutCheck.Run(app.Services.GetRequiredService<StoragePathProvider>(), a
 app.Services.GetRequiredService<StorageCapacityGuard>().WarnIfSpaceIsInsufficientAtStartup();
 if (exportsMetrics)
 {
-    // Its gauges must exist before the first scan, and also if the scanner is disabled.
+    // Nothing else needs them before the first scan, so they are created here.
+    _ = app.Services.GetRequiredService<SampledMetrics>();
     _ = app.Services.GetRequiredService<ScanMetrics>();
 }
 
