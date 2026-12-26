@@ -136,11 +136,12 @@ runs each against v1.1.0 on GitHub machines, [before](https://github.com/keremy3
   the current version and v1.1.0 differ by 1 to 2% on a fast disk. The difference came with #87: scans now start at once and
   run during the uploads, most likely on the same processor cores. In v1.1.0 the worker still slept during most of the
   15 uploads, which take about 0.2 seconds. On the two measured machines with a slow disk the difference was small.
-  The budget stays at +30%, and the median of the runs meets it, but a single run can reach +31%. Starting the scans
+  The budget stays at +30%, as the owner confirmed on 2026-12-26. The median of the runs meets it, but a single run can reach +31%. Starting the scans
   later would hide this, but every result would come later too.
 
-**The final comparison for v1.2.0**, three full runs of `0ed3cf7`, met all budgets in every run. The restart needed +6.6 to +7.3%, and the
-4 large uploads at once +2.6 to +21.9%, median +19.4%. The [release notes](release-notes/v1.2.0.md#benchmark-against-v110) have all values.
+**The final comparison for v1.2.0**, three full runs of `17ec054`, met all budgets in every run. The restart needed -4.4 to +7.5%, median +5.9%, and the
+4 large uploads at once +5.4 to +20.3%, median +5.6%. Three runs of `0ed3cf7` before that also met all budgets, with +6.6 to +7.3% and
++2.6 to +21.9%, median +19.4%. The [release notes](release-notes/v1.2.0.md#benchmark-against-v110) have all values.
 
 ## Budgets
 

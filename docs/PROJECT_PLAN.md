@@ -320,6 +320,7 @@ Accepted or unverified risks:
 - Upload limits are per owner and registration is open, so several accounts together can
   hold more reserved space for a few minutes at a time.
 - The total cap does not count deleted files that a running download still holds open.
+- With a total cap, a volume that is lost and back between two checks of the listing is not noticed. The total can then be too low for up to 10 minutes.
 - Shared free space was not verified on real Btrfs, ZFS, or bcachefs, on non-Linux hosts,
   or with a real disk that fills during a copy; the failure tests do that in memory (tmpfs). Areas on overlayfs and on a volume can
   share a disk without being detected.
@@ -357,7 +358,6 @@ Follow-ups:
 - #123: faster storage maintenance above 1.6 million files.
 - #124: uploads that do not become slower with very many files of an owner, or with a total limit.
 - #125: indexes for two queries of the scanner. This needs a migration.
-- #128: drop the listing for the total limit if storage was lost meanwhile.
 - Check for new ClamAV versions by hand. Dependabot refreshes the pinned digest but cannot
   propose a new `_base` version.
 - Open a storage directory before a file gets its name in it, so that its flush also reports an
