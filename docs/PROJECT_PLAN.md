@@ -3,9 +3,9 @@
 FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NET
 Core, PostgreSQL, ClamAV, and Docker.
 
-**Status:** v1.1.0 was released on 2026-12-24, with a container image on GHCR and a preview of the
-C# client on nuget.org. v1.2.0 is being prepared for its release and is not published yet; see
-[the current task](ai/CURRENT_TASK.md) and its [release notes](release-notes/v1.2.0.md).
+**Status:** v1.2.0 was released on 2026-12-26, with a container image on GHCR; see its
+[release notes](release-notes/v1.2.0.md). The C# client on nuget.org is still the preview from v1.1.0. Work on v1.3.0 has
+not started.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -141,7 +141,7 @@ through owner-protected endpoints.
 - first publications: `ghcr.io/keremy321/filesentry-api:v1.1.0` and `FileSentry.Client`
   1.1.0-preview.1.
 
-### v1.2.0, not released yet
+### v1.2.0
 
 - metrics over OTLP, off by default, with one allow-list for everything that is sent, and an optional Prometheus example
   with alert rules;
@@ -244,9 +244,10 @@ grows.
 
 ### After v1.1.0
 
-- v1.2.0 Observability & Reliability, in issues #71 to #90. Everything [above](#v120-not-released-yet) is merged. The
-  release itself is #90.
-- v1.3.0: tracing (#91), if operating v1.2.0 shows a need for it.
+- v1.2.0 Observability & Reliability, [described above](#v120), in issues #71 to #90, #121, and #128. It was verified and
+  published in issue #90.
+- v1.3.0, not started: smaller limits found during v1.2.0 (#118, #122 to #125), and tracing (#91), if operating v1.2.0 shows a
+  need for it.
 - Later, if users ask: a Python SDK, webhooks, more integration examples, and YARA or
   other scan engines. Each needs an issue that the owner approves. Webhooks and extra engines
   need a security design first.
@@ -268,8 +269,8 @@ grows.
 
 ## Definition of Done
 
-These requirements were met for v1.0.0 and v1.1.0. Issue #34 records the v1.1.0 checks. An
-item is not complete merely because an implementation or document claims it is.
+These requirements were met for v1.0.0, v1.1.0, and v1.2.0. The issues #34 and #90 record the checks
+of v1.1.0 and v1.2.0. An item is not complete merely because an implementation or document claims it is.
 
 - [x] Core acceptance criteria pass.
 - [x] Release build succeeds without warnings selected as errors.

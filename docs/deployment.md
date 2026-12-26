@@ -438,7 +438,9 @@ Highest memory of the API:
 | **File list without `limit`** | 63 MiB | **345 MiB** |
 
 So the memory stays below about 140 MiB with both sizes. Maintenance with 2 million files needed 112 MiB. There is one
-exception: a file list without `limit` loads all files of its owner.
+exception: a file list without `limit` loads all files of its owner. With 1 million files, a
+repetition with the published image of v1.2.0 gave similar or better values. Only this list needed clearly more: 378 MiB, and 350 to
+379 MiB in the three rounds.
 
 Waiting files, with 1 million files in total:
 
