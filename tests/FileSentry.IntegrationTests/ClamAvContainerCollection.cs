@@ -20,6 +20,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         .WithEnvironment("CLAMD_STARTUP_TIMEOUT", "180")
         // A reload then blocks every answer, which the test of a blocking reload needs.
         .WithEnvironment("CLAMD_CONF_ConcurrentDatabaseReload", "no")
+        .WithEnvironment(ReadLimitsOfDefaultDeployment())
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
         .WithWaitStrategy(Wait.ForUnixContainer()
@@ -45,6 +46,22 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     public Task InitializeAsync() => _container.StartAsync();
 
     public Task DisposeAsync() => _container.DisposeAsync().AsTask();
+
+    // The tests of the limits are about the settings that are delivered, so they come from that file.
+    private static Dictionary<string, string> ReadLimitsOfDefaultDeployment()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "FileSentry.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        return File.ReadLines(Path.Combine(directory.FullName, "deploy", "docker-compose.yml"))
+            .Select(line => line.Split(':', 2, StringSplitOptions.TrimEntries))
+            .Where(parts => parts.Length == 2 && parts[0].StartsWith("CLAMD_CONF_", StringComparison.Ordinal))
+            .ToDictionary(parts => parts[0], parts => parts[1].Trim('"'));
+    }
 
     // clamd has no authentication, and Testcontainers publishes ports on all interfaces.
     private static void BindPortsToLoopback(CreateContainerParameters parameters)

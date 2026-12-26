@@ -14,6 +14,10 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
     private const int MaximumVersionLength = 256;
     private const int MaximumPingLength = 64;
 
+    // ClamAV reports a file that exceeds one of its limits, such as the unpacked size, like a detection
+    // with this name. It found nothing, but it did not scan everything either.
+    private const string LimitReportPrefix = "Heuristics.Limits.Exceeded";
+
     private static readonly byte[] InStreamCommand = Encoding.ASCII.GetBytes("zINSTREAM\0");
     private static readonly byte[] VersionCommand = Encoding.ASCII.GetBytes("zVERSION\0");
     private static readonly byte[] PingCommand = Encoding.ASCII.GetBytes("zPING\0");
@@ -223,6 +227,13 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
         {
             string detectionName = response[
                 prefix.Length..^foundSuffix.Length];
+            if (detectionName.StartsWith(LimitReportPrefix, StringComparison.Ordinal))
+            {
+                return ClamAvScanResult.Failed(
+                    ScanFailureCode.ScannerSizeLimit,
+                    isRetryable: false);
+            }
+
             if (!string.IsNullOrWhiteSpace(detectionName))
             {
                 return ClamAvScanResult.Infected(

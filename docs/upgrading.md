@@ -1,7 +1,8 @@
 # Upgrading
 
-If you run v1.1.0, go to [Upgrade from v1.1.0](#upgrade-from-v110). Everything before that section is for
-v1.0.0.
+If you run v1.2.0, go to [Upgrade from v1.2.0](#upgrade-from-v120), and with v1.1.0 to
+[Upgrade from v1.1.0](#upgrade-from-v110). Everything before these sections is for v1.0.0. After an upgrade from any version
+before v1.2.1, also [check the existing files](#check-files-from-older-versions).
 
 This guide moves a v1.0.0 installation to the current version. The database stays in its
 volume and is migrated. The files are copied once, by hand, from the host into Docker volumes.
@@ -254,6 +255,57 @@ To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as
 upgrade is lost.** v1.1.0 does not know the markers of the newer version and does not check the volumes. If it finds
 one, it reports it as `UnexpectedEntry` and never removes it. Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
 is not supported.
+
+## Upgrade from v1.2.0
+
+v1.2.1 fixes a security problem of the scan. The [release notes](release-notes/v1.2.1.md) describe it. The database does
+not change, and the volumes stay as they are.
+
+**The new Compose file is necessary.** It contains the settings of ClamAV that fix the problem. A new image alone does not help.
+
+1. Make a [backup](backup-restore.md#back-up).
+2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.1.
+
+   ```bash
+   git fetch --tags
+   git checkout v1.2.1
+   ```
+
+3. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell.
+   ClamAV starts again, so files wait for about a minute.
+
+   ```bash
+   docker compose up --detach --build
+   ```
+
+4. Check that ClamAV uses the settings. This must print four lines:
+
+   ```bash
+   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxScanSize|MaxFileSize|PCREMaxFileSize) 400M)$' /etc/clamav/clamd.conf
+   ```
+
+5. [Check the files that are already `Clean`](#check-files-from-older-versions).
+
+If you run your own ClamAV, set the same four values there. To go back, start v1.2.0 with the same volumes; the problem is then back too.
+
+### Check files from older versions
+
+Files that became `Clean` before v1.2.1 are not scanned again by themselves. This command scans them once and changes nothing.
+It needs about 1 GB of memory in addition to the running services:
+
+```bash
+docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro clamav \
+  clamscan --recursive --infected --alert-exceeds-max=yes \
+  --max-scansize=400M --max-filesize=400M --pcre-max-filesize=400M /scan
+```
+
+It lists only files with a problem. `Heuristics.Limits.Exceeded` means that ClamAV cannot scan the file completely; any other name is a
+detection. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
+
+```bash
+docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \
+  "SELECT \"OwnerId\", \"OriginalFileName\", \"CreatedAtUtc\" FROM \"FileRecords\" WHERE \"Id\" = '<ID>';"
+```
 
 ## How this is tested
 

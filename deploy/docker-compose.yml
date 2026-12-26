@@ -71,6 +71,14 @@ services:
     image: clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7
     environment:
       CLAMD_STARTUP_TIMEOUT: 180
+      # ClamAV unpacks documents only up to its limits. By default it then answers "OK", although it did not
+      # scan everything. With these settings it reports every such file, and the API never releases it.
+      # The three sizes must be equal: above MaxFileSize ClamAV cuts content without a report, and above
+      # PCREMaxFileSize it ends the check early.
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_MaxScanSize: 400M
+      CLAMD_CONF_MaxFileSize: 400M
+      CLAMD_CONF_PCREMaxFileSize: 400M
     volumes:
       - clamav-signatures:/var/lib/clamav
     restart: unless-stopped

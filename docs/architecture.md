@@ -257,6 +257,18 @@ Readiness uses `PING`; scans use `INSTREAM`. The application sends file bytes ra
 than filesystem paths, and the scanner has no access to FileSentry storage. Compose
 does not publish the unencrypted/unauthenticated ClamAV TCP port to the host.
 
+ClamAV unpacks documents and archives only up to its limits, and by default answers `OK` for a file that it scanned
+only in part. Compose therefore sets four values:
+
+- `AlertExceedsMax yes`: ClamAV reports such a file as `Heuristics.Limits.Exceeded...`. The API stores this as
+  `ScanFailed` with the reason `ScannerSizeLimit`, without a retry. It is neither `Clean` nor `Infected`.
+- `MaxScanSize`, `MaxFileSize`, and `PCREMaxFileSize`, all 400 MB. They must be equal. Above `MaxFileSize`, ClamAV cuts a
+  part of an archive without a report, and above `PCREMaxFileSize` it ends the check of a part early, also without a report.
+
+The number of files in an archive (10,000) and the depth (17) keep the values of ClamAV and are reported too. The API
+cannot see these settings, so another ClamAV needs the same ones. `IncompleteScanTests` reads them from the Compose file
+and checks them with a real ClamAV.
+
 ## Durable state model
 
 ```mermaid

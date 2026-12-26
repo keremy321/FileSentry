@@ -68,6 +68,9 @@ public sealed class ClamAvClientTests
     [Theory]
     [InlineData("stream: INSTREAM size limit exceeded. ERROR\0", ScanFailureCode.ScannerSizeLimit, false)]
     [InlineData("stream: Temporary scanner problem ERROR\0", ScanFailureCode.ScannerError, true)]
+    [InlineData("stream: Heuristics.Limits.Exceeded FOUND\0", ScanFailureCode.ScannerSizeLimit, false)]
+    [InlineData("stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND\0", ScanFailureCode.ScannerSizeLimit, false)]
+    [InlineData("stream: Heuristics.Limits.Exceeded.MaxRecursion FOUND\0", ScanFailureCode.ScannerSizeLimit, false)]
     public async Task ScanAsync_ScannerError_IsNeverClean(
         string response,
         ScanFailureCode expectedFailure,
