@@ -55,17 +55,18 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
             .Where(parts => parts.Length == 2 && parts[0].StartsWith("CLAMD_CONF_", StringComparison.Ordinal))
             .ToDictionary(parts => parts[0], parts => parts[1].Trim('"'));
 
-    // The start script is the only block of text in the file. It ends at the first line that is indented less.
+    // The start script is the only block of text in the file. It ends at the first line that is indented less, which
+    // must be its name. Without a name, a command such as "clamscan" would be lost.
     public static string[] ReadEntrypointOfDefaultDeployment()
     {
-        string[] script = ReadComposeFile()
-            .SkipWhile(line => line != "      - |")
-            .Skip(1)
+        string[] rest = ReadComposeFile().SkipWhile(line => line != "      - |").Skip(1).ToArray();
+        string[] script = rest
             .TakeWhile(line => line.StartsWith("        ", StringComparison.Ordinal))
             .Select(line => line.Trim().Replace("$$", "$", StringComparison.Ordinal))
             .ToArray();
 
         Assert.Equal("exec /init \"$@\"", script[^1]);
+        Assert.StartsWith("      - clamav ", rest[script.Length], StringComparison.Ordinal);
         return ["/bin/sh", "-ec", string.Join('\n', script), "clamav"];
     }
 

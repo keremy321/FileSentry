@@ -176,9 +176,12 @@ Do not start v1.0.0 on the upgraded database instead. It starts without an error
 the newer migrations, and its `data/` directory no longer matches: files that were uploaded or
 scanned after the upgrade exist only in the new volumes, and downloading them fails.
 
-Stop the new version and check out v1.0.0 again:
+Stop the new version and check out v1.0.0 again. ClamAV keeps its volume, so remove the two files with our own signatures
+first. v1.0.0 would delete files as infected that these signatures report:
 
 ```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml stop api
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml down
 git checkout v1.0.0
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --detach --wait
@@ -302,7 +305,10 @@ docker compose exec clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/fil
 ### Check files from older versions
 
 Files that became `Clean` before v1.2.1 are not scanned again by themselves. This command scans them once and changes nothing.
-It needs about 1 GB of memory in addition to the running services. Run it after step 3, so that the new signatures are there:
+It needs about 1 GB of memory in addition to the running services. ClamAV loads its signatures again soon afterwards.
+
+Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell. If your project has another name
+than `filesentry`, replace the first `filesentry` in the volume name with it:
 
 ```bash
 docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro clamav \
@@ -310,9 +316,10 @@ docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro 
   --max-scansize=400M --max-filesize=400M --pcre-max-filesize=400M --max-htmlnormalize=400M /scan
 ```
 
-It lists only files with a problem. `Heuristics.Limits.Exceeded` means that ClamAV cannot be sure to scan the file completely; any other name is a
-detection. The command has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files. At the end it prints a
-summary with the number of scanned files. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
+**`Scanned files` at the end must not be 0.** Otherwise the volume name is wrong, or no file is stored.
+
+The command lists only files with a problem. `Heuristics.Limits.Exceeded` means that ClamAV cannot be sure to scan the file completely; any other name is a
+detection. The command has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
 
 ```bash
 docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \
