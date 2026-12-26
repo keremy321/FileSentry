@@ -135,10 +135,14 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --detach -
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps --all
 ```
 
-The `migrate` service updates the database before the API starts and must show `Exited (0)`. It only
-replaces and adds indexes on the files table. Building them, including the one for paging, blocks
-writes to that table for a short time that grows with the number of files. Nothing else writes to it
+The `migrate` service updates the database before the API starts and must show `Exited (0)`. It adds one
+small table, and it replaces and adds indexes on the files table. Building them, including the one for paging,
+blocks writes to that table for a short time that grows with the number of files. Nothing else writes to it
 while the API is stopped.
+
+The first start marks the three storage volumes as the storage of this installation, see
+[Storage markers](backup-restore.md#storage-markers). If the API stops with the message that none of the listed files
+was found, the files are not in the volumes. Nothing was changed. Check step 4, then start again.
 
 ## 6. Check the result
 
@@ -218,7 +222,8 @@ afterwards.
    The text below the table explains what happens if you lower `ScannerWorker:MaximumAttempts`.
 2. Make a backup as described in the [backup and restore guide](backup-restore.md#back-up), but do not
    start the API again in step 4. Save `deploy/.env` too. **Do not continue without this backup.** It is
-   the only supported way back to v1.1.0.
+   the only supported way back to v1.1.0. If you back up with your own script, change its command afterwards: from
+   now on a backup needs the marker of the `temp` volume too.
 3. Get the new version, in the same directory:
 
    ```bash
@@ -226,7 +231,8 @@ afterwards.
    git checkout <new-version>
    ```
 
-   If you use a published image, set `FILESENTRY_IMAGE` in `deploy/.env` to the image of the new version.
+   If you use a published image, set `FILESENTRY_IMAGE` in `deploy/.env` to the image of the new version. The
+   [release notes](release-notes/) list what else changes.
 4. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a
    new shell. With a published image, `COMPOSE_FILE` must also contain
    `deploy/docker-compose.published.yml`.

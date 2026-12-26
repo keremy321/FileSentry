@@ -1,0 +1,43 @@
+name: Failure tests
+
+# Breaks parts of a complete stack while it works, for example with a full disk, a killed API, or a stopped
+# database. This is too slow for every pull request, so it runs weekly and on demand. A release
+# needs a successful run on its commit.
+on:
+  schedule:
+    - cron: "17 5 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: stack-failures-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stack-failures:
+    name: Failures of the stack (${{ matrix.profile || 'default' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The second one is the optional file deploy/docker-compose.low-resource.yml.
+        profile: ["", low-resource]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Break the stack
+        env:
+          FILESENTRY_TEST_PROFILE: ${{ matrix.profile }}
+        run: scripts/test-stack-failures.sh

@@ -1,9 +1,12 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using FileSentry.Api.Infrastructure.Telemetry;
@@ -195,8 +198,16 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
     public async Task ConnectionPoolIsNotNamedAfterTheConnectionString()
     {
         await using var receiver = new OtlpReceiver();
-        using WebApplicationFactory<Program> api = factory.WithWebHostBuilder(builder =>
-            builder.UseSetting("Telemetry:Endpoint", receiver.Endpoint));
+        // Tells the pools of this host from those of other hosts of this test process.
+        string applicationName = $"pool-{Guid.NewGuid():N}";
+        var connectionString = new NpgsqlConnectionStringBuilder(DatabaseConnectionString)
+        {
+            ApplicationName = applicationName
+        };
+        using WebApplicationFactory<Program> api = factory.WithWebHostBuilder(builder => builder
+            .UseSetting("Telemetry:Endpoint", receiver.Endpoint)
+            .ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["ConnectionStrings:PostgreSql"] = connectionString.ToString() })));
         using HttpClient client = api.CreateClient();
         (await client.GetAsync("/health/ready")).EnsureSuccessStatusCode();
 
@@ -222,8 +233,9 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
         listener.Start();
         listener.RecordObservableInstruments();
 
-        // Other hosts of this test process have pools with the default name.
         Assert.Contains("filesentry", poolNames);
+        Assert.DoesNotContain(
+            poolNames, name => name?.Contains(applicationName, StringComparison.Ordinal) == true);
     }
 
     [Theory]
@@ -264,6 +276,90 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
         Assert.Contains(new OtlpMetrics(message).Points, point => point.Name == "dotnet.process.cpu.time");
         Assert.Equal(logsFailure, api.Output.Contains("(Reason=gRPC 16)", StringComparison.Ordinal));
         Assert.Equal(logsFailure, api.Output.Contains(FailureMessage, StringComparison.Ordinal));
+    }
+
+    // .NET reads the trusted authorities of this process from SSL_CERT_FILE, in addition to those of the system.
+    [Theory]
+    [InlineData("http/protobuf", true, "localhost")]
+    [InlineData("http/protobuf", false, "localhost")]
+    [InlineData("http/protobuf", true, "other.example")]
+    [InlineData("grpc", true, "localhost")]
+    [InlineData("grpc", false, "localhost")]
+    [InlineData("grpc", true, "other.example")]
+    public async Task OnlyCollectorWithValidCertificateReceivesMetrics(
+        string protocol, bool trustsAuthority, string certificateName)
+    {
+        // Both authorities have the same name.
+        using X509Certificate2 authority = CreateCertificateAuthority();
+        using X509Certificate2 otherAuthority = CreateCertificateAuthority();
+        using X509Certificate2 certificate = CreateServerCertificate(authority, certificateName);
+        var requests = new ConcurrentQueue<(string? Authorization, byte[] Body)>();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseKestrelHttpsConfiguration();
+        builder.WebHost.ConfigureKestrel(options =>
+            options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
+        await using WebApplication collector = builder.Build();
+        collector.Run(async context =>
+        {
+            using var body = new MemoryStream();
+            await context.Request.Body.CopyToAsync(body);
+            requests.Enqueue((context.Request.Headers.Authorization, body.ToArray()));
+            if (protocol == "grpc")
+            {
+                context.Response.ContentType = "application/grpc";
+                context.Response.DeclareTrailer("grpc-status");
+                await context.Response.Body.WriteAsync(new byte[5]);
+                context.Response.AppendTrailer("grpc-status", "0");
+            }
+        });
+        await collector.StartAsync();
+        string trustFile = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(
+                trustFile, (trustsAuthority ? authority : otherAuthority).ExportCertificatePem());
+            (ApiProcess api, HttpClient client) = await ApiProcess.StartAsync(factory, new Dictionary<string, string>
+            {
+                ["SSL_CERT_FILE"] = trustFile,
+                ["Telemetry__Endpoint"] = $"https://localhost:{new Uri(collector.Urls.Single()).Port}",
+                ["Telemetry__Protocol"] = protocol,
+                ["Telemetry__IntervalSeconds"] = "1",
+                ["Telemetry__Headers"] = $"Authorization=Bearer {CollectorSecret}"
+            });
+            await using ApiProcess _ = api;
+            using HttpClient __ = client;
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            while (requests.IsEmpty && !api.Output.Contains(FailureMessage, StringComparison.Ordinal))
+            {
+                await Task.Delay(50, timeout.Token);
+            }
+
+            (await client.GetAsync("/health/ready")).EnsureSuccessStatusCode();
+            // Stopping sends the metrics once more.
+            (int exitCode, TimeSpan _) = await api.StopAsync();
+
+            Assert.Equal(0, exitCode);
+            Assert.DoesNotContain(CollectorSecret, api.Output, StringComparison.Ordinal);
+            if (trustsAuthority && certificateName == "localhost")
+            {
+                Assert.DoesNotContain(FailureMessage, api.Output, StringComparison.Ordinal);
+                Assert.All(requests, request => Assert.Equal($"Bearer {CollectorSecret}", request.Authorization));
+                // In gRPC, the message follows a prefix of 5 bytes.
+                Assert.Contains(
+                    new OtlpMetrics(requests.First().Body[(protocol == "grpc" ? 5 : 0)..]).Points,
+                    point => point.Name == "dotnet.process.cpu.time");
+            }
+            else
+            {
+                Assert.Empty(requests);
+                Assert.Contains("(Reason=SecureConnectionError)", api.Output, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            File.Delete(trustFile);
+        }
     }
 
     [Fact]
@@ -391,6 +487,26 @@ public sealed class MetricExportTests(AuthenticationApiFactory factory)
 
     private string DatabaseConnectionString =>
         factory.Services.GetRequiredService<IConfiguration>().GetConnectionString("PostgreSql")!;
+
+    private static X509Certificate2 CreateCertificateAuthority()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=Test authority", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+    }
+
+    private static X509Certificate2 CreateServerCertificate(X509Certificate2 authority, string hostName)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=Test collector", key, HashAlgorithmName.SHA256);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddDnsName(hostName);
+        request.CertificateExtensions.Add(names.Build());
+        using X509Certificate2 certificate = request.Create(
+            authority, authority.NotBefore, authority.NotAfter, RandomNumberGenerator.GetBytes(8));
+        return certificate.CopyWithPrivateKey(key);
+    }
 
     private static async Task<JsonElement> ReadJsonAsync(HttpResponseMessage response)
     {

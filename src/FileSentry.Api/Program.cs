@@ -24,6 +24,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -103,17 +104,27 @@ builder.Services
         "The required connection string 'ConnectionStrings:PostgreSql' is missing.")
     .ValidateOnStart();
 bool exportsMetrics = !string.IsNullOrEmpty(builder.Configuration[TelemetryOptions.EndpointKey]);
+if (exportsMetrics)
+{
+    // Npgsql adds the pool name to its metrics. The default is the connection string.
+    builder.Services.AddSingleton(services => new NpgsqlDataSourceBuilder(
+        services.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ConnectionString)
+    {
+        Name = "filesentry"
+    }.Build());
+}
+
 builder.Services.AddDbContext<FileSentryDbContext>((serviceProvider, options) =>
-    options.UseNpgsql(
-        serviceProvider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ConnectionString,
-        npgsql =>
-        {
-            if (exportsMetrics)
-            {
-                // Npgsql adds the pool name to its metrics. The default is the connection string.
-                npgsql.ConfigureDataSource(static dataSource => dataSource.Name = "filesentry");
-            }
-        }));
+{
+    if (exportsMetrics)
+    {
+        options.UseNpgsql(serviceProvider.GetRequiredService<NpgsqlDataSource>());
+    }
+    else
+    {
+        options.UseNpgsql(serviceProvider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ConnectionString);
+    }
+});
 
 builder.Services
     .AddIdentityCore<ApplicationUser>(options =>
@@ -418,6 +429,7 @@ builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IStorageSpaceProbe, StorageSpaceProbe>();
 builder.Services.AddSingleton<RepeatedWarningFilter>();
 builder.Services.AddSingleton<StorageCapacityGuard>();
+builder.Services.AddSingleton<UnchargedStorageMeasurement>();
 builder.Services.AddSingleton<ScanBacklogGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
@@ -465,6 +477,7 @@ if (exportsMetrics)
 
 // Before the services that use storage, so that it stops after them.
 builder.Services.AddHostedService(services => services.GetRequiredService<StorageUseLock>());
+builder.Services.AddHostedService(services => services.GetRequiredService<UnchargedStorageMeasurement>());
 builder.Services.AddHostedService<WorkerWatchdog>();
 builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();

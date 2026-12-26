@@ -1,6 +1,6 @@
 # Runs a published API image instead of a local build. Add this file after docker-compose.yml
 # and set FILESENTRY_IMAGE in deploy/.env, for example
-#   FILESENTRY_IMAGE=ghcr.io/keremy321/filesentry-api:v1.1.0
+#   FILESENTRY_IMAGE=ghcr.io/keremy321/filesentry-api:<version>
 # or, to name the exact image, ghcr.io/keremy321/filesentry-api@<digest>, where the
 # digest starts with "sha256:".
 #

@@ -29,8 +29,8 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark; Dependabot |
-| Metrics | OpenTelemetry SDK, OTLP only, off by default |
+| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, alert rules, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark, monitoring test, and failure tests of the complete stack; Dependabot |
+| Metrics | OpenTelemetry SDK, OTLP only, off by default; optional Prometheus example with alert rules |
 | Distribution | API image on GHCR and client preview on nuget.org, published by workflows behind the owner's approval |
 
 ## Repository layout
@@ -40,13 +40,15 @@ FileSentry/
 |-- .github/
 |   |-- dependabot.yml
 |   |-- scripts/          (audit and scan gates, container and client release checks)
-|   `-- workflows/        (CI, scans, upgrade test, benchmark, container and client release)
+|   `-- workflows/        (CI, scans, upgrade and storage tests, monitoring test, failure tests, benchmark, container and client release)
 |-- deploy/
 |   |-- .env.example
 |   |-- docker-compose.yml
 |   |-- docker-compose.published.yml
 |   |-- docker-compose.low-resource.yml  (optional, for servers with less memory)
-|   `-- nginx/
+|   |-- docker-compose.monitoring.yml    (optional, needs Docker 28 or newer)
+|   |-- nginx/            (example for TLS, and the read-only proxy of the monitoring)
+|   `-- prometheus/       (configuration and alert rules)
 |-- docs/
 |   |-- ai/
 |   |-- architecture.md
@@ -54,6 +56,7 @@ FileSentry/
 |   |-- demo.md
 |   |-- deployment.md
 |   |-- metrics.md
+|   |-- monitoring.md
 |   |-- performance.md
 |   |-- PROJECT_PLAN.md
 |   |-- release-notes/
@@ -64,7 +67,7 @@ FileSentry/
 |-- examples/
 |   |-- FileSentry.AspNetExample/
 |   `-- FileSentry.ConsoleExample/
-|-- scripts/              (clean installation, upgrade, and restore tests, benchmark)
+|-- scripts/              (tests with a complete stack, such as upgrade, restore, storage identity, monitoring, and real failures; benchmarks)
 |-- src/FileSentry.Api/
 |-- src/FileSentry.Client/
 |-- tests/
@@ -135,6 +138,10 @@ only if `Telemetry:Endpoint` is set. `MetricAllowList` is the only place that de
 attributes leave the API, and `FileSentryMeter` holds the meter for own metrics. Each area adds its instruments in a
 class of its own. `docs/metrics.md` is the contract. No metric influences a decision about a file.
 
+`deploy/docker-compose.monitoring.yml` is an optional example. Prometheus receives the metrics over OTLP on a private network and
+publishes no port. A small nginx shows its interface on loopback and refuses everything that writes. `deploy/prometheus/alerts.yml` has
+the alert rules, and `docs/monitoring.md` an instruction for each. A unit test compares their names with `docs/metrics.md`.
+
 ### Storage maintenance
 
 A second in-process background service reconciles records with temp, quarantine,
@@ -169,6 +176,22 @@ a persistent named volume with private application ownership.
 
 Files use generated internal names. Original names are sanitized display metadata.
 No upload directory is static web content.
+
+**Storage identity.** The database holds one random installation ID, and each child holds a marker file `.filesentry-storage` with
+the same ID and the name of its area. `StorageIdentityStartup` creates both at the first start, and refuses a later start
+if they do not match or cannot be read.
+
+- `StorageInstallation` is what the database says: the ID, and when the markers were created or accepted last.
+- `StorageIdentityGate` reads the markers again before every use of storage. If they do not match, file operations get
+  `503 STORAGE_NOT_VERIFIED`, and the worker and maintenance stop. Whatever removes files or gives a file its final result also compares the ID in
+  the database, in its own transaction and after it read the record.
+- `StorageUseLock` holds a shared advisory lock on a connection of its own while the API runs, and checks it every 10 seconds. Without it the gate is
+  closed. The connection comes from the pool, but not from Entity Framework, which would build its model and delay the start. An API that lost its connection notices this after up to about 20 seconds.
+- `--accept-storage` is the only way to accept other storage. It needs the same lock exclusively, a code for exactly this situation, and
+  `ReportOnly`, and it writes one audit event.
+
+`/health/ready` does not show this. `docs/architecture.md` ("Storage identity") has all cases, and `docs/backup-restore.md` the
+instructions for operators.
 
 ## File policy and state
 
@@ -218,7 +241,8 @@ uploads are partitioned by authenticated user ID, and authentication by client a
 unfinished uploads at once (`429 UPLOAD_CONCURRENCY_LIMITED`), and each upload body has a
 total time limit (`408 UPLOAD_TIMEOUT`). Uploads that do not fit the server-wide capacity
 limit get `507 STORAGE_CAPACITY_EXCEEDED`. While too many files wait for a scan, uploads get
-`503 SCAN_BACKLOG_FULL` with `Retry-After`.
+`503 SCAN_BACKLOG_FULL` with `Retry-After`. While storage is not verified, uploads, downloads, and deletes get
+`503 STORAGE_NOT_VERIFIED`.
 
 Paging is opt-in. A request without `limit` and `cursor` returns the full list as before,
 and the next cursor is returned in the `X-Next-Cursor` header.
@@ -230,7 +254,7 @@ storage metadata, safe original name, size, SHA-256, detected type, correlation,
 workflow/storage state, retry timing, and scanner result metadata. `ScanAttempt`
 records each claim and controlled result/failure metadata. `AuditEvent` records a
 strictly controlled event type, actor/file IDs where applicable, correlation, UTC
-time, state transition, bounded failure code, and duration.
+time, state transition, bounded failure code, and duration. `StorageIdentity` has one row with the installation ID.
 
 The checked-in migrations are:
 
@@ -240,11 +264,12 @@ The checked-in migrations are:
 4. `AddFileAuthorizationLifecycle`;
 5. `AddSecurityAuditEvents`;
 6. `AddOwnerStorageQuotaIndex`;
-7. `AddFileListPagingIndex`.
+7. `AddFileListPagingIndex`;
+8. `AddStorageIdentity`.
 
 Storage reconciliation, retention, the capacity limit, and the backlog limit added no migration. The audit types
-`OrphanedStorageRemoved` (7), `FailedScanRetentionDeleted` (8), and
-`DeletedRecordPurged` (9) are stored by name in the existing string column.
+`OrphanedStorageRemoved` (7), `FailedScanRetentionDeleted` (8), `DeletedRecordPurged` (9), and
+`StorageAccepted` (10) are stored by name in the existing string column.
 
 The API does not opportunistically auto-migrate. Compose runs the same application
 image once with `--migrate`, applies checked-in migrations, and provisions the
@@ -288,7 +313,8 @@ configured stable passwordless service owner before starting the API.
 16. Physical space is reserved in process before an upload body is read and before a
     clean file is promoted, atomically with the free-space check and per filesystem.
     Reservations are released only after cleanup. Unreadable free space rejects the
-    upload. A promotion without enough space stays `Scanning`, charged, and in
+    upload. With the optional total limit, `UnchargedStorageMeasurement` lists stored bytes without a record. The listing belongs to the
+    application, there is only one at a time, and an upload that ends early does not stop it. A failed one rejects the uploads that wait. A promotion without enough space stays `Scanning`, charged, and in
     quarantine, and resumes later without a rescan.
 17. Pagination cursors only mark a position. The owner always comes from the
     authenticated caller.
@@ -311,13 +337,16 @@ configured stable passwordless service owner before starting the API.
     shared one. A count that fails rejects the upload.
 23. Metrics never contain names, IDs, addresses, paths, hashes, or free text. The export ignores proxies,
     redirects, and the `OTEL_*` variables, and never logs the headers.
+24. Storage is used only while the markers in all three areas match the installation ID in the database. A mismatch and an
+    uncertain identity both stop the operation. Only the first start creates markers, and only `--accept-storage` replaces them.
 
 ## Current verified state
 
-The latest release is v1.1.0 of 2026-12-24, built from commit `241d19a`. It contains everything
-described here except the first parts of v1.2.0 on `main`: the metrics export with the metrics of the platform,
-the backlog limit, waiting while storage cannot be used, fair cleanup of temp files, the benchmark with its
-budgets and checks, and the test of the upgrade from v1.1.0. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
+The latest release is v1.2.0 of 2026-12-26, built from commit `22f5710`. Issue #90 records its
+checks. New since v1.1.0: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
+storage identity, a worker that uploads wake, a time limit for maintenance runs, fair cleanup of temp files, the low-resource
+profile, the benchmark with its budgets, the test of the upgrade from v1.1.0, the failure tests, and a measurement with 1 million files.
+[`docs/release-notes/v1.2.0.md`](../release-notes/v1.2.0.md) describes the differences. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
 supply-chain work, and storage reconciliation and retention implement infrastructure
 health, Identity/JWT and service authentication, secure ingestion, durable ClamAV scanning
 and recovery, owner-protected file lifecycle, auditing/correlation/rate limiting,
@@ -331,6 +360,9 @@ installation, the upgrade from v1.0.0, and a restore, operating guides, and rele
 workflows. `main` is protected by a ruleset requiring the six CI and security checks plus
 code-scanning results. Another ruleset stops `v*` tags from being moved or deleted. For what
 comes next, see `docs/ai/CURRENT_TASK.md`.
+
+`scripts/test-stack-failures.sh` breaks a complete stack in 11 ways while it works, and then checks every accepted file, the
+downloads, maintenance, and the metrics. It first proves that its checks notice a problem.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The
 final v1.0 local gate passed from an isolated clone with a zero-warning Release
@@ -371,14 +403,16 @@ caller-owned, while downloaded streams own and release their HTTP responses.
 - There is no frontend, public sharing, admin API/UI, cloud storage, message broker,
   multi-engine scanning, sandbox execution, content disarm, OCR, document preview,
   Kubernetes, or distributed rate limiting.
-- Production TLS, managed secrets, backup/restore, monitoring, host permissions,
-  retention periods, and quota sizing remain operational responsibilities.
+- Production TLS, managed secrets, backup/restore, host permissions, retention periods, and quota sizing
+  remain operational responsibilities. So does monitoring: the example sends no messages by itself.
 - Quotas cover committed logical file sizes. The capacity limit covers physical disk use of
   one API process: 1 GiB is kept free by default, and the cap on total bytes is off.
 - Storage maintenance reports missing or misplaced bytes but never repairs them.
-  Its memory is bounded but its run time is not. Uncharged orphans from unresolved
+  Its memory and the time of a run are bounded, but not the time of a complete check. Uncharged orphans from unresolved
   rolled-back uploads count toward the optional total cap, but only an `Enforce` run
   removes them.
+- The storage markers do not notice a database and files from different backups of the same installation. They do not
+  protect against someone who can write to private storage.
 
 ## Trustworthy completion criteria
 
