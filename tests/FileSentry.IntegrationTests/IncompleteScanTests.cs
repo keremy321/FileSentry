@@ -137,6 +137,38 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         Assert.True(result.Result == ScanAttemptResult.Infected, result.ToString());
     }
 
+    // ClamAV does not always report content that fills this limit exactly, so nobody may know it.
+    [Fact]
+    public async Task MaximumScanSize_IsNotPredictable_AndBelowTheOtherLimits()
+    {
+        long size = await fixture.ReadMaximumScanSizeAsync();
+
+        Assert.InRange(size, 399L * MiB, (400L * MiB) - 1);
+        Assert.NotEqual(0, size % MiB);
+    }
+
+    [Theory]
+    [InlineData(60_000, true)]
+    [InlineData(65_600, false)]
+    public async Task Scan_PdfWithManyObjects_IsOnlyCleanWithinTheLimitOfClamAv(int objects, bool isWithinLimit)
+    {
+        byte[] pdf = Encoding.ASCII.GetBytes(
+            "%PDF-1.4\n1 0 obj\n<</Type/Catalog>>\nendobj\n"
+            + string.Concat(Enumerable.Range(2, objects - 1).Select(number => $"{number} 0 obj\n<<>>\nendobj\n"))
+            + "trailer\n<</Root 1 0 R>>\n%%EOF\n");
+
+        ClamAvScanResult result = await ScanUploadAsync(pdf);
+
+        if (isWithinLimit)
+        {
+            Assert.True(result.Result == ScanAttemptResult.Clean, result.ToString());
+        }
+        else
+        {
+            AssertNotCompleted(result);
+        }
+    }
+
     // The upgrade guide has a command that scans the existing files once. It runs in the service of the Compose file,
     // so the start script must pass it on. Without a report nobody would notice that it did nothing.
     [Fact]
@@ -236,8 +268,13 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
                 break;
         }
 
-        await AssertIsAcceptedAsUploadAsync(file.ToArray());
-        file.Position = 0;
+        return await ScanUploadAsync(file.ToArray());
+    }
+
+    private async Task<ClamAvScanResult> ScanUploadAsync(byte[] content)
+    {
+        await AssertIsAcceptedAsUploadAsync(content);
+        using var file = new MemoryStream(content);
         var client = new ClamAvClient(Options.Create(new ClamAvOptions
         {
             Host = fixture.Host,

@@ -262,15 +262,18 @@ only in part. Compose therefore changes this:
 
 - `AlertExceedsMax yes`: ClamAV reports such a file as `Heuristics.Limits.Exceeded...`. The API stores this as
   `ScanFailed` with the reason `ScannerSizeLimit`, without a retry. It is neither `Clean` nor `Infected`.
-- `MaxScanSize`, `MaxFileSize`, `PCREMaxFileSize`, and `MaxHTMLNormalize`, all 400 MB. They must be equal, because ClamAV reports
-  only what exceeds the first one. Above `MaxFileSize` it cuts a part of an archive, above `PCREMaxFileSize` it ends the check of a part
+- `MaxFileSize`, `PCREMaxFileSize`, and `MaxHTMLNormalize` are 400 MB, and `MaxScanSize` is up to 1 MB smaller. ClamAV reports
+  only what exceeds `MaxScanSize`, so it must not be larger than the others. Above `MaxFileSize` it cuts a part of an archive, above `PCREMaxFileSize` it ends the check of a part
   early, and above `MaxHTMLNormalize` it does not look into a web page. ClamAV counts the content of a DOCX twice, so the limit for it
   is about 200 MB.
+- `MaxScanSize` is different after every start of the container. Some parsers of ClamAV stop without a report if the content fills this limit
+  exactly, and only then. A file cannot be prepared for a limit that nobody knows. This makes the case unlikely, not impossible: many test
+  uploads can narrow the value down until the next start.
 - Own signatures in `filesentry.cdb` and `filesentry.ldb`, which the container writes next to the signatures of ClamAV when it starts.
   They report CAB, CHM, 7z, EGG, and ISO files inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV can cut these
   without a report, and the settings do not prevent that. It then even remembers a cut archive as harmless. The first file covers
   archives that ClamAV opens, the second one also archives that it cannot open or does not reach. If ClamAV finds something in the
-  archive, that result wins.
+  archive, that result wins. One more signature reports PDF files with more than 65,000 objects, because ClamAV reads at most 65,536.
 
 `MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
 script text. With 400 MB, a large script took about three times as long, more than the scan timeout.

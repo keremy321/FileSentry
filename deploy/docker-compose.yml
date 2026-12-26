@@ -73,15 +73,18 @@ services:
       CLAMD_STARTUP_TIMEOUT: 180
       # ClamAV unpacks documents only up to its limits. By default it then answers "OK", although it did not
       # scan everything. With these settings it reports such a file, and the API never releases it.
-      # The sizes must be equal: ClamAV does not report content that exceeds only one of the last three.
+      # ClamAV does not report content that exceeds only one of these three sizes. So MaxScanSize, which the
+      # start script sets, must not be larger than any of them.
       CLAMD_CONF_AlertExceedsMax: "yes"
-      CLAMD_CONF_MaxScanSize: 400M
       CLAMD_CONF_MaxFileSize: 400M
       CLAMD_CONF_PCREMaxFileSize: 400M
       CLAMD_CONF_MaxHTMLNormalize: 400M
     # ClamAV can cut the content of CAB, CHM, 7z, EGG, and ISO files without a report, and the settings do not
     # prevent it. These signatures report uploads that contain one: the first file finds archives that ClamAV
-    # opens, the second one finds the first bytes of an archive. ClamAV loads them together with its own.
+    # opens, the second one finds the first bytes of an archive, and PDF files with more objects than ClamAV
+    # reads. ClamAV loads them together with its own.
+    # ClamAV also does not always report content that fills MaxScanSize exactly. So this limit is up to 1 MB
+    # below 400 MB, and different after every start. A file cannot be prepared for a limit that nobody knows.
     entrypoint:
       - /bin/sh
       - -ec
@@ -97,7 +100,10 @@ services:
           'Heuristics.Limits.Exceeded.Chm;Engine:81-255,Target:0;0;4954534603000000' \
           'Heuristics.Limits.Exceeded.SevenZip;Engine:81-255,Target:0;0;377abcaf271c00' \
           'Heuristics.Limits.Exceeded.Egg;Engine:81-255,Target:0;0;454747410001{4}00000000' \
+          'Heuristics.Limits.Exceeded.PdfObjects;Engine:81-255,Target:0;0>65000;(00|09|0a|0c|0d|20)6f626a' \
           > /var/lib/clamav/filesentry.ldb
+        random="$$(od -An -N3 -tu4 /dev/urandom)"
+        export CLAMD_CONF_MaxScanSize="$$((400 * 1024 * 1024 - 1 - random % (1024 * 1024)))"
         exec /init "$$@"
       - clamav # the name of the script; a command comes after it
     volumes:

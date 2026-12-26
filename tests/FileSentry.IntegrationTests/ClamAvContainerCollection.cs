@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
@@ -43,6 +44,11 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     // The file is a "cvd" after a full download and a "cld" after an incremental update.
     public async Task<string> ReadDailySignatureHeaderAsync() =>
         (await _container.ExecAsync(["sh", "-c", "head -c 100 /var/lib/clamav/daily.c?d"])).Stdout;
+
+    public async Task<long> ReadMaximumScanSizeAsync() =>
+        long.Parse(
+            (await _container.ExecAsync(["sed", "-n", "s/^MaxScanSize //p", "/etc/clamav/clamd.conf"])).Stdout,
+            CultureInfo.InvariantCulture);
 
     public Task InitializeAsync() => _container.StartAsync();
 

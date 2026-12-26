@@ -283,16 +283,19 @@ not change, and the volumes stay as they are.
    docker compose up --detach --build
    ```
 
-4. Check that ClamAV uses the settings and the signatures. This must print five lines and then eight:
+4. Check that ClamAV uses the settings and the signatures. This must print four lines, then a size between 399 and 400 MB
+   in bytes, and then nine lines:
 
    ```bash
-   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxScanSize|MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
+   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
+   docker compose exec clamav grep '^MaxScanSize' /etc/clamav/clamd.conf | tail --lines=1
    docker compose exec clamav cat /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
    ```
 
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
-If you run your own ClamAV, set the same five values there and put the same two `filesentry` files into its signature directory.
+If you run your own ClamAV, set the same values there and put the same two `filesentry` files into its signature directory. Choose your own
+`MaxScanSize` a little below 400 MB, and do not tell it to anybody.
 
 To go back, first run the following commands, because v1.2.0 would delete files as infected that these signatures report. Then start v1.2.0
 with the same volumes. The problem is then back too.
@@ -304,27 +307,51 @@ docker compose exec clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/fil
 
 ### Check files from older versions
 
-Files that became `Clean` before v1.2.1 are not scanned again by themselves. This command scans them once and changes nothing.
-It needs about 1 GB of memory in addition to the running services. ClamAV loads its signatures again soon afterwards.
+Files that became `Clean` before v1.2.1 are not scanned again by themselves. The check below scans them once and changes nothing.
+Users can download them until you have finished it. If strangers can upload files, keep the API stopped until then: run
+`docker compose stop api` before the check, and `docker compose up --detach` after it.
 
-Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell. If your project has another name
-than `filesentry`, replace the first `filesentry` in the volume name with it:
+**1. Scan the files.** Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell. If your
+project has another name than `filesentry`, replace the first `filesentry` in the volume name with it, here and in step 3. The scan needs
+about 1 GB of memory in addition to the running services. ClamAV loads its signatures again soon afterwards.
 
 ```bash
 docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro clamav \
   clamscan --recursive --infected --alert-exceeds-max=yes \
-  --max-scansize=400M --max-filesize=400M --pcre-max-filesize=400M --max-htmlnormalize=400M /scan
+  --max-scansize=399M --max-filesize=400M --pcre-max-filesize=400M --max-htmlnormalize=400M /scan
 ```
 
-**`Scanned files` at the end must not be 0.** Otherwise the volume name is wrong, or no file is stored.
+**`Scanned files` at the end must not be 0.** Otherwise the volume name is wrong, or no file is stored. The command lists only files with a
+problem:
 
-The command lists only files with a problem. `Heuristics.Limits.Exceeded` means that ClamAV cannot be sure to scan the file completely; any other name is a
-detection. The command has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
+- `Heuristics.Limits.Exceeded...`: ClamAV cannot scan the file completely. It can be harmless, but nobody knows. A new upload of it
+  would end as `ScanFailed`.
+- Any other name is a detection. Treat the file as malware.
+
+The check has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files, so an empty list is no proof that
+all files are safe.
+
+**2. Find the owner and the downloads.** The first 32 characters of the listed name are the ID of the file. The second query shows whether and
+when it was downloaded:
 
 ```bash
 docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \
-  "SELECT \"OwnerId\", \"OriginalFileName\", \"CreatedAtUtc\" FROM \"FileRecords\" WHERE \"Id\" = '<ID>';"
+  "SELECT \"OwnerId\", \"OriginalFileName\", \"CreatedAtUtc\" FROM \"FileRecords\" WHERE \"Id\" = '<ID>';
+   SELECT \"OccurredAtUtc\", \"ActorUserId\" FROM \"AuditEvents\" WHERE \"FileRecordId\" = '<ID>' AND \"EventType\" = 'FileDownloaded';"
 ```
+
+If it was downloaded, warn the people who have a copy. FileSentry cannot take it back. Check the computers on which a detected file was opened.
+
+**3. Block the file.** Its owner can delete it as usual. If you do not want to wait for that, remove its content. **This cannot be undone:**
+
+```bash
+docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan clamav rm /scan/<listed name>
+```
+
+A download then fails with `FILE_CONTENT_UNAVAILABLE`. The entry stays in the list of the owner, and maintenance reports it as `MissingBytes`,
+until the owner deletes it.
+
+**4. Remember the backups.** Backups from before the check still contain the file. After you restore one of them, repeat the check.
 
 ## How this is tested
 
