@@ -295,7 +295,7 @@ not change, and the volumes stay as they are.
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
 If you run your own ClamAV, set the same values there and put the same two `filesentry` files into its signature directory. It must
-also have its official signatures: with only our files it would start and find no malware. Choose your own
+also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose your own
 `MaxScanSize` a little below 400 MB, and do not tell it to anybody.
 
 To go back, first run the following commands, because v1.2.0 would delete files as infected that these signatures report. Then start v1.2.0

@@ -67,6 +67,20 @@ public sealed class ClamAvClientTests
         Assert.False(result.CountsAsAttempt);
     }
 
+    // ClamAV can be configured to refuse the question, and a reload can block it. That says nothing about the signatures.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("COMMAND UNAVAILABLE\0")]
+    public async Task ScanAsync_CleanResponseWithoutAVersion_IsClean(string? version)
+    {
+        ClamAvScanResult result = await RunWithServerAsync(
+            "content"u8.ToArray(),
+            "stream: OK\0",
+            versionResponse: version);
+
+        Assert.Equal(ScanAttemptResult.Clean, result.Result);
+    }
+
     [Fact]
     public async Task ScanAsync_FoundResponseWithoutSignatures_IsStillInfected()
     {
@@ -296,6 +310,8 @@ public sealed class ClamAvClientTests
     [InlineData("", false)]
     [InlineData("UNKNOWN COMMAND\0", false)]
     [InlineData("PONG\0", false, "ClamAV 1.4.7\0")]
+    [InlineData("PONG\0", true, "")]
+    [InlineData("PONG\0", true, "COMMAND UNAVAILABLE\0")]
     public async Task PingAsync_AcceptsOnlyTheExactAnswerWithSignatures(
         string response,
         bool expected,

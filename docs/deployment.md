@@ -276,8 +276,13 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
   days old` if they are older than 7 days. It logs `The age of the virus signatures is unknown` if ClamAV
   names no valid date, for example because the daily signatures are missing, or no version for an hour. Files wait while
   they are missing. If `docker compose logs clamav` says `ClamAV does not start, because its official signatures are missing`, the
-  download failed. The lines above it give the reason, often a server of ClamAV that limits downloads. It is tried again
-  automatically. This prints the version and date:
+  download failed. The lines above it give the reason, often a server of ClamAV that limits downloads. ClamAV tries it again
+  automatically. If the API was not started yet, run `docker compose up --detach` again as soon as ClamAV is healthy. If ClamAV
+  restarts again and again with `Malformed database`, and the lines above it name a file such as `main.cvd`, that file is damaged. Delete
+  it, and ClamAV downloads it again: `docker compose stop clamav`, then
+  `docker compose run --rm --no-deps --entrypoint rm clamav /var/lib/clamav/main.cvd`, then `docker compose start clamav`.
+
+  This prints the version and date:
 
   ```bash
   docker compose exec clamav freshclam --version
