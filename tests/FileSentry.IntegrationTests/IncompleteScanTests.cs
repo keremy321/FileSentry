@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Text;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
 using FileSentry.Api.Application.Files;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Options;
@@ -96,14 +98,27 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
     [InlineData("docx", "cab")]
     [InlineData("docx", "chm")]
     [InlineData("docx", "7z")]
+    [InlineData("docx", "7z-encrypted-names")]
+    [InlineData("docx", "egg")]
+    [InlineData("docx", "iso")]
     [InlineData("png-direct", "cab")]
+    [InlineData("png-direct", "cab-after-many-others")]
     [InlineData("png-direct", "7z")]
+    [InlineData("png-direct", "7z-encrypted-names")]
     public async Task Scan_ArchiveThatClamAvCanCutWithoutAReport_IsNeverClean(string format, string archive)
     {
         byte[] content = archive switch
         {
             "cab" => CreateCabinet(("x.txt", 0, "harmless"u8.ToArray())),
-            "chm" => ReadHarmlessChm(),
+            // ClamAV opens only a limited number of archives after an image. These have only their first bytes.
+            "cab-after-many-others" => Enumerable.Repeat("Rar!\x1a\x07\0"u8.ToArray(), 11)
+                .Append(CreateCabinet(("x.txt", 0, "harmless"u8.ToArray())))
+                .SelectMany(bytes => bytes)
+                .ToArray(),
+            "chm" => Decompress(HarmlessChm),
+            "iso" => Decompress(HarmlessIso),
+            "egg" => [.. "EGGA"u8, 0, 1, 1, 2, 3, 4, 0, 0, 0, 0, 0x22, 0x82, 0xE2, 0x08],
+            "7z-encrypted-names" => Convert.FromBase64String(HarmlessSevenZipWithEncryptedNames),
             _ => Convert.FromBase64String(HarmlessSevenZip)
         };
 
@@ -120,6 +135,33 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         ClamAvScanResult result = await ScanAsync(format, 0, cabinet);
 
         Assert.True(result.Result == ScanAttemptResult.Infected, result.ToString());
+    }
+
+    // The upgrade guide has a command that scans the existing files once. It runs in the service of the Compose file,
+    // so the start script must pass it on. Without a report nobody would notice that it did nothing.
+    [Fact]
+    public async Task ScanCommandOfTheUpgradeGuide_ReportsAnExistingFile()
+    {
+        string[] command = ClamAvContainerFixture.ReadRepositoryFile("docs", "upgrading.md")
+            .Select(line => line.Trim())
+            .SkipWhile(line => !line.StartsWith("clamscan ", StringComparison.Ordinal))
+            .TakeWhile(line => line != "```")
+            .SelectMany(line => line.TrimEnd('\\').Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .ToArray();
+        Assert.Equal("/scan", command[^1]);
+
+        await using IContainer container = new ContainerBuilder(TestContainerImages.ClamAv)
+            .WithImagePullPolicy(TestContainerImages.PullPolicy)
+            .WithEntrypoint(ClamAvContainerFixture.ReadEntrypointOfDefaultDeployment())
+            .WithCommand(command)
+            .WithResourceMapping(CreateCabinet(("x.txt", 0, "harmless"u8.ToArray())), FilePath.Of("/scan/existing-file"))
+            .Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await container.StartAsync(timeout.Token);
+
+        Assert.Equal(1, await container.GetExitCodeAsync(timeout.Token));
+        (string output, _) = await container.GetLogsAsync(ct: timeout.Token);
+        Assert.Contains("/scan/existing-file: Heuristics.Limits.Exceeded.Cab", output, StringComparison.Ordinal);
     }
 
     // Above 40 MB, ClamAV does not look into a web page by default.
@@ -311,20 +353,30 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         }
     }
 
-    // Both contain one text file with the word "harmless". The second one is compressed, because it is mostly empty.
+    // All contain one text file with the word "harmless". The last two are compressed, because they are mostly empty.
     private const string HarmlessSevenZip =
         "N3q8ryccAAQ1PSS/UQAAAAAAAAAUAAAAAAAAAOtcx0NoYXJtbGVzcwEARAEEBgABCQgABwsBAAEBAAwIAAgKAcN3V54AAAUBGQEAEQ0AeAAuAHQA"
         + "eAB0AAAAFAoBAKCHA5ttld0BFQYBACCAgIEAAAAXBggBCUkABwsBAAEhIQEYDEUAAA==";
+
+    private const string HarmlessSevenZipWithEncryptedNames =
+        "N3q8ryccAATOZCfIgAAAAAAAAAAoAAAAAAAAAA1M4Q04yQXZmEXi6f5nz5IbUtRmHj9HTTMs34cH9GXdF61ZBW9siWrAQa6J++K1i1fRAsZKbi"
+        + "lGF4r9hmFmT4v7KeykV34efG+g3Dpqgpj5egW6tuCzxTrp36KtcEQ/kGcJFHucRmPFFw/f5cslyRyOT3BDSanPDjzcVyQRvFtD+O6AhRcGEAEJ"
+        + "cAAHCwEAASQG8QcBElMPvjp/VrH/Cj77GPN4YP0Q2AxlAAA=";
+
+    private const string HarmlessIso =
+        "eNrt2DEPwUAYBuCvBjoLZjGZRGcjo8QiYjVIDCz8/1CKREIrYhHPkza9XN/2kutw9zUCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
+        + "jGk+EwS6JbYTGblt6/va/zcCkZNz/OZ6Tpy0wvmkWjGZfQPVm7Pw8AfOB4Xf8BgP9RXWNXJpJ+tIqe1vNEPd9i5KIf7aK/fU2kj/8DGsvBfDkf"
+        + "Zb4KAAAAfLv+L6/d36n/zSIA/JbNar/brg8HMwEA/+ME6KwVKw==";
 
     private const string HarmlessChm =
         "eNrzDAl2Y2ZgYEgAYkYGCOBkYWAQ+MtYs6r6guA8HoYFJ5WevRFE4ydA1UpA6QooHSIAoc9A6X9QQ69A+TDgGRIcAJIKAWIukABQngnqhv9AAF"
         + "MHYjNC3ZQ1iSlWT/GC4NyfEDeEQOVhIMDX3ecRP0IfCLDpV+iVVJQwMHAwjIJRMApGwSgYBaNgFIyCUTAKRsEoGAWjYMgDRoaMxKLcnNTiYgCz"
         + "00Ik";
 
-    private static byte[] ReadHarmlessChm()
+    private static byte[] Decompress(string content)
     {
         using var decompressed = new MemoryStream();
-        using var zlib = new ZLibStream(new MemoryStream(Convert.FromBase64String(HarmlessChm)), CompressionMode.Decompress);
+        using var zlib = new ZLibStream(new MemoryStream(Convert.FromBase64String(content)), CompressionMode.Decompress);
         zlib.CopyTo(decompressed);
         return decompressed.ToArray();
     }

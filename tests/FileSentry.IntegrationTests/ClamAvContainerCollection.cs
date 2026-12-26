@@ -21,7 +21,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         // A reload then blocks every answer, which the test of a blocking reload needs.
         .WithEnvironment("CLAMD_CONF_ConcurrentDatabaseReload", "no")
         .WithEnvironment(ReadLimitsOfDefaultDeployment())
-        .WithEntrypoint("/bin/sh", "-ec", ReadStartScriptOfDefaultDeployment())
+        .WithEntrypoint(ReadEntrypointOfDefaultDeployment())
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
         .WithWaitStrategy(Wait.ForUnixContainer()
@@ -55,21 +55,23 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
             .Where(parts => parts.Length == 2 && parts[0].StartsWith("CLAMD_CONF_", StringComparison.Ordinal))
             .ToDictionary(parts => parts[0], parts => parts[1].Trim('"'));
 
-    // The only block of text in the file. It ends at the first line that is indented less.
-    private static string ReadStartScriptOfDefaultDeployment()
+    // The start script is the only block of text in the file. It ends at the first line that is indented less.
+    public static string[] ReadEntrypointOfDefaultDeployment()
     {
         string[] script = ReadComposeFile()
             .SkipWhile(line => line != "      - |")
             .Skip(1)
             .TakeWhile(line => line.StartsWith("        ", StringComparison.Ordinal))
-            .Select(line => line.Trim())
+            .Select(line => line.Trim().Replace("$$", "$", StringComparison.Ordinal))
             .ToArray();
 
-        Assert.Equal("exec /init", script[^1]);
-        return string.Join('\n', script);
+        Assert.Equal("exec /init \"$@\"", script[^1]);
+        return ["/bin/sh", "-ec", string.Join('\n', script), "clamav"];
     }
 
-    private static IEnumerable<string> ReadComposeFile()
+    private static IEnumerable<string> ReadComposeFile() => ReadRepositoryFile("deploy", "docker-compose.yml");
+
+    public static IEnumerable<string> ReadRepositoryFile(params string[] path)
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "FileSentry.slnx")))
@@ -78,7 +80,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         }
 
         Assert.NotNull(directory);
-        return File.ReadLines(Path.Combine(directory.FullName, "deploy", "docker-compose.yml"));
+        return File.ReadLines(Path.Combine([directory.FullName, .. path]));
     }
 
     // clamd has no authentication, and Testcontainers publishes ports on all interfaces.

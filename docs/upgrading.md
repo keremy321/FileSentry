@@ -272,27 +272,37 @@ not change, and the volumes stay as they are.
    ```
 
 3. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell.
-   ClamAV starts again, so files wait for about a minute.
+   Stop the old API first, because it does not understand the new reports of ClamAV and would delete such files as infected.
+   ClamAV starts again, which takes about a minute.
 
    ```bash
+   docker compose stop api
    docker compose up --detach --build
    ```
 
-4. Check that ClamAV uses the settings and the signatures. This must print five lines and then three:
+4. Check that ClamAV uses the settings and the signatures. This must print five lines and then eight:
 
    ```bash
-   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxScanSize|MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf
-   docker compose exec clamav cat /var/lib/clamav/filesentry.cdb
+   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxScanSize|MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
+   docker compose exec clamav cat /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
    ```
 
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
-If you run your own ClamAV, set the same five values there and put the same `filesentry.cdb` into its signature directory. To go back, start v1.2.0 with the same volumes; the problem is then back too.
+If you run your own ClamAV, set the same five values there and put the same two `filesentry` files into its signature directory.
+
+To go back, first run the following commands, because v1.2.0 would delete files as infected that these signatures report. Then start v1.2.0
+with the same volumes. The problem is then back too.
+
+```bash
+docker compose stop api
+docker compose exec clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
+```
 
 ### Check files from older versions
 
 Files that became `Clean` before v1.2.1 are not scanned again by themselves. This command scans them once and changes nothing.
-It needs about 1 GB of memory in addition to the running services:
+It needs about 1 GB of memory in addition to the running services. Run it after step 3, so that the new signatures are there:
 
 ```bash
 docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro clamav \
@@ -301,7 +311,8 @@ docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro 
 ```
 
 It lists only files with a problem. `Heuristics.Limits.Exceeded` means that ClamAV cannot be sure to scan the file completely; any other name is a
-detection. The command has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
+detection. The command has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files. At the end it prints a
+summary with the number of scanned files. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
 
 ```bash
 docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \

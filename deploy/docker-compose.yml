@@ -79,8 +79,9 @@ services:
       CLAMD_CONF_MaxFileSize: 400M
       CLAMD_CONF_PCREMaxFileSize: 400M
       CLAMD_CONF_MaxHTMLNormalize: 400M
-    # ClamAV cuts the content of CAB, CHM, and 7z archives without a report, whatever the settings are. These
-    # signatures report every upload that contains one. ClamAV loads them together with its own.
+    # ClamAV can cut the content of CAB, CHM, 7z, EGG, and ISO files without a report, and the settings do not
+    # prevent it. These signatures report uploads that contain one: the first file finds archives that ClamAV
+    # opens, the second one finds the first bytes of an archive. ClamAV loads them together with its own.
     entrypoint:
       - /bin/sh
       - -ec
@@ -89,8 +90,16 @@ services:
           'Heuristics.Limits.Exceeded.Cab:CL_TYPE_MSCAB:*:*:*:*:*:*:*:*' \
           'Heuristics.Limits.Exceeded.Chm:CL_TYPE_MSCHM:*:*:*:*:*:*:*:*' \
           'Heuristics.Limits.Exceeded.SevenZip:CL_TYPE_7Z:*:*:*:*:*:*:*:*' \
+          'Heuristics.Limits.Exceeded.Iso:CL_TYPE_ISO9660:*:*:*:*:*:*:*:*' \
           > /var/lib/clamav/filesentry.cdb
-        exec /init
+        printf '%s\n' \
+          'Heuristics.Limits.Exceeded.Cab;Engine:81-255,Target:0;0;4d53434600000000{4}00000000{4}00000000' \
+          'Heuristics.Limits.Exceeded.Chm;Engine:81-255,Target:0;0;4954534603000000' \
+          'Heuristics.Limits.Exceeded.SevenZip;Engine:81-255,Target:0;0;377abcaf271c00' \
+          'Heuristics.Limits.Exceeded.Egg;Engine:81-255,Target:0;0;454747410001{4}00000000' \
+          > /var/lib/clamav/filesentry.ldb
+        exec /init "$$@"
+      - clamav # the name of the script; a command comes after it
     volumes:
       - clamav-signatures:/var/lib/clamav
     restart: unless-stopped

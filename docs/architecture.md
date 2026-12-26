@@ -266,10 +266,14 @@ only in part. Compose therefore changes this:
   only what exceeds the first one. Above `MaxFileSize` it cuts a part of an archive, above `PCREMaxFileSize` it ends the check of a part
   early, and above `MaxHTMLNormalize` it does not look into a web page. ClamAV counts the content of a DOCX twice, so the limit for it
   is about 200 MB.
-- Three own signatures in `filesentry.cdb`, which the container writes next to the signatures of ClamAV when it starts. They report
-  every CAB, CHM, and 7z archive inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV cuts CAB and CHM
-  at the limit, and 7z above 1 GB, without a report, and no setting changes that. It then even remembers a cut archive as harmless. If
-  ClamAV finds something in the archive, that result wins.
+- Own signatures in `filesentry.cdb` and `filesentry.ldb`, which the container writes next to the signatures of ClamAV when it starts.
+  They report CAB, CHM, 7z, EGG, and ISO files inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV can cut these
+  without a report, and the settings do not prevent that. It then even remembers a cut archive as harmless. The first file covers
+  archives that ClamAV opens, the second one also archives that it cannot open or does not reach. If ClamAV finds something in the
+  archive, that result wins.
+
+`MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
+script text. With 400 MB, a large script took about three times as long, more than the scan timeout.
 
 The number of files in an archive (10,000) and the depth (17) keep the values of ClamAV and are reported too. The API
 cannot see these settings, so another ClamAV needs the same ones and the same signatures. `IncompleteScanTests` reads them from the
