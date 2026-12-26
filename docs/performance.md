@@ -143,6 +143,10 @@ runs each against v1.1.0 on GitHub machines, [before](https://github.com/keremy3
 4 large uploads at once +5.4 to +20.3%, median +5.6%. Three runs of `0ed3cf7` before that also met all budgets, with +6.6 to +7.3% and
 +2.6 to +21.9%, median +19.4%. The [release notes](release-notes/v1.2.0.md#benchmark-against-v110) have all values.
 
+**The published image of v1.2.0** also met all budgets in [three full runs](https://github.com/keremy321/FileSentry/actions/runs/51935522889). The restart needed
++5.7 to +7.5%, median +6.9%, and the 4 large uploads at once -0.8 to +29.2%, median +6.4%. The slowest scans of large files (95th
+percentile) took 10 to 29% longer, which has no budget. The [release page](https://github.com/keremy321/FileSentry/releases/tag/v1.2.0) has all values.
+
 ## Budgets
 
 A budget is the largest allowed change against v1.1.0, measured on the same machine in the same run.

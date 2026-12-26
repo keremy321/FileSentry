@@ -342,8 +342,8 @@ configured stable passwordless service owner before starting the API.
 
 ## Current verified state
 
-The latest release is v1.1.0 of 2026-12-24, built from commit `241d19a`. `main` also contains v1.2.0, which is not released
-yet: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
+The latest release is v1.2.0 of 2026-12-26, built from commit `22f5710`. Issue #90 records its
+checks. New since v1.1.0: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
 storage identity, a worker that uploads wake, a time limit for maintenance runs, fair cleanup of temp files, the low-resource
 profile, the benchmark with its budgets, the test of the upgrade from v1.1.0, the failure tests, and a measurement with 1 million files.
 [`docs/release-notes/v1.2.0.md`](../release-notes/v1.2.0.md) describes the differences. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and

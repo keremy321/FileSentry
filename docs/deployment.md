@@ -440,6 +440,10 @@ Highest memory of the API:
 So the memory stays below about 140 MiB with both sizes. Maintenance with 2 million files needed 112 MiB. There is one
 exception: a file list without `limit` loads all files of its owner.
 
+A repetition with the published image of v1.2.0 and 1 million files gave similar or better values, except for the
+memory of this list: 378 MiB (median of three rounds, 350 to 379 MiB). With 10,000 files, PostgreSQL needed 63 instead
+of 39 MiB during maintenance.
+
 Waiting files, with 1 million files in total:
 
 | Files that wait for a scan | 0 | 1,000 | 10,000 |
