@@ -84,11 +84,25 @@ services:
     # opens, the second one finds the first bytes of an archive, and PDF files with more objects than ClamAV
     # reads. ClamAV loads them together with its own.
     # ClamAV also does not always report content that fills MaxScanSize exactly. So this limit is up to 1 MB
-    # below 400 MB, and different after every start. A file cannot be prepared for a limit that nobody knows.
+    # below 400 MB, and different after every start. This stops files that were prepared in advance.
+    # Our signatures are enough for ClamAV to start, and a failed download does not always end with an error.
+    # Without its official signatures, ClamAV would then call every file harmless. So the script loads them first,
+    # in the same way as the image does it, and ends if they are missing. Docker then starts the container again.
     entrypoint:
       - /bin/sh
       - -ec
       - |
+        has_signatures() {
+          for name in main daily; do
+            [ -s "/var/lib/clamav/$$name.cvd" ] || [ -s "/var/lib/clamav/$$name.cld" ] || return 1
+          done
+        }
+        if ! has_signatures; then
+          /bin/sh /init true # applies the settings from the environment
+          sed -e '/^TestDatabases /d' -e '/^NotifyClamd /d' -e '$$ a\TestDatabases no' /etc/clamav/freshclam.conf > /tmp/freshclam_first.conf
+          freshclam --foreground --stdout --config-file=/tmp/freshclam_first.conf || true
+          has_signatures || { echo 'ClamAV does not start, because its official signatures are missing.' >&2; exit 1; }
+        fi
         printf '%s\n' \
           'Heuristics.Limits.Exceeded.Cab:CL_TYPE_MSCAB:*:*:*:*:*:*:*:*' \
           'Heuristics.Limits.Exceeded.Chm:CL_TYPE_MSCHM:*:*:*:*:*:*:*:*' \

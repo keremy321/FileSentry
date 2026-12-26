@@ -33,7 +33,7 @@ internal sealed class FakeClamd : IAsyncDisposable
     // Accepts connections and reads commands, but never answers, like a clamd that loads signatures.
     public bool Silent { get; set; }
 
-    public string Version { get; set; } = "ClamAV test-version";
+    public string Version { get; set; } = "ClamAV test-version/28221/Thu Dec 24 06:26:25 2026";
 
     // The answer to a scan. Null closes the connection without one, like a crash.
     public Func<string, string?> Answer { get; set; } = content =>

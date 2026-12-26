@@ -26,11 +26,11 @@ public sealed class ClamAvClientTests
             expectedContent,
             "stream: OK\0",
             bytes => receivedContent = bytes,
-            "ClamAV 1.4.3/test\0");
+            "ClamAV 1.4.3/28221/Thu Dec 24 06:26:25 2026\0");
 
         Assert.Equal(ScanAttemptResult.Clean, result.Result);
         Assert.Null(result.FailureCode);
-        Assert.Equal("ClamAV 1.4.3/test", result.ScannerVersion);
+        Assert.Equal("ClamAV 1.4.3/28221/Thu Dec 24 06:26:25 2026", result.ScannerVersion);
         Assert.Equal(expectedContent, receivedContent);
     }
 
@@ -41,11 +41,41 @@ public sealed class ClamAvClientTests
             "assembled test content"u8.ToArray(),
             "stream: Eicar-Signature FOUND\0",
             onContent: null,
-            "ClamAV 1.4.3/test\0");
+            "ClamAV 1.4.3/28221/Thu Dec 24 06:26:25 2026\0");
 
         Assert.Equal(ScanAttemptResult.Infected, result.Result);
         Assert.Equal("Eicar-Signature", result.DetectionName);
-        Assert.Equal("ClamAV 1.4.3/test", result.ScannerVersion);
+        Assert.Equal("ClamAV 1.4.3/28221/Thu Dec 24 06:26:25 2026", result.ScannerVersion);
+    }
+
+    // ClamAV also runs without its own signatures, and then finds nothing in any file.
+    [Theory]
+    [InlineData("ClamAV 1.4.7\0")]
+    [InlineData("ClamAV 1.4.7/\0")]
+    [InlineData("ClamAV 1.4.7/0/Thu Jan  1 00:00:00 1970\0")]
+    [InlineData("ClamAV 1.4.7/4294967295/Thu Jan  1 00:00:00 1970\0")]
+    public async Task ScanAsync_CleanResponseWithoutSignatures_IsNotCleanAndNoAttempt(string version)
+    {
+        ClamAvScanResult result = await RunWithServerAsync(
+            "content"u8.ToArray(),
+            "stream: OK\0",
+            versionResponse: version);
+
+        Assert.Equal(ScanAttemptResult.Failed, result.Result);
+        Assert.Equal(ScanFailureCode.ScannerUnavailable, result.FailureCode);
+        Assert.True(result.IsRetryable);
+        Assert.False(result.CountsAsAttempt);
+    }
+
+    [Fact]
+    public async Task ScanAsync_FoundResponseWithoutSignatures_IsStillInfected()
+    {
+        ClamAvScanResult result = await RunWithServerAsync(
+            "content"u8.ToArray(),
+            "stream: Own.Signature FOUND\0",
+            versionResponse: "ClamAV 1.4.7\0");
+
+        Assert.Equal(ScanAttemptResult.Infected, result.Result);
     }
 
     [Theory]
@@ -265,20 +295,33 @@ public sealed class ClamAvClientTests
     [InlineData("\0", false)]
     [InlineData("", false)]
     [InlineData("UNKNOWN COMMAND\0", false)]
-    public async Task PingAsync_AcceptsOnlyTheExactAnswer(string response, bool expected)
+    [InlineData("PONG\0", false, "ClamAV 1.4.7\0")]
+    public async Task PingAsync_AcceptsOnlyTheExactAnswerWithSignatures(
+        string response,
+        bool expected,
+        string version = "ClamAV 1.4.7/28221/Thu Dec 24 06:26:25 2026\0")
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         Task serverTask = Task.Run(async () =>
         {
+            await AnswerAsync("zPING\0", response);
+            if (response == "PONG\0")
+            {
+                await AnswerAsync("zVERSION\0", version);
+            }
+        });
+
+        async Task AnswerAsync(string expectedCommand, string answer)
+        {
             using TcpClient serverClient = await listener.AcceptTcpClientAsync();
             NetworkStream stream = serverClient.GetStream();
-            byte[] command = new byte["zPING\0".Length];
+            byte[] command = new byte[expectedCommand.Length];
             await stream.ReadExactlyAsync(command);
-            Assert.Equal("zPING\0"u8.ToArray(), command);
-            await stream.WriteAsync(Encoding.ASCII.GetBytes(response));
-        });
+            Assert.Equal(expectedCommand, Encoding.ASCII.GetString(command));
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(answer));
+        }
 
         Assert.Equal(expected, await new ClamAvClient(Options.Create(CreateOptions(port))).PingAsync(default));
 

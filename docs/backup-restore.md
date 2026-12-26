@@ -270,7 +270,7 @@ sha256sum restored-file
 
 To test with a user account, send `Authorization: Bearer <access-token>` instead of the API key.
 
-If the backup is from a version before v1.2.1, also [check its files](upgrading.md#check-files-from-older-versions).
+If you made the backup before you checked the files from versions before v1.2.1, also [check its files](upgrading.md#check-files-from-older-versions).
 
 ### 5. Review the maintenance report
 

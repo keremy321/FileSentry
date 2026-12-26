@@ -2,6 +2,7 @@ using System.Net;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Volumes;
 
 namespace FileSentry.IntegrationTests;
 
@@ -14,6 +15,10 @@ public sealed class ClamAvContainerCollection : ICollectionFixture<ClamAvContain
 public sealed class ClamAvContainerFixture : IAsyncLifetime
 {
     private const int ClamAvPort = 3310;
+    private const string SignatureDirectory = "/var/lib/clamav";
+
+    // Other containers of the tests use the signatures too, so they are downloaded only once.
+    private static readonly IVolume Signatures = new VolumeBuilder().Build();
 
     private readonly IContainer _container = new ContainerBuilder(TestContainerImages.ClamAv)
         .WithImagePullPolicy(TestContainerImages.PullPolicy)
@@ -22,6 +27,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         .WithEnvironment("CLAMD_CONF_ConcurrentDatabaseReload", "no")
         .WithEnvironment(ReadLimitsOfDefaultDeployment())
         .WithEntrypoint(ReadEntrypointOfDefaultDeployment())
+        .WithVolumeMount(Signatures, SignatureDirectory)
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
         .WithWaitStrategy(Wait.ForUnixContainer()
@@ -46,7 +52,21 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
 
     public Task InitializeAsync() => _container.StartAsync();
 
-    public Task DisposeAsync() => _container.DisposeAsync().AsTask();
+    public async Task DisposeAsync()
+    {
+        await _container.DisposeAsync();
+        await Signatures.DisposeAsync();
+    }
+
+    // Runs one command in the ClamAV service of the Compose file.
+    public static ContainerBuilder CreateContainer(bool withSignatures, params string[] command)
+    {
+        ContainerBuilder builder = new ContainerBuilder(TestContainerImages.ClamAv)
+            .WithImagePullPolicy(TestContainerImages.PullPolicy)
+            .WithEntrypoint(ReadEntrypointOfDefaultDeployment())
+            .WithCommand(command);
+        return withSignatures ? builder.WithVolumeMount(Signatures, SignatureDirectory) : builder;
+    }
 
     // The tests of the limits are about the settings that are delivered, so they come from that file.
     private static Dictionary<string, string> ReadLimitsOfDefaultDeployment() =>

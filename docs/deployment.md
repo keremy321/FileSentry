@@ -274,8 +274,10 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
 - **Age of the virus signatures** (`FileSentrySignaturesOld`). Old signatures weaken every scan, but they change neither readiness nor
   scan results. The API asks ClamAV once per hour, also without metrics, and logs `The virus signatures are ...
   days old` if they are older than 7 days. It logs `The age of the virus signatures is unknown` if ClamAV
-  names no valid date, for example because the daily signatures are missing, or no version for an hour. This
-  prints the version and date:
+  names no valid date, for example because the daily signatures are missing, or no version for an hour. Files wait while
+  they are missing. If `docker compose logs clamav` says `ClamAV does not start, because its official signatures are missing`, the
+  download failed. The lines above it give the reason, often a server of ClamAV that limits downloads. It is tried again
+  automatically. This prints the version and date:
 
   ```bash
   docker compose exec clamav freshclam --version

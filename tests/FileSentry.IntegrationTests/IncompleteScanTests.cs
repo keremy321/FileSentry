@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
 using FileSentry.Api.Application.Files;
 using FileSentry.Api.Domain.Scanning;
@@ -142,7 +143,8 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
     [Fact]
     public async Task MaximumScanSize_ChangesWithEveryStart_AndStaysBelowTheOtherLimits()
     {
-        await using IContainer container = CreateContainer("sed", "-n", "s/^MaxScanSize //p", "/etc/clamav/clamd.conf")
+        await using IContainer container = ClamAvContainerFixture
+            .CreateContainer(withSignatures: true, "sed", "-n", "s/^MaxScanSize //p", "/etc/clamav/clamd.conf")
             .Build();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         await container.StartAsync(timeout.Token);
@@ -195,15 +197,51 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
             .ToArray();
         Assert.Equal("/scan", command[^1]);
 
-        await using IContainer container = CreateContainer(command)
+        await using IContainer container = ClamAvContainerFixture.CreateContainer(withSignatures: true, command)
             .WithResourceMapping(CreateCabinet(("x.txt", 0, "harmless"u8.ToArray())), FilePath.Of("/scan/existing-file"))
+            .WithResourceMapping(CreateZip(("test.com", AssembleEicarBytes())), FilePath.Of("/scan/malware"))
             .Build();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         await container.StartAsync(timeout.Token);
 
         Assert.Equal(1, await container.GetExitCodeAsync(timeout.Token));
         (string output, _) = await container.GetLogsAsync(ct: timeout.Token);
         Assert.Contains("/scan/existing-file: Heuristics.Limits.Exceeded.Cab", output, StringComparison.Ordinal);
+        Assert.Matches("/scan/malware: .*Eicar.* FOUND", output);
+        // The guide tells the reader to check this number.
+        Assert.Matches(@"Known viruses: \d{7,}", output);
+    }
+
+    // Our own signatures are enough for ClamAV to start, and it would then call every file harmless. The download
+    // ends without an error if the server limits it, so this freshclam does the same. A single file is not enough.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData("main.cvd", false)]
+    [InlineData("daily.cld", false)]
+    public async Task ClamAvWithoutItsOfficialSignatures_DoesNotStart(string? existingFile, bool downloadFails)
+    {
+        const UnixFileModes executable = UnixFileModes.UserRead | UnixFileModes.UserWrite | UnixFileModes.UserExecute
+            | UnixFileModes.GroupRead | UnixFileModes.GroupExecute | UnixFileModes.OtherRead | UnixFileModes.OtherExecute;
+        ContainerBuilder builder = ClamAvContainerFixture.CreateContainer(withSignatures: false)
+            .WithResourceMapping(
+                Encoding.ASCII.GetBytes($"#!/bin/sh\necho no download\nexit {(downloadFails ? 1 : 0)}\n"),
+                FilePath.Of("/usr/bin/freshclam"),
+                fileMode: executable);
+        if (existingFile is not null)
+        {
+            builder = builder.WithResourceMapping("x"u8.ToArray(), FilePath.Of($"/var/lib/clamav/{existingFile}"));
+        }
+
+        await using IContainer container = builder.Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await container.StartAsync(timeout.Token);
+
+        Assert.Equal(1, await container.GetExitCodeAsync(timeout.Token));
+        (string output, string errors) = await container.GetLogsAsync(ct: timeout.Token);
+        Assert.Contains("no download", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("Starting ClamAV", output, StringComparison.Ordinal);
+        Assert.Contains("ClamAV does not start, because its official signatures are missing.", errors, StringComparison.Ordinal);
     }
 
     // Above 40 MB, ClamAV does not look into a web page by default.
@@ -224,13 +262,6 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
 
         Assert.True(result.Result == ScanAttemptResult.Infected, result.ToString());
     }
-
-    // Runs one command in the ClamAV service of the Compose file, without the signatures of ClamAV.
-    private static ContainerBuilder CreateContainer(params string[] command) =>
-        new ContainerBuilder(TestContainerImages.ClamAv)
-            .WithImagePullPolicy(TestContainerImages.PullPolicy)
-            .WithEntrypoint(ClamAvContainerFixture.ReadEntrypointOfDefaultDeployment())
-            .WithCommand(command);
 
     private static void AssertNotCompleted(ClamAvScanResult result)
     {

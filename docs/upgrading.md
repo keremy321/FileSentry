@@ -294,7 +294,8 @@ not change, and the volumes stay as they are.
 
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
-If you run your own ClamAV, set the same values there and put the same two `filesentry` files into its signature directory. Choose your own
+If you run your own ClamAV, set the same values there and put the same two `filesentry` files into its signature directory. It must
+also have its official signatures: with only our files it would start and find no malware. Choose your own
 `MaxScanSize` a little below 400 MB, and do not tell it to anybody.
 
 To go back, first run the following commands, because v1.2.0 would delete files as infected that these signatures report. Then start v1.2.0
@@ -321,15 +322,22 @@ docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro 
   --max-scansize=399M --max-filesize=400M --pcre-max-filesize=400M --max-htmlnormalize=400M /scan
 ```
 
-**`Scanned files` at the end must not be 0.** Otherwise the volume name is wrong, or no file is stored. The command lists only files with a
-problem:
+**First look at the summary at the end.** An empty list means something only if all of this is true:
+
+- `Known viruses` is in the millions. Otherwise the signatures of ClamAV are missing.
+- `Scanned files` is not 0. Otherwise the volume name is wrong, or no file is stored.
+- There is no line `Total errors`. Otherwise some files were not checked.
+
+Without a summary, the scan was interrupted, for example because of too little memory. Run it again.
+
+The command lists only files with a problem:
 
 - `Heuristics.Limits.Exceeded...`: ClamAV cannot scan the file completely. It can be harmless, but nobody knows. A new upload of it
   would end as `ScanFailed`.
 - Any other name is a detection. Treat the file as malware.
 
 The check has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files, so an empty list is no proof that
-all files are safe.
+all files are safe. It also cannot see files that their owners have deleted, although somebody may have downloaded them before.
 
 **2. Find the owner and the downloads.** The first 32 characters of the listed name are the ID of the file. The second query shows whether and
 when it was downloaded:

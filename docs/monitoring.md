@@ -211,12 +211,13 @@ and downloads fail too. The three alerts above cannot fire during that time.
 1. `sum by (error_type) (filesentry_scan_attempts_total{filesentry_scan_outcome="failed"})` shows the reasons, and
    `docker compose logs --since 2h api` the single files.
 2. `scanner_unavailable` and `timeout`: ClamAV is overloaded or has too little memory. `storage_error` and `file_missing`: check the disk
-   and the last maintenance report. `scanner_size_limit`: the files themselves exceed a limit of ClamAV, for example because they become larger than 400 MB when they are unpacked, or they contain a CAB, CHM, 7z, EGG, or ISO file.
+   and the last maintenance report. `scanner_size_limit`: the files themselves exceed a limit of ClamAV, for example because they become larger than 400 MB when they are unpacked, they contain a CAB, CHM, 7z, EGG, or ISO file, or they are PDF files with more than 65,000 objects.
 3. Repair the cause before the files are uploaded again.
 
 ### FileSentrySignaturesOld
 
-**Warning.** The virus signatures are older than 7 days, or ClamAV has named no valid date for one hour. Scans still work, but can miss new malware.
+**Warning.** The virus signatures are older than 7 days, or ClamAV has named no valid date for one hour. With old signatures, scans still work, but can miss new
+malware. Without the daily signatures, files wait.
 
 1. `docker compose exec clamav freshclam --version` prints the version and the date.
 2. Look for errors in `docker compose logs clamav | grep -i -E 'error|warning|update'`. ClamAV needs outgoing internet access. Its

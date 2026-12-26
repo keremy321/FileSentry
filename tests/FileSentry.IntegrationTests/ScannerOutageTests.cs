@@ -182,6 +182,46 @@ public sealed class ScannerOutageTests(AuthenticationApiFactory factory) : IAsyn
             (await _context.LoadAuditsAsync(file.Id)).Select(audit => audit.EventType));
     }
 
+    // ClamAV also runs without its own signatures. It then answers everything, and calls every file harmless.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClamAvWithoutSignatures_FilesWaitUncounted_UntilItHasThem(bool lostAfterTheCheck)
+    {
+        const string version = "ClamAV 1.4.7";
+        FileRecord file = await _context.InsertWaitingAsync("infected");
+        _clamd.Answer = _ => "stream: OK";
+        _clamd.Start();
+        var client = new InterceptingClient(CreateClient(_clamd));
+        if (lostAfterTheCheck)
+        {
+            client.BeforeScan = () => Task.FromResult(_clamd.Version = version);
+        }
+        else
+        {
+            _clamd.Version = version;
+        }
+
+        var worker = new Worker(factory, client);
+        for (int check = 0; check < 5; check++)
+        {
+            Assert.False(await worker.StepAsync());
+            Assert.False(worker.Availability.LastCheck!.IsAvailable);
+            worker.Time.Advance(ClamAvAvailability.MaximumRetryDelay);
+        }
+
+        // Not again and again, because every try is written to the audit log.
+        Assert.Equal(lostAfterTheCheck ? 1 : 0, client.ScanCalls);
+        await AssertStateAsync(file.Id, FileRecordStatus.PendingScan, attempts: 0);
+
+        client.BeforeScan = () => Task.CompletedTask;
+        _clamd.Version = new FakeClamd().Version;
+        _clamd.Answer = new FakeClamd().Answer;
+        Assert.True(await worker.StepAsync());
+
+        await AssertStateAsync(file.Id, FileRecordStatus.Infected, attempts: 1);
+    }
+
     // ClamAV answers every check, but no scan reaches it. Without growing delays the file would be
     // claimed and given back at every poll.
     [Fact]
