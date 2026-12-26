@@ -78,6 +78,69 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         Assert.True(result.Result == ScanAttemptResult.Clean, result.ToString());
     }
 
+    // ClamAV cuts the last file of this archive off without a report. After the first scan it also remembers the
+    // archive as harmless, so the second upload of the same content is a case of its own.
+    [Theory]
+    [InlineData("docx")]
+    [InlineData("png-direct")]
+    public async Task Scan_CabinetAboveTheScanLimit_IsNeverClean(string format)
+    {
+        byte[] cabinet = CreateCabinet(("filler", 400, []), ("test.zip", 0, CreateZip(("test.com", AssembleEicarBytes()))));
+
+        AssertNotCompleted(await ScanAsync(format, 0, cabinet));
+        AssertNotCompleted(await ScanAsync(format, 0, cabinet));
+    }
+
+    // Nobody can see from outside whether ClamAV unpacked such an archive completely.
+    [Theory]
+    [InlineData("docx", "cab")]
+    [InlineData("docx", "chm")]
+    [InlineData("docx", "7z")]
+    [InlineData("png-direct", "cab")]
+    [InlineData("png-direct", "7z")]
+    public async Task Scan_ArchiveThatClamAvCanCutWithoutAReport_IsNeverClean(string format, string archive)
+    {
+        byte[] content = archive switch
+        {
+            "cab" => CreateCabinet(("x.txt", 0, "harmless"u8.ToArray())),
+            "chm" => ReadHarmlessChm(),
+            _ => Convert.FromBase64String(HarmlessSevenZip)
+        };
+
+        AssertNotCompleted(await ScanAsync(format, 0, content));
+    }
+
+    [Theory]
+    [InlineData("docx")]
+    [InlineData("png-direct")]
+    public async Task Scan_DetectableContentInCabinet_IsInfected(string format)
+    {
+        byte[] cabinet = CreateCabinet(("test.zip", 0, CreateZip(("test.com", AssembleEicarBytes()))));
+
+        ClamAvScanResult result = await ScanAsync(format, 0, cabinet);
+
+        Assert.True(result.Result == ScanAttemptResult.Infected, result.ToString());
+    }
+
+    // Above 40 MB, ClamAV does not look into a web page by default.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(41)]
+    [InlineData(150)]
+    public async Task Scan_DetectableContentInLargeWebPage_IsInfected(int fillerMiB)
+    {
+        string embedded = Convert.ToBase64String(CreateZip(("test.com", AssembleEicarBytes())));
+        byte[] start = Encoding.ASCII.GetBytes(
+            $"<html><body><a href=\"data:application/octet-stream;base64,{embedded}\">x</a>\n");
+        byte[] page = new byte[start.Length + (fillerMiB * MiB)];
+        page.AsSpan().Fill((byte)'\n');
+        start.CopyTo(page, 0);
+
+        ClamAvScanResult result = await ScanAsync("docx", 0, page);
+
+        Assert.True(result.Result == ScanAttemptResult.Infected, result.ToString());
+    }
+
     private static void AssertNotCompleted(ClamAvScanResult result)
     {
         Assert.True(result.Result == ScanAttemptResult.Failed, result.ToString());
@@ -98,6 +161,10 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
                     WritePart(archive, "word/embeddings/part.bin", fillerMiB, content);
                 }
 
+                break;
+            case "png-direct":
+                file.Write(TestFileContent.Png());
+                file.Write(content);
                 break;
             case "png":
             case "jpeg":
@@ -190,6 +257,76 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         }
 
         stream.Write(content);
+    }
+
+    // Every file is in a folder of its own, compressed in independent blocks of 32 KiB.
+    private static byte[] CreateCabinet(params (string Name, int FillerMiB, byte[] Content)[] files)
+    {
+        using var folders = new MemoryStream();
+        using var entries = new MemoryStream();
+        using var data = new MemoryStream();
+        int headerLength = 36 + (8 * files.Length);
+        int entriesLength = files.Sum(file => 17 + file.Name.Length);
+
+        for (int index = 0; index < files.Length; index++)
+        {
+            (string name, int fillerMiB, byte[] content) = files[index];
+            using var plain = new MemoryStream();
+            WriteContent(plain, fillerMiB, content);
+            byte[][] blocks = plain.ToArray().Chunk(32 * 1024).ToArray();
+
+            Write(folders, (uint)(headerLength + entriesLength + data.Length), (ushort)blocks.Length, (ushort)1);
+            Write(entries, (uint)plain.Length, 0u, (ushort)index, (ushort)0, (ushort)0, (ushort)0x20);
+            entries.Write(Encoding.ASCII.GetBytes(name + '\0'));
+            foreach (byte[] block in blocks)
+            {
+                using var compressed = new MemoryStream();
+                compressed.Write("CK"u8);
+                using (var deflate = new DeflateStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
+                {
+                    deflate.Write(block);
+                }
+
+                Write(data, 0u, (ushort)compressed.Length, (ushort)block.Length);
+                data.Write(compressed.ToArray());
+            }
+        }
+
+        using var cabinet = new MemoryStream();
+        cabinet.Write("MSCF"u8);
+        Write(cabinet, 0u, (uint)(headerLength + entriesLength + data.Length), 0u, (uint)headerLength, 0u);
+        cabinet.Write([3, 1]);
+        Write(cabinet, (ushort)files.Length, (ushort)files.Length, (ushort)0, (ushort)1, (ushort)0);
+        cabinet.Write(folders.ToArray());
+        cabinet.Write(entries.ToArray());
+        cabinet.Write(data.ToArray());
+        return cabinet.ToArray();
+    }
+
+    private static void Write(Stream stream, params object[] values)
+    {
+        foreach (object value in values)
+        {
+            stream.Write(value is uint number ? BitConverter.GetBytes(number) : BitConverter.GetBytes((ushort)value));
+        }
+    }
+
+    // Both contain one text file with the word "harmless". The second one is compressed, because it is mostly empty.
+    private const string HarmlessSevenZip =
+        "N3q8ryccAAQ1PSS/UQAAAAAAAAAUAAAAAAAAAOtcx0NoYXJtbGVzcwEARAEEBgABCQgABwsBAAEBAAwIAAgKAcN3V54AAAUBGQEAEQ0AeAAuAHQA"
+        + "eAB0AAAAFAoBAKCHA5ttld0BFQYBACCAgIEAAAAXBggBCUkABwsBAAEhIQEYDEUAAA==";
+
+    private const string HarmlessChm =
+        "eNrzDAl2Y2ZgYEgAYkYGCOBkYWAQ+MtYs6r6guA8HoYFJ5WevRFE4ydA1UpA6QooHSIAoc9A6X9QQ69A+TDgGRIcAJIKAWIukABQngnqhv9AAF"
+        + "MHYjNC3ZQ1iSlWT/GC4NyfEDeEQOVhIMDX3ecRP0IfCLDpV+iVVJQwMHAwjIJRMApGwSgYBaNgFIyCUTAKRsEoGAWjYMgDRoaMxKLcnNTiYgCz"
+        + "00Ik";
+
+    private static byte[] ReadHarmlessChm()
+    {
+        using var decompressed = new MemoryStream();
+        using var zlib = new ZLibStream(new MemoryStream(Convert.FromBase64String(HarmlessChm)), CompressionMode.Decompress);
+        zlib.CopyTo(decompressed);
+        return decompressed.ToArray();
     }
 
     // Never as one string, so that this file is not detected itself.

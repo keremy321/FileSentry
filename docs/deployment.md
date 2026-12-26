@@ -371,7 +371,8 @@ remove it afterwards. It writes about 500 MB per day even without requests:
 [measurements](performance.md) it used about 1 GB, the API about 140 MB, and PostgreSQL about 40 MB.
 ClamAV needs about twice as much for a short time when it loads new signatures, so the whole stack then
 needs about 2.1 GB, without the file cache; its
-[documentation](https://docs.clamav.net/manual/Installing/Docker.html) recommends 3 to 4 GiB. If the
+[documentation](https://docs.clamav.net/manual/Installing/Docker.html) recommends 3 to 4 GiB. The
+scan of a document that becomes very large when it is unpacked needs up to about 400 MB more for a short time. If the
 memory is too small, ClamAV can be stopped by the system. Files then wait or fail, but are never
 released without a scan. For 3 GB, see [servers with less memory](#servers-with-less-memory).
 
@@ -383,6 +384,7 @@ released without a scan. For 3 GB, see [servers with less memory](#servers-with-
 - 1 GiB that always stays free (`FILESENTRY_MINIMUM_FREE_BYTES`), and 30 MiB more so that an upload is
   accepted;
 - 20 MiB for each upload in progress;
+- 1 GB for the temporary files of ClamAV, which unpacks documents in its container;
 - about 5 GB for the container images, signatures, logs, and a small database, and 3 GB for every
   [million files](#large-installations);
 - backups, if you keep them on the same disk for a short time.

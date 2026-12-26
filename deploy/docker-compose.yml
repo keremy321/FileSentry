@@ -72,13 +72,25 @@ services:
     environment:
       CLAMD_STARTUP_TIMEOUT: 180
       # ClamAV unpacks documents only up to its limits. By default it then answers "OK", although it did not
-      # scan everything. With these settings it reports every such file, and the API never releases it.
-      # The three sizes must be equal: above MaxFileSize ClamAV cuts content without a report, and above
-      # PCREMaxFileSize it ends the check early.
+      # scan everything. With these settings it reports such a file, and the API never releases it.
+      # The sizes must be equal: ClamAV does not report content that exceeds only one of the last three.
       CLAMD_CONF_AlertExceedsMax: "yes"
       CLAMD_CONF_MaxScanSize: 400M
       CLAMD_CONF_MaxFileSize: 400M
       CLAMD_CONF_PCREMaxFileSize: 400M
+      CLAMD_CONF_MaxHTMLNormalize: 400M
+    # ClamAV cuts the content of CAB, CHM, and 7z archives without a report, whatever the settings are. These
+    # signatures report every upload that contains one. ClamAV loads them together with its own.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        printf '%s\n' \
+          'Heuristics.Limits.Exceeded.Cab:CL_TYPE_MSCAB:*:*:*:*:*:*:*:*' \
+          'Heuristics.Limits.Exceeded.Chm:CL_TYPE_MSCHM:*:*:*:*:*:*:*:*' \
+          'Heuristics.Limits.Exceeded.SevenZip:CL_TYPE_7Z:*:*:*:*:*:*:*:*' \
+          > /var/lib/clamav/filesentry.cdb
+        exec /init
     volumes:
       - clamav-signatures:/var/lib/clamav
     restart: unless-stopped

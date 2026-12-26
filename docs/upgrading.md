@@ -278,15 +278,16 @@ not change, and the volumes stay as they are.
    docker compose up --detach --build
    ```
 
-4. Check that ClamAV uses the settings. This must print four lines:
+4. Check that ClamAV uses the settings and the signatures. This must print five lines and then three:
 
    ```bash
-   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxScanSize|MaxFileSize|PCREMaxFileSize) 400M)$' /etc/clamav/clamd.conf
+   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxScanSize|MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf
+   docker compose exec clamav cat /var/lib/clamav/filesentry.cdb
    ```
 
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
-If you run your own ClamAV, set the same four values there. To go back, start v1.2.0 with the same volumes; the problem is then back too.
+If you run your own ClamAV, set the same five values there and put the same `filesentry.cdb` into its signature directory. To go back, start v1.2.0 with the same volumes; the problem is then back too.
 
 ### Check files from older versions
 
@@ -296,11 +297,11 @@ It needs about 1 GB of memory in addition to the running services:
 ```bash
 docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro clamav \
   clamscan --recursive --infected --alert-exceeds-max=yes \
-  --max-scansize=400M --max-filesize=400M --pcre-max-filesize=400M /scan
+  --max-scansize=400M --max-filesize=400M --pcre-max-filesize=400M --max-htmlnormalize=400M /scan
 ```
 
-It lists only files with a problem. `Heuristics.Limits.Exceeded` means that ClamAV cannot scan the file completely; any other name is a
-detection. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
+It lists only files with a problem. `Heuristics.Limits.Exceeded` means that ClamAV cannot be sure to scan the file completely; any other name is a
+detection. The command has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files. The first 32 characters of the name are the ID of the file. Its owner can delete it, and you can find the owner in the database:
 
 ```bash
 docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \

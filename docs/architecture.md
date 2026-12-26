@@ -258,16 +258,22 @@ than filesystem paths, and the scanner has no access to FileSentry storage. Comp
 does not publish the unencrypted/unauthenticated ClamAV TCP port to the host.
 
 ClamAV unpacks documents and archives only up to its limits, and by default answers `OK` for a file that it scanned
-only in part. Compose therefore sets four values:
+only in part. Compose therefore changes this:
 
 - `AlertExceedsMax yes`: ClamAV reports such a file as `Heuristics.Limits.Exceeded...`. The API stores this as
   `ScanFailed` with the reason `ScannerSizeLimit`, without a retry. It is neither `Clean` nor `Infected`.
-- `MaxScanSize`, `MaxFileSize`, and `PCREMaxFileSize`, all 400 MB. They must be equal. Above `MaxFileSize`, ClamAV cuts a
-  part of an archive without a report, and above `PCREMaxFileSize` it ends the check of a part early, also without a report.
+- `MaxScanSize`, `MaxFileSize`, `PCREMaxFileSize`, and `MaxHTMLNormalize`, all 400 MB. They must be equal, because ClamAV reports
+  only what exceeds the first one. Above `MaxFileSize` it cuts a part of an archive, above `PCREMaxFileSize` it ends the check of a part
+  early, and above `MaxHTMLNormalize` it does not look into a web page. ClamAV counts the content of a DOCX twice, so the limit for it
+  is about 200 MB.
+- Three own signatures in `filesentry.cdb`, which the container writes next to the signatures of ClamAV when it starts. They report
+  every CAB, CHM, and 7z archive inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV cuts CAB and CHM
+  at the limit, and 7z above 1 GB, without a report, and no setting changes that. It then even remembers a cut archive as harmless. If
+  ClamAV finds something in the archive, that result wins.
 
 The number of files in an archive (10,000) and the depth (17) keep the values of ClamAV and are reported too. The API
-cannot see these settings, so another ClamAV needs the same ones. `IncompleteScanTests` reads them from the Compose file
-and checks them with a real ClamAV.
+cannot see these settings, so another ClamAV needs the same ones and the same signatures. `IncompleteScanTests` reads them from the
+Compose file and checks them with a real ClamAV. The [threat model](threat-model.md) lists what remains.
 
 ## Durable state model
 

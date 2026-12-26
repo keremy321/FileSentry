@@ -211,7 +211,7 @@ and downloads fail too. The three alerts above cannot fire during that time.
 1. `sum by (error_type) (filesentry_scan_attempts_total{filesentry_scan_outcome="failed"})` shows the reasons, and
    `docker compose logs --since 2h api` the single files.
 2. `scanner_unavailable` and `timeout`: ClamAV is overloaded or has too little memory. `storage_error` and `file_missing`: check the disk
-   and the last maintenance report. `scanner_size_limit`: the files themselves exceed a limit of ClamAV, for example because they become larger than 400 MB when they are unpacked.
+   and the last maintenance report. `scanner_size_limit`: the files themselves exceed a limit of ClamAV, for example because they become larger than 400 MB when they are unpacked, or they contain a CAB, CHM, or 7z archive.
 3. Repair the cause before the files are uploaded again.
 
 ### FileSentrySignaturesOld
