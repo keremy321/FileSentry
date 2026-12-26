@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using DotNet.Testcontainers.Builders;
@@ -139,12 +140,24 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
 
     // ClamAV does not always report content that fills this limit exactly, so nobody may know it.
     [Fact]
-    public async Task MaximumScanSize_IsNotPredictable_AndBelowTheOtherLimits()
+    public async Task MaximumScanSize_ChangesWithEveryStart_AndStaysBelowTheOtherLimits()
     {
-        long size = await fixture.ReadMaximumScanSizeAsync();
+        await using IContainer container = CreateContainer("sed", "-n", "s/^MaxScanSize //p", "/etc/clamav/clamd.conf")
+            .Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await container.StartAsync(timeout.Token);
+        Assert.Equal(0, await container.GetExitCodeAsync(timeout.Token));
+        // The same container again, like after "docker compose restart" or a crash.
+        await container.StartAsync(timeout.Token);
+        Assert.Equal(0, await container.GetExitCodeAsync(timeout.Token));
 
-        Assert.InRange(size, 399L * MiB, (400L * MiB) - 1);
-        Assert.NotEqual(0, size % MiB);
+        (string output, _) = await container.GetLogsAsync(ct: timeout.Token);
+        long[] sizes = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => long.Parse(line.Split(' ')[^1], CultureInfo.InvariantCulture)) // after the time
+            .ToArray();
+        Assert.Equal(2, sizes.Length);
+        Assert.All(sizes, size => Assert.InRange(size, 399L * MiB, (400L * MiB) - 1));
+        Assert.NotEqual(sizes[0], sizes[1]);
     }
 
     [Theory]
@@ -182,10 +195,7 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
             .ToArray();
         Assert.Equal("/scan", command[^1]);
 
-        await using IContainer container = new ContainerBuilder(TestContainerImages.ClamAv)
-            .WithImagePullPolicy(TestContainerImages.PullPolicy)
-            .WithEntrypoint(ClamAvContainerFixture.ReadEntrypointOfDefaultDeployment())
-            .WithCommand(command)
+        await using IContainer container = CreateContainer(command)
             .WithResourceMapping(CreateCabinet(("x.txt", 0, "harmless"u8.ToArray())), FilePath.Of("/scan/existing-file"))
             .Build();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
@@ -214,6 +224,13 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
 
         Assert.True(result.Result == ScanAttemptResult.Infected, result.ToString());
     }
+
+    // Runs one command in the ClamAV service of the Compose file, without the signatures of ClamAV.
+    private static ContainerBuilder CreateContainer(params string[] command) =>
+        new ContainerBuilder(TestContainerImages.ClamAv)
+            .WithImagePullPolicy(TestContainerImages.PullPolicy)
+            .WithEntrypoint(ClamAvContainerFixture.ReadEntrypointOfDefaultDeployment())
+            .WithCommand(command);
 
     private static void AssertNotCompleted(ClamAvScanResult result)
     {

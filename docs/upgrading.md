@@ -288,7 +288,7 @@ not change, and the volumes stay as they are.
 
    ```bash
    docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
-   docker compose exec clamav grep '^MaxScanSize' /etc/clamav/clamd.conf | tail --lines=1
+   docker compose exec clamav grep '^MaxScanSize' /etc/clamav/clamd.conf
    docker compose exec clamav cat /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
    ```
 

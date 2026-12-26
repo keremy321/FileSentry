@@ -102,6 +102,8 @@ services:
           'Heuristics.Limits.Exceeded.Egg;Engine:81-255,Target:0;0;454747410001{4}00000000' \
           'Heuristics.Limits.Exceeded.PdfObjects;Engine:81-255,Target:0;0>65000;(00|09|0a|0c|0d|20)6f626a' \
           > /var/lib/clamav/filesentry.ldb
+        # A restarted container still has the line of the last start, and ClamAV would use that one.
+        sed -i '/^MaxScanSize /d' /etc/clamav/clamd.conf
         random="$$(od -An -N3 -tu4 /dev/urandom)"
         export CLAMD_CONF_MaxScanSize="$$((400 * 1024 * 1024 - 1 - random % (1024 * 1024)))"
         exec /init "$$@"
