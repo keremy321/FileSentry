@@ -78,6 +78,8 @@ Prometheus uses other names than [docs/metrics.md](metrics.md): dots become unde
 
 - After a value has disappeared, Prometheus shows the last one for another 5 minutes.
 - `rate` and `increase` do not see the very first event of a counter, because a counter does not exist before it.
+- A restart of the API sets all counters back. Prometheus notices this only if the first value after the restart is lower than the last one
+  before it. Otherwise it misses these events, and an alert that counts events comes later. It still comes if the problem continues.
 
 **Prometheus sends no messages.** You have to look at the page, or add
 [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/), which can send mails and chat messages. It is

@@ -11,18 +11,22 @@ its issue, preserves the security invariants in `AGENTS.md`, passed an independe
 required checks are green. All other rules in `AGENTS.md` still apply, such as merging one at a time.
 Tags, releases, and publishing always need the owner.
 
-All code issues, #71 to #89 and #121, are merged, in the pull requests #92 to #127. The issues and the pull requests on GitHub have
+All code issues, #71 to #89, #121, and #128, are merged, in the pull requests #92 to #129. The issues and the pull requests on GitHub have
 the current state.
 
-The final benchmark of `0ed3cf7` meets all budgets, and all 14 jobs that a release needs passed on that commit. The numbers are in
+The final benchmark of `17ec054`, the last change of the code, meets all budgets in all three runs. The numbers are in
 `docs/release-notes/v1.2.0.md`.
 
-**What is left is only the release, #90, and it needs the owner.** The owner first decides about the open Dependabot pull request #100. If it
-is merged, the sentence in the release notes about the measured commit must be checked again.
-Then `docs/releasing.md` applies: all checks on the release commit, the candidate, the tests with its digest, the tag, and the
-publication. Nothing is merged between the choice of the commit and the publication.
+**What is left is only the release, #90, and it needs the owner.** `docs/releasing.md` applies: all checks on the
+release commit, the candidate, the tests with its digest, the tag, and the publication. Nothing is merged between the choice of the commit and the publication.
 
-Found during v1.2.0 and left for later: #118, #122 to #125, and #128. They belong to no release yet.
+The owner decided on 2026-12-26:
+
+- The budget of +30% for 4 large uploads at the same time stays. The median of at least three runs counts, and every run is reported.
+- The Dependabot pull request #100 waits until v1.2.0 is published. It only renews the base images. The system packages that it
+  updates in the API image are already updated when the image is built.
+
+Found during v1.2.0 and left for later: #118 and #122 to #125.
 
 ## Where the work is defined
 
