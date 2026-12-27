@@ -832,6 +832,6 @@ settings that both modes share are allowed. The routes of the other mode answer 
 
 The third one matters because the file is read again for the scan. FileSentry cannot check which file the application opens afterwards.
 
-`200` needs a passed file validation and a conclusive, clean scan within the documented limits of ClamAV. Everything uncertain, and content that is known to be opaque
+`200` needs a passed file validation and a conclusive, clean scan under the documented scanner contract. Everything uncertain, and content that is known to be opaque
 or only partly scanned, is refused. The
 [threat model](threat-model.md#lite-mode-planned) says what this does not cover.

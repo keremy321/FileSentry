@@ -111,7 +111,9 @@ Lite (`FileSentry:Mode` = `Lite`) answers one scan request and keeps nothing of 
 
 For Lite these rules are fixed as well:
 
-- `200` on the scan route means that the file passed the documented file validation, and that ClamAV finished a conclusive, clean scan, within its documented limits, of exactly the bytes whose SHA-256 the caller sent. It does not guarantee that the file is harmless. Nothing else may return a `2xx` or `3xx` status there. Without a valid self-test of ClamAV there is no `200`.
+- `200` on the scan route means that the file passed the documented file validation, and that ClamAV finished a conclusive, clean scan, under the documented scanner contract, of exactly the bytes whose SHA-256 the caller sent. It does not guarantee that the file is harmless. Nothing else may return a `2xx` or `3xx` status there.
+- Documenting a limit never allows `200` for a scan that is known to have exceeded it. ClamAV must be set to report exceeded limits, and the threat model must list the limits that it cannot report.
+- Without a valid self-test of ClamAV there is no `200`. It is valid only if it showed that ClamAV finds a test text and reports an exceeded limit, if it passed at most 10 minutes ago, and if no later one failed.
 - Content that is known to be opaque, unscannable, or only partly scanned, such as an encrypted document, never gets `200`. FileSentry must check for encrypted documents, itself or through ClamAV.
 - No request is served without the service key, which is checked before the body is read. Only `/health/live` and `/health/ready` answer without it. They say only whether the service is alive and ready, and expose nothing sensitive, such as versions, settings, paths, error details, or data about requests.
 - Size and time limits apply while the body is received. A complete file is never held in memory, including a `tmpfs`.
