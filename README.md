@@ -221,6 +221,10 @@ administrative capabilities. `/api/v1/auth/me` remains JWT-only. If a request
 contains both a Bearer header and `X-Api-Key`, the Bearer credential is authoritative
 and an invalid JWT cannot fall back to the service key.
 
+The key is checked together with the service ID in PostgreSQL. While that is not possible, every request that needs
+the key gets `503` with `DATABASE_UNAVAILABLE`, whether the key is right or wrong. A wrong key gets `401` again as
+soon as the database answers. See [File access endpoints](#file-access-endpoints).
+
 The migration service creates a reserved passwordless Identity row for the stable
 service ID. Rotating `FILESENTRY_SERVICE_API_KEY` and recreating the API preserves
 ownership as long as `FILESENTRY_SERVICE_ID` is unchanged. The key is external
@@ -600,6 +604,10 @@ Invoke-RestMethod -Method Delete -Headers $headers `
 A non-clean download returns `409` with code `FILE_NOT_CLEAN`. Missing and
 cross-owner IDs return the same `404 FILE_NOT_FOUND` response. Errors use
 `application/problem+json` with a stable `code` extension.
+
+While PostgreSQL does not answer, all these requests, registration, and login return `503` with
+`DATABASE_UNAVAILABLE` and `Retry-After: 30`, and nothing can be downloaded. Uploads with the service key return the same.
+Uploads with a user login return `500` with `UPLOAD_FAILED`, or `503` with `STORAGE_NOT_VERIFIED`.
 
 #### Paging
 

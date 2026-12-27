@@ -23,6 +23,9 @@ public sealed class ServiceApiKeyAuthenticationHandler(
         loggerFactory,
         encoder)
 {
+    // The handler exists once for each request.
+    private Exception? _databaseFailure;
+
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         ServiceAuthenticationOptions configuredOptions = serviceOptions.Value;
@@ -37,22 +40,31 @@ public sealed class ServiceApiKeyAuthenticationHandler(
             return AuthenticateResult.NoResult();
         }
 
-        string? suppliedKey = suppliedValues.Count == 1 ? suppliedValues[0] : null;
-        if (!IsValidCredential(suppliedKey, configuredOptions.ApiKey))
-        {
-            return AuthenticateResult.Fail("Invalid service credential.");
-        }
-
         string reservedUserName = ServiceIdentityProvisioner.GetReservedUserName(
             configuredOptions.ServiceId);
-        bool identityExists = await dbContext.Users
-            .AsNoTracking()
-            .AnyAsync(
-                user => user.Id == configuredOptions.ServiceId
-                    && user.UserName == reservedUserName
-                    && user.PasswordHash == null,
-                Context.RequestAborted);
-        if (!identityExists)
+        bool identityExists;
+        try
+        {
+            // Before the key is compared, so that a wrong key gets the same answer while this fails.
+            identityExists = await dbContext.Users
+                .AsNoTracking()
+                .AnyAsync(
+                    user => user.Id == configuredOptions.ServiceId
+                        && user.UserName == reservedUserName
+                        && user.PasswordHash == null,
+                    Context.RequestAborted);
+        }
+        catch (Exception exception) when (
+            DatabaseUnavailableMiddleware.IsUnavailable(exception)
+            && !Context.RequestAborted.IsCancellationRequested)
+        {
+            // Not authenticated, like a wrong key. Only the answer differs, see below.
+            _databaseFailure = exception;
+            return AuthenticateResult.Fail("The service credential could not be checked.");
+        }
+
+        string? suppliedKey = suppliedValues.Count == 1 ? suppliedValues[0] : null;
+        if (!IsValidCredential(suppliedKey, configuredOptions.ApiKey) || !identityExists)
         {
             return AuthenticateResult.Fail("Invalid service credential.");
         }
@@ -71,6 +83,12 @@ public sealed class ServiceApiKeyAuthenticationHandler(
             principal,
             ServiceAuthenticationDefaults.Scheme));
     }
+
+    // Only endpoints that need authentication get here.
+    protected override Task HandleChallengeAsync(AuthenticationProperties properties) =>
+        _databaseFailure is Exception exception
+            ? DatabaseUnavailableMiddleware.RejectAsync(Context, exception, Logger)
+            : base.HandleChallengeAsync(properties);
 
     private static bool IsValidCredential(string? suppliedKey, string configuredKey)
     {

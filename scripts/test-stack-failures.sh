@@ -41,6 +41,8 @@ old_temporary=0
 # One line for each upload: good or infected, the SHA-256, the HTTP status, the file ID or the error code, and
 # the seconds it took. The status is 000 if the client got no complete answer.
 uploads=""
+# Whose uploads they are: the user bob, or the service with its key.
+sender=bob
 
 # --- Uploads -------------------------------------------------------------------------------------------
 
@@ -61,7 +63,7 @@ send() {
     *) fail "Unknown kind of file '$kind'." ;;
   esac
   result="$(curl -q --silent --noproxy '*' --max-time 60 --output "$file.answer" --write-out '%{http_code} %{time_total}' \
-    --header "@$work_dir/bob.header" --form "file=@$file;filename=file.$extension" "$@" "$base_url/api/v1/files")" \
+    --header "@$work_dir/$sender.header" --form "file=@$file;filename=file.$extension" "$@" "$base_url/api/v1/files")" \
     || result="000 ${result#* }"
   read -r status seconds <<< "$result"
   answer="$(jq --raw-output '.fileId // .code // "-"' "$file.answer" 2> /dev/null || true)"
@@ -226,14 +228,14 @@ upload_outcome() { printf 'filesentry_uploads_total{filesentry_upload_outcome="%
 
 # Usage: check_not_downloadable <file ID>
 check_not_downloadable() {
-  as bob 409 GET "/api/v1/files/$1/download"
+  as "$sender" 409 GET "/api/v1/files/$1/download"
   [[ "$(body_value .code)" == FILE_NOT_CLEAN ]] || fail "The download of $1 failed with an unexpected code."
 }
 
 # While something is broken, no file may be served that is not clean yet.
 check_waiting_files() {
   local id status count=0
-  as bob 200 GET /api/v1/files
+  as "$sender" 200 GET /api/v1/files
   jq --raw-output '.[] | select(.status != "Clean" and .status != "Deleted") | .fileId' "$work_dir/body" > "$work_dir/waiting"
   while read -r id; do
     check_not_downloadable "$id"
@@ -249,7 +251,7 @@ check_files() {
   local content sha status answer id clean=0
   local -A status_of=() sha_of=() content_of=() accepted=() unanswered=()
   wait_for "$1" "Files still wait for a result." nothing_waits
-  as bob 200 GET /api/v1/files
+  as "$sender" 200 GET /api/v1/files
   jq --raw-output '.[] | select(.status != "Deleted") | [.fileId, .status, .sha256] | @tsv' "$work_dir/body" > "$work_dir/listed"
   while IFS=$'\t' read -r id status sha; do
     status_of[$id]="$status"
@@ -273,7 +275,7 @@ check_files() {
       || fail "The file $id is stored, but its upload was rejected or never sent."
     case "${content_of[$sha]}:${status_of[$id]}" in
       good:Clean)
-        as bob 200 GET "/api/v1/files/$id/download"
+        as "$sender" 200 GET "/api/v1/files/$id/download"
         [[ "$(sha256_of "$work_dir/body")" == "$sha" ]] || fail "The downloaded file $id has another SHA-256."
         clean=$((clean + 1))
         ;;
@@ -341,7 +343,7 @@ check_everything() {
   check_answers "$@"
   check_files 240
   check_maintenance
-  cut --fields=1 "$work_dir/listed" | while read -r id; do as bob 204 DELETE "/api/v1/files/$id"; done
+  cut --fields=1 "$work_dir/listed" | while read -r id; do as "$sender" 204 DELETE "/api/v1/files/$id"; done
   cat "$uploads" >> "$work_dir/earlier-uploads"
   : > "$uploads"
   wait_for_new_counters
@@ -526,7 +528,51 @@ run_full_disk_promotions() {
 
 # --- Stopped containers ---------------------------------------------------------------------------------
 
+# Usage: check_database_unavailable <user> <method> <path> [curl arguments]
+check_database_unavailable() {
+  local user="$1"
+  shift
+  as "$user" 503 "$@"
+  [[ "$(body_value .code)" == DATABASE_UNAVAILABLE ]] || fail "$1 $2 of '$user' failed with an unexpected code."
+}
+
+# Also asks for a file of the sender and for a clean one of alice, so nothing may be released.
+check_requests_without_postgresql() {
+  local user path users=("$sender")
+  path="/api/v1/files/$(awk -F '\t' '$1 == "good" && $3 == 202 { print $4; exit }' "$uploads")"
+  if [[ "$sender" == service ]]; then
+    users+=(wrong-key)
+    for user in "${users[@]}"; do
+      check_database_unavailable "$user" POST /api/v1/files --form "file=@$samples/photo.jpg"
+    done
+  fi
+  for user in "${users[@]}"; do
+    check_database_unavailable "$user" GET /api/v1/files
+    check_database_unavailable "$user" GET /api/v1/files/usage
+    check_database_unavailable "$user" GET "$path"
+    check_database_unavailable "$user" GET "$path/download"
+    check_database_unavailable "$user" DELETE "$path"
+  done
+  check_database_unavailable alice GET "/api/v1/files/${file_ids[report.pdf]}/download"
+  as "$sender" 200 GET /health/live
+}
+
+# Once with a login and once with the service key, which is checked in the database.
 run_postgresql_stopped() {
+  log "Uploads with a login."
+  stop_postgresql '500 UPLOAD_FAILED|503 STORAGE_NOT_VERIFIED' \
+    'sum(filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|storage_not_verified"}) > 0'
+  log "Uploads with the service key."
+  sender=service
+  # An upload whose key was checked just before the failure, or directly after it, can end like the ones above.
+  stop_postgresql '503 DATABASE_UNAVAILABLE|500 UPLOAD_FAILED|503 STORAGE_NOT_VERIFIED' \
+    'sum(http_server_request_duration_seconds_count{http_request_method="POST",http_route="api/v1/files",http_response_status_code="503"}) > 0'
+  as wrong-key 401 GET /api/v1/files
+  sender=bob
+}
+
+# Usage: stop_postgresql <pattern for check_answers> <condition that shows the failed uploads in the metrics>
+stop_postgresql() {
   local sample='filesentry_sample_age_seconds{filesentry_sample="backlog"}'
   start_lanes
   wait_for_accepted 5
@@ -535,8 +581,9 @@ run_postgresql_stopped() {
   "${compose[@]}" kill postgresql > /dev/null 2>&1
   begin_outage
   wait_for 30 "The API is still ready." api_is_not_ready
+  check_requests_without_postgresql
   last_long_enough
-  wait_for_metric 20 'sum(filesentry_uploads_total{filesentry_upload_outcome=~"upload_failed|storage_not_verified"}) > 0'
+  wait_for_metric 20 "$2"
   # Measured every minute.
   wait_for_metric 30 "$sample > 65"
 
@@ -548,7 +595,8 @@ run_postgresql_stopped() {
   wait_for 240 "Files still wait for a result." nothing_waits
   # The result of the scan that was running is lost.
   has_attempts '= 2' || fail "The outage did not interrupt a scan, or it used more than one attempt of a file."
-  check_everything '500 UPLOAD_FAILED|503 STORAGE_NOT_VERIFIED'
+  answers | grep --line-regexp --extended-regexp "$1" > /dev/null || fail "PostgreSQL was stopped, but no upload failed."
+  check_everything "$1"
 }
 
 run_clamav_stopped() {
@@ -883,9 +931,11 @@ upload alice report.pdf
 upload alice image.png
 wait_for_status alice report.pdf Clean
 wait_for_status alice image.png Clean
-# Sends all files of the scenarios. Not the service key: while PostgreSQL is down, an upload with it already fails when
-# the key is checked (issue #118), and never reaches the code that stores files.
+# Sends the files of the scenarios. While PostgreSQL is stopped, an upload with the service key already fails when the
+# key is checked and never reaches the code that stores files, so that scenario runs with both.
 register_user bob
+printf 'X-Api-Key: %s\n' "$(sed --quiet 's/^FILESENTRY_SERVICE_API_KEY=//p' "$checkout/deploy/.env")" > "$work_dir/service.header"
+printf 'X-Api-Key: %s\n' "$(random_hex 32)" > "$work_dir/wrong-key.header"
 check_storage_maintenance
 wait_for_new_counters
 

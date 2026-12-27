@@ -576,6 +576,7 @@ app.Use((context, next) =>
 app.UseHttpsRedirection();
 
 app.UseRouting();
+app.UseMiddleware<DatabaseUnavailableMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
 if (exportsMetrics)
