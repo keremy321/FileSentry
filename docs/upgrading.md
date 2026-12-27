@@ -161,6 +161,8 @@ was found, the files are not in the volumes. Nothing was changed. Check step 4, 
    behind after a crash, are listed there. Keep `FILESENTRY_STORAGE_MAINTENANCE_MODE=ReportOnly`
    until you can explain every finding. The
    [backup and restore guide](backup-restore.md#5-review-the-maintenance-report) describes them.
+4. Check the settings of ClamAV with step 4 of [Upgrade from v1.2.0 or v1.2.1](#upgrade-from-v120-or-v121), and then
+   [check the files that are already `Clean`](#check-files-from-older-versions).
 
 From now on, back up as described in the [backup and restore guide](backup-restore.md).
 
@@ -170,7 +172,7 @@ because they still contain user files, also ones that users have deleted since.
 ## Roll back
 
 Rolling back means restoring the backup from step 2. **Everything that changed after the upgrade is
-lost**, including new accounts and files.
+lost**, including new accounts and files. The security problems that v1.2.1 and v1.2.2 fix are then back too.
 
 Do not start v1.0.0 on the upgraded database instead. It starts without an error, but it cannot undo
 the newer migrations, and its `data/` directory no longer matches: files that were uploaded or
@@ -257,7 +259,7 @@ To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as
 `FILESENTRY_IMAGE` back to v1.1.0 if you use a published image. **Everything that changed after the
 upgrade is lost.** v1.1.0 does not know the markers of the newer version and does not check the volumes. If it finds
 one, it reports it as `UnexpectedEntry` and never removes it. Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
-is not supported.
+is not supported. The security problems that v1.2.1 and v1.2.2 fix are then back too.
 
 ## Upgrade from v1.2.0 or v1.2.1
 
