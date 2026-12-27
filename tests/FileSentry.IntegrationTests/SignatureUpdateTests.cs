@@ -169,16 +169,15 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
             SmallSet
             + """
                 mkdir /mirror
-                cp /real/bytecode.cvd /mirror/
-                cp /real/daily.cvd /mirror/main.cvd
-                touch /mirror/daily.cvd.limited /mirror/daily.cld.limited
+                cp /real/daily.c?d /real/bytecode.cvd /mirror/
+                touch /mirror/main.cvd.limited
               fi
               nc -lk -p 8080 -e /signature-mirror.sh &
               """,
             withMirror: true);
         await container.StartAsync();
         await WaitForLogAsync(container, FailedUpdate);
-        Assert.Matches("main.cvd updated", await ReadLogAsync(container));
+        Assert.Matches("daily.c[lv]d updated", await ReadLogAsync(container));
 
         await RunAsync(container, UpdateNow);
         await WaitForLogAsync(container, "You are still on cool-down", FailedUpdate, FailedUpdate);
@@ -188,7 +187,7 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
         await WaitForLogAsync(container, FailedUpdate, FailedUpdate, FailedUpdate);
 
         Assert.DoesNotContain(NewSignatures, await ReadLogAsync(container), StringComparison.Ordinal);
-        Assert.Equal("same", await RunAsync(container, "cmp /real/bytecode.cvd /var/lib/clamav/main.cvd && echo same"));
+        Assert.Equal("same", await RunAsync(container, "cmp /real/bytecode.cvd /var/lib/clamav/daily.cvd && echo same"));
         await AssertScansAsync(container);
     }
 
@@ -199,13 +198,15 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
         await using IContainer container = CreateContainer(SmallSet + FakeFreshclam);
         await container.StartAsync();
         await WaitForPortAsync(container);
-        await RunAsync(container, "(while [ ! -e /sets/enough ]; do sh /sets/scan; done > /sets/answers 2>&1) > /dev/null 2>&1 &");
+        await RunAsync(container, "(while [ ! -e /sets/enough ]; do sh /sets/scan; sleep 0.1; done > /sets/answers 2>&1) > /dev/null 2>&1 &");
 
         // ClamAV cannot load these.
         await UpdateAsync(container, "change_version \"$next/daily.cvd\" 90001");
         await WaitForLogAsync(container, RejectedSignatures, "There were no scans for");
-        // ClamAV loads these, but they do not find the test file.
-        await UpdateAsync(container, "rm \"$next/eicar.hdb\"; cp /real/bytecode.cvd \"$next/\"");
+        // ClamAV loads these, but they allow the test file.
+        await UpdateAsync(
+            container,
+            "echo '44d88612fea8a8f36de82e1278abb02f:68:allowed' > \"$next/eicar.fp\"; cp /real/bytecode.cvd \"$next/\"");
         await WaitForLogAsync(container, RejectedSignatures, RejectedSignatures, "There were no scans for", "There were no scans for");
         // Not complete, or without our own signatures.
         await UpdateAsync(container, "rm \"$next/main.cvd\"; change_version \"$next/daily.cvd\" 90002");
@@ -307,17 +308,18 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
             await WaitForLogAsync(container, NewSignatures, "There were no scans for");
         }
 
-        await using IContainer defaultContainer = CreateContainer(
+        await using IContainer defaultContainer = ClamAvContainerFixture.CreateLowResourceContainer(
             """
             printf '#!/bin/sh\necho "freshclam $*"\n' > /usr/bin/freshclam
             printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE' '!$H+H*' > /malware
             """,
-            configure: builder => builder.WithVolumeMount(volume, "/var/lib/clamav").WithCommand(["--foreground"]));
+            command: []).WithVolumeMount(volume, "/var/lib/clamav").Build();
         await defaultContainer.StartAsync();
         await WaitForPortAsync(defaultContainer);
         Assert.Contains("FOUND", await RunAsync(defaultContainer, "clamdscan --stream - < /malware"), StringComparison.Ordinal);
         Assert.Contains("daily.cld", await RunAsync(defaultContainer, "ls /var/lib/clamav"), StringComparison.Ordinal);
-        Assert.DoesNotContain("freshclam", await ReadLogAsync(defaultContainer), StringComparison.Ordinal);
+        // Only the freshclam for later updates runs, not the one that downloads missing signatures before the start.
+        Assert.DoesNotContain("freshclam_first", await ReadLogAsync(defaultContainer), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -402,6 +404,7 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
             mkdir /sets/interrupted/filesentry.next
             echo broken > /sets/interrupted/filesentry.next/daily.cvd
             chown -R clamav:clamav /sets
+            cp -a /sets/old/. /var/lib/clamav/
             printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE' '!$H+H*' > /sets/malware
             """;
         string script = ClamAvContainerFixture.ReadCommandOfLowResourceProfile()[2];
@@ -415,10 +418,9 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
 
         async Task RunStepsAsync(string first, string disturbance)
         {
-            await using IContainer container = ClamAvContainerFixture.CreateLowResourceContainer(prepare)
-                .WithEntrypoint("/bin/sh", "-ec", prepare + "\nexec sh -c \"$@\"", "prepare")
-                .WithCommand(steps, "steps", first, disturbance, script)
-                .Build();
+            await using IContainer container = ClamAvContainerFixture.CreateLowResourceContainer(
+                prepare,
+                "sh", "-c", steps, "steps", first, disturbance, script).Build();
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6));
             await container.StartAsync(timeout.Token);
             long exitCode = await container.GetExitCodeAsync(timeout.Token);
@@ -436,7 +438,9 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
         bool withMirror = false,
         Func<ContainerBuilder, ContainerBuilder>? configure = null)
     {
-        ContainerBuilder builder = ClamAvContainerFixture.CreateLowResourceContainer(prepare);
+        ContainerBuilder builder = ClamAvContainerFixture.CreateLowResourceContainer(
+            prepare,
+            ClamAvContainerFixture.ReadCommandOfLowResourceProfile());
         if (withMirror)
         {
             const UnixFileModes executable = UnixFileModes.UserRead | UnixFileModes.UserExecute

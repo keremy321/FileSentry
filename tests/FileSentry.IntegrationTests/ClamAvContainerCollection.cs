@@ -70,8 +70,9 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     }
 
     // The ClamAV service with deploy/docker-compose.low-resource.yml. The shell commands "prepare" run before it. The
-    // signatures of the other containers are in /real, so that they can be copied.
-    public static ContainerBuilder CreateLowResourceContainer(string prepare) =>
+    // signatures of the other containers are in /real, so that they can be copied. Testcontainers adds a second command
+    // to the first one, so another command must be given here.
+    public static ContainerBuilder CreateLowResourceContainer(string prepare, params string[] command) =>
         new ContainerBuilder(TestContainerImages.ClamAv)
             .WithImagePullPolicy(TestContainerImages.PullPolicy)
             .WithEnvironment("CLAMD_STARTUP_TIMEOUT", "180")
@@ -79,7 +80,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
             .WithEnvironment(ReadClamAvSettings("docker-compose.low-resource.yml"))
             .WithVolumeMount(Signatures, "/real", AccessMode.ReadOnly)
             .WithEntrypoint(["/bin/sh", "-ec", prepare + "\nexec \"$@\"", "prepare", .. ReadEntrypointOfDefaultDeployment()])
-            .WithCommand(ReadCommandOfLowResourceProfile())
+            .WithCommand(command)
             .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
             .WithCreateParameterModifier(BindPortsToLoopback);
 
