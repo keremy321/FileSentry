@@ -811,7 +811,7 @@ gets the result in the same request. FileSentry then keeps nothing of it.
 |---|---|---|
 | Services | API, PostgreSQL, ClamAV | API, ClamAV |
 | Result | Later, through the status of the stored file | In the answer to the same request |
-| The file | Quarantine, then clean storage, until it is deleted | Private temporary file without a name, until the answer is sent |
+| The file | Quarantine, then clean storage, until it is deleted | Private temporary file without a name, until the answer is sent. ClamAV has its own temporary copy during the scan |
 | Callers | Users with a JWT, and one service key | One service key |
 | ClamAV is not available | The file waits in quarantine | `503`, and nothing is kept. The caller can send the file again |
 
