@@ -306,7 +306,8 @@ neither `freshclam`, nor `clamscan`, nor a second ClamAV tests the new set while
 - After the test, one rename from `filesentry.next` to `filesentry.tested` makes the new set valid. Then its files
   replace the current ones one by one. The directory stays complete until all are in place and flushed to the disk, so
   a start after a stop repeats this. Before the rename, the old set is valid, and a start removes the rest.
-  `SignatureUpdateTests` stops the script before every single step, and lets every single step fail.
+  `SignatureUpdateTests` stops the script before every single step, and lets every single step fail, also with broken
+  new signatures. If the default deployment has updated the set in the meantime, `filesentry.tested` is ignored.
 - If the old set does not pass the test either, the container ends. It never runs a ClamAV that did not find the test
   text.
 
