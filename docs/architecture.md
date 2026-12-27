@@ -27,6 +27,8 @@ The worker runs in the same non-root deployable image and process as the API. Th
 migration service uses that image with a finite `--migrate` command before API
 startup. Only the API port is published; PostgreSQL and ClamAV stay internal.
 
+This is Full, the only mode that exists today. A second mode is [planned](#lite-mode-planned).
+
 ## Component responsibilities
 
 ### HTTP API
@@ -825,3 +827,40 @@ configuration and does not bake them into the image. The checked-in `.env.exampl
 contains placeholders only; production operators should supply managed secrets,
 TLS termination, backups, monitoring, and host controls. See the
 [README](../README.md) for exact setup.
+
+## Lite mode (planned)
+
+**Lite is planned for v1.3.0 and is not part of any release yet.** Everything above describes Full. This part names only what is
+decided; [issue #144](https://github.com/keremy321/FileSentry/issues/144) leads to the work.
+
+The same image will have two modes. **Full** is the default and keeps its behavior and guarantees. **Lite** is optional: an application sends one file and
+gets the result in the same request. FileSentry then keeps nothing of it.
+
+| | Full | Lite |
+|---|---|---|
+| Services | API, PostgreSQL, ClamAV | API, ClamAV |
+| Result | Later, through the status of the stored file | In the answer to the same request |
+| The file | Quarantine, then clean storage, until it is deleted | Private temporary file without a name, until the answer is sent. ClamAV has its own temporary copy during the scan |
+| Callers | Users with a JWT, and one service key | One service key |
+| ClamAV is not available | The file waits in quarantine | `503`, and nothing is kept. The caller can send the file again |
+
+So Lite has no database and no migrations, no quarantine and no clean storage, no scanner worker, no storage maintenance, no users,
+owners, or quotas, no audit events, and no route that lists, returns, or deletes files. Only facts about the service itself stay in memory,
+such as the last self-test of ClamAV and the numbers for metrics.
+
+**The mode is chosen once, at the start.** `FileSentry:Mode` accepts exactly `Full` or `Lite`. Without it, Full starts, and any other value stops
+the start. The choice decides which services and routes exist. No service checks the mode later, so code for Lite cannot
+loosen a rule inside Full. If the operator sets something that belongs only to the other mode, the service does not start. This applies in both directions;
+settings that both modes share are allowed. The routes of the other mode answer `404`. Both modes share the code that receives a file and checks the service key.
+
+**The verdict belongs to exact bytes.** Three SHA-256 values must be equal, otherwise there is no `200`:
+
+1. the one that the caller sends with the file. It is required;
+2. the one of the bytes that FileSentry receives;
+3. the one of the bytes that FileSentry sends to ClamAV, calculated while they are sent.
+
+The third one matters because the file is read again for the scan. FileSentry cannot check which file the application opens afterwards.
+
+`200` needs a passed file validation and a conclusive, clean scan under the documented scanner contract. Everything uncertain, and content that is known to be opaque
+or only partly scanned, is refused. The
+[threat model](threat-model.md#lite-mode-planned) says what this does not cover.
