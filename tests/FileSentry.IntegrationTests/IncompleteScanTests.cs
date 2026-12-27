@@ -92,8 +92,8 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         Assert.True(result.Result == ScanAttemptResult.Clean, result.ToString());
     }
 
-    // ClamAV cuts the last file of this archive off without a report. After the first scan it also remembers the
-    // archive as harmless, so the second upload of the same content is a case of its own.
+    // ClamAV cuts the last file of this archive off without a report. With its cache, which the
+    // Compose file turns off, it also remembers the archive as harmless, so the second upload of the same content is a case of its own.
     [Theory]
     [InlineData("docx")]
     [InlineData("png-direct")]

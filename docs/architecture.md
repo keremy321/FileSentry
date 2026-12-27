@@ -267,13 +267,14 @@ only in part. Compose therefore changes this:
 - `MaxFileSize`, `PCREMaxFileSize`, and `MaxHTMLNormalize` are 400 MB, and `MaxScanSize` is up to 1 MB smaller. ClamAV reports
   only what exceeds `MaxScanSize`, so it must not be larger than the others. Above `MaxFileSize` it cuts a part of an archive, above `PCREMaxFileSize` it ends the check of a part
   early, and above `MaxHTMLNormalize` it does not look into a web page. ClamAV counts the content of a DOCX twice, so the limit for it
-  is about 200 MB.
+  is about 200 MB, and for some documents a little less.
 - `MaxScanSize` is different after every start of the container. Some parsers of ClamAV stop without a report if the content fills this limit
   exactly, and only then. This stops files that were prepared in advance. A user can still find out the limit with a few dozen
   test uploads, because every result narrows it down, until the next start.
 - `DisableCache yes`: ClamAV 1.4 remembers clean content by its MD5 and size and does not scan the same MD5 again. Two different files with
   the same MD5 can be made on purpose, so after a harmless file, a harmful one with the same MD5 would become `Clean`. The same is true for parts inside a
-  document. ClamAV 1.5 uses SHA-256 instead. Without the cache, our benchmark shows no slower scans, because uploads are rarely the same.
+  document. ClamAV 1.5 uses SHA-256 instead. Without the cache, PDF, PNG, and JPEG need the same time,
+  but a DOCX can need up to twice as long: ClamAV reads its parts twice, and the cache let it skip the second time.
 - Own signatures in `filesentry.cdb` and `filesentry.ldb`, which the container writes next to the signatures of ClamAV when it starts.
   They report CAB, CHM, 7z, EGG, and ISO files inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV can cut these
   without a report, and the settings do not prevent that. With its cache, it even remembers a cut archive as harmless. The first file covers

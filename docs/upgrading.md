@@ -299,8 +299,10 @@ If you run your own ClamAV, set the same values there and put the same two `file
 also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose your own
 `MaxScanSize` a little below 400 MB, and do not tell it to anybody.
 
-To go back to v1.2.1, start it with the same volumes. Before you go back to v1.2.0, run the following commands, because it would delete files
-as infected that these signatures report. Then start v1.2.0 with the same volumes. With an older version, its problems are back too.
+There should be no reason to go back to v1.2.1. Its program is the same except for the version number, and only its older Compose file brings the problem
+back. If you do it anyway, start it with the same volumes. Before you go back to v1.2.0, run the following commands, because it would delete files
+as infected that these signatures report. Then start v1.2.0 with the same volumes. With an older version, its problems are back too, so
+[check the files](#check-files-from-older-versions) again that became `Clean` in that time.
 
 ```bash
 docker compose stop api
