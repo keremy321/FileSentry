@@ -161,7 +161,8 @@ was found, the files are not in the volumes. Nothing was changed. Check step 4, 
    behind after a crash, are listed there. Keep `FILESENTRY_STORAGE_MAINTENANCE_MODE=ReportOnly`
    until you can explain every finding. The
    [backup and restore guide](backup-restore.md#5-review-the-maintenance-report) describes them.
-4. Check the settings of ClamAV with step 4 of [Upgrade from v1.2.0 or v1.2.1](#upgrade-from-v120-or-v121), and then
+4. Run the commands from the [preparation](backup-restore.md#preparation) first, if you have not done so in this shell.
+   Then check the settings of ClamAV with step 4 of [Upgrade from v1.2.0 or v1.2.1](#upgrade-from-v120-or-v121), and
    [check the files that are already `Clean`](#check-files-from-older-versions).
 
 From now on, back up as described in the [backup and restore guide](backup-restore.md).
@@ -286,8 +287,8 @@ v1.2.1 and v1.2.2 each fix a security problem of the scan. The release notes of 
    docker compose up --detach --build
    ```
 
-4. Check that ClamAV uses the settings and the signatures. This must print five lines, then a size between 399 and 400 MB
-   in bytes, and then nine lines:
+4. Check that ClamAV uses the settings and the signatures. This must print five lines, then a size between
+   418,381,824 and 419,430,399 bytes, and then nine lines:
 
    ```bash
    docker compose exec clamav grep -E '^(AlertExceedsMax yes|DisableCache yes|(MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
