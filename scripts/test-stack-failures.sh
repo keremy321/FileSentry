@@ -152,11 +152,15 @@ last_long_enough() {
   log "The failure lasted $((SECONDS - outage_start)) seconds."
 }
 
-scan_is_running() { [[ "$(sql 'SELECT count(*) FROM "ScanAttempts" WHERE "CompletedAtUtc" IS NULL')" =~ ^[1-9] ]]; }
+# The scan of a slow file. Only these are DOCX files, and the scans of the others end too soon.
+slow_scan_is_running() {
+  [[ "$(sql "SELECT count(*) FROM \"ScanAttempts\" AS a JOIN \"FileRecords\" AS f ON f.\"ActiveScanAttemptId\" = a.\"Id\"
+    WHERE a.\"CompletedAtUtc\" IS NULL AND f.\"DetectedMediaType\" LIKE '%wordprocessingml%'")" =~ ^[1-9] ]]
+}
 
 start_slow_scan() {
   send slow
-  wait_for 60 "The scan did not start." scan_is_running
+  wait_for 60 "The scan did not start." slow_scan_is_running
 }
 
 # Usage: has_attempts <operator and number>. Compares the highest number of scan attempts of a file.
@@ -717,7 +721,7 @@ run_killed_during_scan() {
   start_slow_scan
   log "Killing the API during a scan."
   "${compose[@]}" kill api > /dev/null 2>&1
-  scan_is_running || fail "The scan had already ended."
+  slow_scan_is_running || fail "The scan had already ended."
   "${compose[@]}" start api > /dev/null 2>&1
   wait_for 60 "The API is not ready again." api_is_ready
   check_waiting_files
