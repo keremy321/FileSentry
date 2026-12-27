@@ -283,6 +283,30 @@ only in part. Compose therefore changes this:
   see that only the `main` signatures are missing, because ClamAV names just the version of the daily ones. And if ClamAV does not answer
   the question for its version, or refuses it, an `OK` still counts, and the API only logs a warning.
 
+**Signature updates with less memory.** With the optional file `deploy/docker-compose.low-resource.yml`, one script
+replaces the two processes of the image that update and scan. ClamAV never has two sets of signatures in memory:
+neither `freshclam`, nor `clamscan`, nor a second ClamAV tests the new set while the old ClamAV runs.
+
+- The start script of the default deployment runs first and unchanged, and passes the script on to `/init` of the
+  image as a command. So the check for the official signatures, our own signatures, and all settings are the same, and
+  are not repeated in the file. Every ClamAV process gets its own `MaxScanSize`.
+- `/var/lib/clamav` always has the current set, as in the default deployment. An update works with a copy in
+  `filesentry.next`, because `freshclam` changes some files in place. `freshclam` also ends without an error when a
+  server allows no download, so its report must confirm `main` and `daily`. Its file `freshclam.dat`, which remembers
+  such a server, is kept in every case.
+- ClamAV opens its port as soon as it has loaded any signatures, before anyone could test them. So it listens only on
+  a local socket, and port 3310 belongs to `nc`, which starts after the test and ends before the next stop. While the
+  port is closed, the API [waits](#waiting-for-clamav). `nc` accepts only a few connections at the same instant. More
+  than about 8 can be delayed or refused. The API scans one file at a time.
+- Before the test, the versions are written to `filesentry.failed`, and the file is removed after the update. So a set
+  that stops the whole container is not tried again either.
+- After the test, one rename from `filesentry.next` to `filesentry.tested` makes the new set valid. Then its files
+  replace the current ones one by one. The directory stays complete until all are in place and flushed to the disk, so
+  a start after a stop repeats this. Before the rename, the old set is valid, and a start removes the rest.
+  `SignatureUpdateTests` stops the script before every single step, and lets every single step fail.
+- If the old set does not pass the test either, the container ends. It never runs a ClamAV that did not find the test
+  text.
+
 `MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
 script text. With 400 MB, a large script took about three times as long, more than the scan timeout.
 
@@ -382,7 +406,8 @@ repeated forever. `ClamAvAvailability` holds what the worker of this process kno
   scanning or giving back the same claim twice.
 
 With `ConcurrentDatabaseReload no`, ClamAV accepts connections during a signature reload but does not
-answer. That is an outage like any other.
+answer. That is an outage like any other. During an update with the low-resource file, connections are refused
+instead. The running scan ends first, so it does not lose its attempt.
 
 ## Ingestion and storage coordination
 

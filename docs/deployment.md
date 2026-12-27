@@ -278,7 +278,7 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
   they are missing. If `docker compose logs clamav` says `ClamAV does not start, because its official signatures are missing`, the
   download failed. The lines above it give the reason, often a server of ClamAV that limits downloads. ClamAV tries it again
   automatically. If the API was not started yet, run `docker compose up --detach` again as soon as ClamAV is healthy. If ClamAV
-  restarts again and again with `Failed to start clamd`, and a line with `cli_loaddbdir: error` above it names a file such as
+  restarts again and again with `Failed to start clamd` or `ClamAV ends:`, and a line with `cli_loaddbdir: error` above it names a file such as
   `main.cvd`, that file is damaged. Delete the file with that name, and ClamAV downloads it again: `docker compose stop clamav`, then
   `docker compose run --rm --no-deps --entrypoint rm clamav /var/lib/clamav/main.cvd`, then `docker compose start clamav`.
 
@@ -507,24 +507,40 @@ profile with this many files, and the retention of deleted records.
 ### Servers with less memory
 
 The optional file `deploy/docker-compose.low-resource.yml` lowers the highest memory use of all containers
-from about 2,100 MiB to about 1,800 MiB. The operating system, Docker, and the file cache need memory too, so plan at least
-3 GB for the server. **2 GB are not enough.** Append `:deploy/docker-compose.low-resource.yml` to
-`COMPOSE_FILE`, as described in [Start the stack](#start-the-stack), and run `docker compose up --detach`.
+from about 2,100 MiB to about 1,200 MiB. The operating system, Docker, the file cache, and scans of documents that
+become very large need memory too, so plan at least 3 GB for the server. **2 GB are not enough.** Append
+`:deploy/docker-compose.low-resource.yml` to `COMPOSE_FILE`, as described in [Start the stack](#start-the-stack), and
+run `docker compose up --detach`. It is a single file, uses the same ClamAV image, and keeps the signatures that are
+already there.
 
-ClamAV then removes the old signatures from memory before it loads the new ones. Signatures, limits, and checks stay
-the same, and new signatures are still tested before ClamAV uses them. In return:
+Without the file, ClamAV has the old and the new signatures in memory for a short time. With it, there is only ever
+one set. Signatures, limits, and checks stay the same. An update, normally once a day, works like this:
 
-- **No file is scanned while ClamAV loads signatures**, normally once a day. In our
-  [measurements](performance.md#low-resource-profile) an update took 13 to 32 seconds, and longer on a slow server.
-  Files wait, and `/health/ready` can return `503` during that time. Uploads and downloads continue.
-- **If ClamAV cannot load the new signatures, it has none**, while the default deployment keeps the old ones. This should be
-  rare, because they were tested before. A health check in the file notices this and restarts the ClamAV container,
-  normally within 10 seconds. Files that are scanned in between can get the status `ScanFailed`. Look at
-  [the instructions for an outage](#during-a-clamav-outage) if ClamAV does not come back. ClamAV does not start with
-  broken signatures, so files wait until you have repaired them.
+1. The new signatures are downloaded into a second directory. ClamAV continues to scan.
+2. ClamAV lets a running scan end, stops, and starts with the new signatures. **No file is scanned during that time.**
+   In our measurements this took 14 to 15 seconds, and it takes longer on a slow server. Files wait and use up no
+   attempt, and `/health/ready` can return `503`. Uploads and downloads continue.
+3. The new ClamAV must find the EICAR test text and accept a harmless text. Only then can the API reach it.
+4. If anything fails, ClamAV starts with the old signatures again. The versions that failed are remembered, also after
+   a restart, and are not tried again until there are newer ones.
 
-The file sets no memory limits. A limit that is too low would stop ClamAV during an update. To go back,
-remove the file from `COMPOSE_FILE` and run the command again.
+This is what you see in `docker compose logs clamav`:
+
+| Message | Meaning |
+|---|---|
+| `ClamAV uses new signatures: ...` and `There were no scans for ... seconds.` | The update worked. |
+| `The update of the signatures failed. ClamAV keeps the ones it has.` | The download failed or was not complete, or the disk is full. The lines above give the reason. The next try is on the next day. ClamAV did not stop. |
+| `These new signatures did not pass their test, so ClamAV starts with the old ones again: ...` | The lines above say why ClamAV could not use them. Nothing to do, unless the age of the signatures [becomes a problem](#health-checks-and-monitoring). |
+| `The new signatures did not pass their test before. ClamAV waits for newer ones.` | The same versions as in the message above. This also happens if the container was stopped during the test. To try them again, delete `/var/lib/clamav/filesentry.failed` in the container and restart it. |
+| `ClamAV ends: ...` | ClamAV has no signatures that work, or one of its processes stopped. Docker starts the container again, and files wait. If this repeats, follow [the instructions for damaged signatures](#health-checks-and-monitoring). |
+
+- The volume needs room for a second set, about 250 MB more, for a short time.
+- To look for new signatures at once, run `docker compose restart clamav`. Do not run `freshclam` in the container
+  yourself: it would load a second set into memory.
+- `FRESHCLAM_CHECKS` in the environment of `clamav` sets how often per day ClamAV looks for new signatures.
+
+The file sets no memory limits. A limit that is too low would stop ClamAV. To go back, remove the file from
+`COMPOSE_FILE` and run the command again. The signatures stay, and nothing has to be downloaded.
 
 ## Checklist
 
