@@ -11,6 +11,7 @@ using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Infrastructure.Telemetry;
+using FileSentry.Api.Lite;
 using FileSentry.Api.Persistence;
 using FileSentry.Api.Security;
 using Microsoft.AspNetCore.Authentication;
@@ -27,6 +28,13 @@ using Microsoft.OpenApi;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// The only place that looks at the mode. Everything below this block is Full.
+if (ModeSelection.Choose(builder.Configuration, args) == FileSentryMode.Lite)
+{
+    await LiteApplication.Build(builder).RunAsync();
+    return;
+}
 
 // Live temporary uploads are protected from storage maintenance in other processes by advisory
 // file locks. A process with locking disabled would accept uploads that another process's

@@ -1,0 +1,81 @@
+nobody: GET /health/live -> 200 [Cache-Control: no-store, no-cache; Content-Type: text/plain; Expires: Thu, 01 Jan 1970 00:00:00 GMT; Pragma: no-cache; X-Correlation-ID: {id}] Healthy
+nobody: GET /health/ready -> 200 [Cache-Control: no-store, no-cache; Content-Type: text/plain; Expires: Thu, 01 Jan 1970 00:00:00 GMT; Pragma: no-cache; X-Correlation-ID: {id}] Healthy
+nobody: GET /api/v1 -> 404 [X-Correlation-ID: {id}]
+nobody: GET /api/v1/unknown -> 404 [X-Correlation-ID: {id}]
+nobody: GET /openapi/v1.json -> 404 [X-Correlation-ID: {id}]
+service key: POST /api/v1/scans -> 404 [X-Correlation-ID: {id}]
+nobody: POST /api/v1/files -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong key: POST /api/v1/files -> 401 [X-Correlation-ID: {id}]
+wrong token: POST /api/v1/files -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+wrong token and service key: POST /api/v1/files -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+service key: POST /api/v1/files -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid multipart request","status":400,"detail":"The request must be valid multipart/form-data.","instance":"/api/v1/files","code":"INVALID_MULTIPART"}
+nobody: GET /api/v1/files -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong key: GET /api/v1/files -> 401 [X-Correlation-ID: {id}]
+wrong token: GET /api/v1/files -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+wrong token and service key: GET /api/v1/files -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+service key: GET /api/v1/files?limit=0 -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid page limit","status":400,"detail":"The limit must be a single whole number from 1 to 100.","instance":"/api/v1/files","code":"INVALID_LIMIT"}
+nobody: GET /api/v1/files/usage -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong key: GET /api/v1/files/usage -> 401 [X-Correlation-ID: {id}]
+wrong token: GET /api/v1/files/usage -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+wrong token and service key: GET /api/v1/files/usage -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+nobody: GET /api/v1/files/{unused id} -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong key: GET /api/v1/files/{unused id} -> 401 [X-Correlation-ID: {id}]
+wrong token: GET /api/v1/files/{unused id} -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+wrong token and service key: GET /api/v1/files/{unused id} -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+service key: GET /api/v1/files/{unused id} -> 404 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File not found","status":404,"detail":"The requested file was not found.","instance":"/api/v1/files/{unused id}","code":"FILE_NOT_FOUND"}
+nobody: GET /api/v1/files/{unused id}/download -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong key: GET /api/v1/files/{unused id}/download -> 401 [X-Correlation-ID: {id}]
+wrong token: GET /api/v1/files/{unused id}/download -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+wrong token and service key: GET /api/v1/files/{unused id}/download -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+service key: GET /api/v1/files/{unused id}/download -> 404 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File not found","status":404,"detail":"The requested file was not found.","instance":"/api/v1/files/{unused id}/download","code":"FILE_NOT_FOUND"}
+nobody: DELETE /api/v1/files/{unused id} -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong key: DELETE /api/v1/files/{unused id} -> 401 [X-Correlation-ID: {id}]
+wrong token: DELETE /api/v1/files/{unused id} -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+wrong token and service key: DELETE /api/v1/files/{unused id} -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+service key: DELETE /api/v1/files/{unused id} -> 404 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File not found","status":404,"detail":"The requested file was not found.","instance":"/api/v1/files/{unused id}","code":"FILE_NOT_FOUND"}
+nobody: GET /api/v1/auth/me -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong key: GET /api/v1/auth/me -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+wrong token: GET /api/v1/auth/me -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+wrong token and service key: GET /api/v1/auth/me -> 401 [WWW-Authenticate: Bearer error="invalid_token"; X-Correlation-ID: {id}]
+service key: GET /api/v1/auth/me -> 401 [WWW-Authenticate: Bearer; X-Correlation-ID: {id}]
+nobody: POST /api/v1/auth/register -> 201 [Content-Type: application/json; charset=utf-8; Location: http://localhost/api/v1/auth/me; X-Correlation-ID: {id}] {"userId":"{id}","email":"{email}"}
+nobody: POST /api/v1/auth/register -> 409 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Email already registered","status":409,"detail":"An account cannot be created with the supplied email address.","instance":"/api/v1/auth/register","code":"EMAIL_ALREADY_REGISTERED"}
+nobody: POST /api/v1/auth/register -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid registration","status":400,"detail":"A valid email address and password are required.","instance":"/api/v1/auth/register","code":"INVALID_REGISTRATION"}
+nobody: POST /api/v1/auth/register -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid registration","status":400,"detail":"The registration details do not satisfy the account policy.","instance":"/api/v1/auth/register","code":"INVALID_REGISTRATION","errors":["Passwords must be at least 12 characters.","Passwords must have at least one non alphanumeric character.","Passwords must have at least one digit ('0'-'9').","Passwords must have at least one uppercase ('A'-'Z')."]}
+nobody: POST /api/v1/auth/register -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"$":["Expected depth to be zero at the end of the JSON payload. There is an open JSON object or array that should be closed. Path: $ | LineNumber: 0 | BytePositionInLine: 1."],"request":["The request field is required."]},"traceId":"{id}"}
+nobody: POST /api/v1/auth/register -> 415 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.16","title":"Unsupported Media Type","status":415,"traceId":"{id}"}
+nobody: GET /api/v1/auth/register -> 405 [Allow: POST; X-Correlation-ID: {id}]
+nobody: POST /api/v1/auth/login -> 401 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid credentials","status":401,"detail":"The supplied credentials are invalid.","instance":"/api/v1/auth/login","code":"INVALID_CREDENTIALS"}
+nobody: POST /api/v1/auth/login -> 401 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid credentials","status":401,"detail":"The supplied credentials are invalid.","instance":"/api/v1/auth/login","code":"INVALID_CREDENTIALS"}
+nobody: POST /api/v1/auth/login -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] {"accessToken":"{token}","tokenType":"Bearer","expiresAtUtc":"{time}"}
+user: GET /api/v1/auth/me -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] {"userId":"{id}","email":"{email}"}
+user and service key: GET /api/v1/auth/me -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] {"userId":"{id}","email":"{email}"}
+user: GET /api/v1/files -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] []
+user: GET /api/v1/files?limit=1 -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] []
+user: GET /api/v1/files?cursor=wrong -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid page cursor","status":400,"detail":"The cursor must be a single value from the X-Next-Cursor response header.","instance":"/api/v1/files","code":"INVALID_CURSOR"}
+user: GET /api/v1/files/not-an-id -> 404 [X-Correlation-ID: {id}]
+user: PUT /api/v1/files -> 405 [Allow: GET, POST; X-Correlation-ID: {id}]
+user: POST /api/v1/files -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid multipart request","status":400,"detail":"The request must be valid multipart/form-data.","instance":"/api/v1/files","code":"INVALID_MULTIPART"}
+user: POST /api/v1/files -> 415 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Unsupported file extension","status":415,"detail":"Only PDF, PNG, JPEG, and DOCX files are accepted.","instance":"/api/v1/files","code":"UNSUPPORTED_EXTENSION"}
+user: POST /api/v1/files -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File type mismatch","status":400,"detail":"The filename extension does not match the server-detected file type.","instance":"/api/v1/files","code":"FILE_TYPE_MISMATCH"}
+user: POST /api/v1/files -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid DOCX package","status":400,"detail":"The uploaded ZIP content is not a valid Word Open XML document.","instance":"/api/v1/files","code":"INVALID_DOCX"}
+user: POST /api/v1/files -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Empty file","status":400,"detail":"The uploaded file must contain at least one byte.","instance":"/api/v1/files","code":"EMPTY_FILE"}
+user: POST /api/v1/files -> 413 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File too large","status":413,"detail":"The uploaded file exceeds the 10 MiB limit.","instance":"/api/v1/files","code":"FILE_TOO_LARGE"}
+user: POST /api/v1/files -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Multiple files are not allowed","status":400,"detail":"Submit exactly one file per upload request.","instance":"/api/v1/files","code":"MULTIPLE_FILES"}
+user: POST /api/v1/files -> 400 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"Invalid multipart request","status":400,"detail":"The request must be valid multipart/form-data.","instance":"/api/v1/files","code":"INVALID_MULTIPART"}
+user: POST /api/v1/files -> 202 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] {"fileId":"{id}","originalFileName":"a.pdf","sizeBytes":35,"sha256":"a580a4a92ef8d5c28ba07d43410bd8bdd0ea470461593dc7e5fbb354174098b9","detectedMediaType":"application/pdf","status":"PendingScan","createdAtUtc":"{time}"}
+user: GET /api/v1/files/{id} -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] {"fileId":"{id}","originalFileName":"a.pdf","sizeBytes":35,"sha256":"a580a4a92ef8d5c28ba07d43410bd8bdd0ea470461593dc7e5fbb354174098b9","detectedMediaType":"application/pdf","status":"PendingScan","createdAtUtc":"{time}","updatedAtUtc":"{time}"}
+user: GET /api/v1/files/{id}/download -> 409 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File is not available for download","status":409,"detail":"Only files with a conclusive clean scan result can be downloaded.","instance":"/api/v1/files/{id}/download","code":"FILE_NOT_CLEAN"}
+service key: GET /api/v1/files/{id} -> 404 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File not found","status":404,"detail":"The requested file was not found.","instance":"/api/v1/files/{id}","code":"FILE_NOT_FOUND"}
+service key: GET /api/v1/files/{id}/download -> 404 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File not found","status":404,"detail":"The requested file was not found.","instance":"/api/v1/files/{id}/download","code":"FILE_NOT_FOUND"}
+service key: DELETE /api/v1/files/{id} -> 404 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File not found","status":404,"detail":"The requested file was not found.","instance":"/api/v1/files/{id}","code":"FILE_NOT_FOUND"}
+user: GET /api/v1/files -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] [{"fileId":"{id}","originalFileName":"clean.pdf","sizeBytes":35,"sha256":"a580a4a92ef8d5c28ba07d43410bd8bdd0ea470461593dc7e5fbb354174098b9","detectedMediaType":"application/pdf","status":"Clean","createdAtUtc":"{time}","updatedAtUtc":"{time}"},{"fileId":"{id}","originalFileName":"a.pdf","sizeBytes":35,"sha256":"a580a4a92ef8d5c28ba07d43410bd8bdd0ea470461593dc7e5fbb354174098b9","detectedMediaType":"application/pdf","status":"PendingScan","createdAtUtc":"{time}","updatedAtUtc":"{time}"}]
+user: GET /api/v1/files?limit=1 -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}; X-Next-Cursor: {cursor}] [{"fileId":"{id}","originalFileName":"clean.pdf","sizeBytes":35,"sha256":"a580a4a92ef8d5c28ba07d43410bd8bdd0ea470461593dc7e5fbb354174098b9","detectedMediaType":"application/pdf","status":"Clean","createdAtUtc":"{time}","updatedAtUtc":"{time}"}]
+user: GET /api/v1/files/usage -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] {"usedBytes":70,"limitBytes":1073741824,"availableBytes":1073741754}
+user: GET /api/v1/files/{id}/download -> 200 [Content-Disposition: attachment; filename=clean.pdf; filename*=UTF-8''clean.pdf; Content-Length: 35; Content-Type: application/pdf; X-Content-Type-Options: nosniff; X-Correlation-ID: {id}] %PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n
+service key: GET /api/v1/files/{id}/download -> 404 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File not found","status":404,"detail":"The requested file was not found.","instance":"/api/v1/files/{id}/download","code":"FILE_NOT_FOUND"}
+user: DELETE /api/v1/files/{id} -> 204 [X-Correlation-ID: {id}]
+user: DELETE /api/v1/files/{id} -> 204 [X-Correlation-ID: {id}]
+user: GET /api/v1/files/{id}/download -> 409 [Content-Type: application/problem+json; charset=utf-8; X-Correlation-ID: {id}] {"title":"File is not available for download","status":409,"detail":"Only files with a conclusive clean scan result can be downloaded.","instance":"/api/v1/files/{id}/download","code":"FILE_NOT_CLEAN"}
+user: DELETE /api/v1/files/{id} -> 204 [X-Correlation-ID: {id}]
+user: GET /api/v1/files/usage -> 200 [Content-Type: application/json; charset=utf-8; X-Correlation-ID: {id}] {"usedBytes":0,"limitBytes":1073741824,"availableBytes":1073741824}

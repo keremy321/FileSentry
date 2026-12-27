@@ -164,6 +164,26 @@ configuration causes startup to fail clearly. Service authentication is disabled
 by default outside Compose and requires a non-empty GUID, a controlled service
 name, and a key of at least 32 bytes when enabled.
 
+### Mode
+
+Everything in this README describes the mode Full. It is the default, so an installation needs no setting for it.
+
+> **The second mode, Lite, is planned for v1.3.0 and cannot be used yet.** It starts, but it has no route that scans a file. See the
+> [architecture](docs/architecture.md#lite-mode-planned).
+
+`FileSentry__Mode` accepts exactly `Full` or `Lite`. Anything else, such as `lite` or an empty value, stops the start. If several
+sources set it, for example a file and an environment variable, they must agree.
+
+A setting that belongs only to the other mode stops the start too, also if it is empty. The message names the setting, but not its value.
+
+- Only Full has `ConnectionStrings`, `Jwt`, `Storage`, `StorageQuota`, `StorageCapacity`, `StorageMaintenance`, `ScanBacklog`,
+  `ScannerWorker`, `AuthenticationRateLimit`, `UploadRateLimit`, and `UploadLimits`, and the commands `--migrate` and `--accept-storage`.
+  The Compose file in this repository sets many of them, so it starts only Full.
+- Only Lite has the section `FileSentry:Lite`. It has no settings yet.
+- Both modes accept the other settings, such as `ClamAV` and `ServiceAuthentication`.
+
+The defaults in the `appsettings.json` of the image do not count. If you replace this file, the values that you changed count.
+
 ## Health checks
 
 ```powershell
