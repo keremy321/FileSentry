@@ -296,8 +296,8 @@ neither `freshclam`, nor `clamscan`, nor a second ClamAV tests the new set while
   such a server, is kept in every case.
 - ClamAV opens its port as soon as it has loaded any signatures, before anyone could test them. So it listens only on
   a local socket, and port 3310 belongs to `nc`, which starts after the test and ends before the next stop. While the
-  port is closed, the API [waits](#waiting-for-clamav). `nc` accepts only a few connections at the same instant. More
-  than about 8 can be delayed or refused. The API scans one file at a time.
+  port is closed, the API [waits](#waiting-for-clamav). `nc` accepts connections more slowly than ClamAV: from 3
+  at the same instant, some wait a second, and of 8, a few get no answer. The API scans one file at a time.
 - Before the test, the versions are written to `filesentry.failed`, and the file is removed after the update. So a set
   that stops the whole container is not tried again either.
 - After the test, one rename from `filesentry.next` to `filesentry.tested` makes the new set valid. Then its files
