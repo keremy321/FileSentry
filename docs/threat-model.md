@@ -10,6 +10,9 @@ becoming downloadable before both format validation and a conclusive clean scan.
 This model covers the implemented single-host MVP. It does not claim to make
 arbitrary documents safe.
 
+It describes Full, the only mode that exists today. The part [Lite mode (planned)](#lite-mode-planned) covers
+a second mode that no release contains yet.
+
 ## Trust boundaries
 
 1. **Client to API:** JWTs, service-key headers, filenames, MIME claims,
@@ -97,6 +100,53 @@ IDs. Storage maintenance adds `OrphanedStorageRemoved`, `FailedScanRetentionDele
 and `DeletedRecordPurged`, and the operator command `--accept-storage` adds `StorageAccepted`; audit events are never purged. A crash between an orphan
 unlink and its audit insert can lose that one event. The run summary is logged only
 after a run completes, so such a crash loses the summary too. There is deliberately no arbitrary metadata JSON or raw-content field.
+
+## Lite mode (planned)
+
+> **Lite is planned for v1.3.0. No release contains it yet, so do not rely on anything in this part.** It describes what Lite must do
+> before it is released. The rules are fixed in [AGENTS.md](../AGENTS.md#lite-mode). The issues
+> [#134](https://github.com/keremy321/FileSentry/issues/134) and [#136 to #144](https://github.com/keremy321/FileSentry/issues/144)
+> contain the work. Full keeps its security guarantees.
+
+Lite answers one question for one application: did a complete scan of exactly these bytes find anything? It has no users, no
+database, and no quarantine, and it never hands out a file. The application keeps the file and decides what happens with it. The
+[architecture](architecture.md#lite-mode-planned) describes the difference to Full.
+
+**Trusted:** the operator and the application that has the service key. **Not trusted:** every uploaded byte, name, and type, and
+the end users of the application.
+
+### What `200` means
+
+`200` means: scanned completely as far as ClamAV can tell, and nothing known was found. **It does not mean "harmless".** It also says
+nothing about later: signatures that are published after the scan can find something in the same file.
+
+Every other answer means that the file must not be used. That includes timeouts, lost connections, and `503`. Only `422` says that malware
+was found.
+
+### Threats and planned controls
+
+| Threat | Planned control | Remaining risk |
+|---|---|---|
+| Malware in a file, for example in a CV | Check of the type, scan with the complete signatures. A scan that ClamAV reports as incomplete is refused | New malware without a signature. ClamAV has limits that it does not report, for example for the number of files hidden inside another one, for objects in compressed parts of a PDF, and for large scripts. These are the same as in Full; see the row about the limits of ClamAV [above](#threats-and-implemented-controls) and the [architecture](architecture.md#clamav). A file made for that can get `200` |
+| Content that ClamAV cannot look into, such as an encrypted PDF or DOCX | Content that is known to be unscannable or only partly scanned never gets `200`. Encrypted documents must be recognized, by ClamAV or by FileSentry itself. Images with data after their end are to be refused too, unless tests show that this affects normal images; then the owner decides | Content that is hidden in a way that neither ClamAV nor FileSentry recognizes. ClamAV does not unpack every kind of compression |
+| An uncertain result looks clean | Only one place in the code creates a `200`. Errors, timeouts, and unknown answers never lead to a `2xx` or `3xx`. A self-test checks that ClamAV still finds a test text and reports exceeded limits; without it there is no `200` | A ClamAV that is itself manipulated. The self-test uses a few samples and does not prove that every signature and every setting is right |
+| The verdict belongs to other bytes than the application uses | The caller must send the SHA-256 of the file. It must be equal to the hash of the received bytes and to the hash of the bytes sent to ClamAV | FileSentry cannot stop an application that opens another file afterwards. The hash protects against damage and mix-ups, not against someone who can change the connection between the application and FileSentry |
+| Somebody uses the service without permission | Service key with at least 32 bytes, compared in constant time and checked before the body is read. The port is published only on `127.0.0.1` by default | A stolen key works until it is changed. Lite knows only this one key, so it cannot tell the users of the application apart |
+| Many or slow uploads | Limits for simultaneous uploads and scans, a short queue, time limits, the size limit while the body is received, and a minimum of free disk space. A slow upload never occupies a place for a scan | One user of the application can use up the limits for all. The application must limit its own users |
+| Files that need very long to scan | Time limit for each scan, and several scans at once, so one file does not block everything | Several such files at once cause `503` for others |
+| Files remain on the disk | FileSentry keeps the file only in a private temporary file without a name, which is gone after the answer, and also after a crash. ClamAV unpacks into temporary files of its own, which are deleted at every start of its container | If ClamAV is killed, its temporary files stay until its next start. Deleted data on a disk can be recoverable. Encryption is up to the operator |
+| Names or contents in logs and metrics | Neither names, hashes, nor contents are logged. Metrics are off by default and follow the existing [allow-list](metrics.md) | Numbers show how much the service is used and when |
+| Lite and Full are mixed up | The mode must be named exactly, and without a mode Full starts. A setting of the other mode stops the start. The routes of the other mode do not exist | An operator can still choose the wrong mode on purpose. Lite does not replace the quarantine, ownership, or history of Full |
+| Broken update of the signatures | New signatures are tested before they are used. If the test fails, ClamAV runs again with the old ones | Without any working signatures there are only `503` answers. Old signatures do not know new malware; a warning reports them |
+| A file with `200` turns out to be malware later | None. Lite keeps no record of a scan. The answer contains the hash, the version of the signatures, and the time of the scan | Nobody can ask FileSentry which files were accepted. An application that needs this must store the answers itself |
+
+### Outside the protection of Lite
+
+- instructions for an AI that are hidden in a document, false statements in it, links, and other deception;
+- attacks on the program that opens the file afterwards, such as a new attack on a PDF parser;
+- an application that ignores the answer, treats an error like `200`, or uses the file before the answer arrives;
+- everything that happens with the file after the answer: storage, access rights, and deletion are up to the application;
+- the connection, if the operator makes the port reachable from other machines. As with Full, this needs TLS in front of FileSentry.
 
 ## Residual risk
 

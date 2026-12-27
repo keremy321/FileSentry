@@ -102,6 +102,21 @@ These rules must never be weakened:
 - Do not commit credentials, `.env`, runtime uploads, database files, antivirus databases, or generated build artifacts.
 - ClamAV TCP port 3310 has no transport security. Keep it on the private Compose network and never map it to a host port there. If the API runs outside Compose during development, bind the port to loopback only.
 
+### Lite mode
+
+Lite (`FileSentry:Mode` = `Lite`) answers one scan request and keeps nothing. The following two exceptions apply **only** to code that runs in Lite. Full keeps every rule without an exception.
+
+- *Quarantine:* Lite has no quarantine and never hands out content. The received file stays in a private temporary file without a name until the answer is sent, and is then gone.
+- *PostgreSQL:* Lite has no database and no state that outlives a request.
+
+For Lite these rules are fixed as well:
+
+- `200` on the scan route means a complete, conclusive, clean scan of exactly the bytes whose SHA-256 the caller sent. Nothing else may return a `2xx` or `3xx` status there.
+- Content that is known to be unscannable or only partly scanned, such as an encrypted document, never gets `200`.
+- Every request needs the service key, which is checked before the body is read.
+- Size and time limits apply while the body is received. A complete file is never held in memory.
+- A setting of one mode that is present in the other stops the start.
+
 ## C# and ASP.NET Conventions
 
 - Target .NET 10 unless the task explicitly changes it.
