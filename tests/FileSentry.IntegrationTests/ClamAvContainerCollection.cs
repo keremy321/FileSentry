@@ -1,6 +1,7 @@
 using System.Net;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Volumes;
 
@@ -68,9 +69,26 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         return withSignatures ? builder.WithVolumeMount(Signatures, SignatureDirectory) : builder;
     }
 
+    // The ClamAV service with deploy/docker-compose.low-resource.yml. The shell commands "prepare" run before it. The
+    // signatures of the other containers are in /real, so that they can be copied.
+    public static ContainerBuilder CreateLowResourceContainer(string prepare) =>
+        new ContainerBuilder(TestContainerImages.ClamAv)
+            .WithImagePullPolicy(TestContainerImages.PullPolicy)
+            .WithEnvironment("CLAMD_STARTUP_TIMEOUT", "180")
+            .WithEnvironment(ReadLimitsOfDefaultDeployment())
+            .WithEnvironment(ReadClamAvSettings("docker-compose.low-resource.yml"))
+            .WithVolumeMount(Signatures, "/real", AccessMode.ReadOnly)
+            .WithEntrypoint(["/bin/sh", "-ec", prepare + "\nexec \"$@\"", "prepare", .. ReadEntrypointOfDefaultDeployment()])
+            .WithCommand(ReadCommandOfLowResourceProfile())
+            .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
+            .WithCreateParameterModifier(BindPortsToLoopback);
+
     // The tests of the limits are about the settings that are delivered, so they come from that file.
     private static Dictionary<string, string> ReadLimitsOfDefaultDeployment() =>
-        ReadComposeFile()
+        ReadClamAvSettings("docker-compose.yml");
+
+    private static Dictionary<string, string> ReadClamAvSettings(string composeFile) =>
+        ReadRepositoryFile("deploy", composeFile)
             .Select(line => line.Split(':', 2, StringSplitOptions.TrimEntries))
             .Where(parts => parts.Length == 2 && parts[0].StartsWith("CLAMD_CONF_", StringComparison.Ordinal))
             .ToDictionary(parts => parts[0], parts => parts[1].Trim('"'));
@@ -88,6 +106,22 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         Assert.Equal("exec /init \"$@\"", script[^1]);
         Assert.StartsWith("      - clamav ", rest[script.Length], StringComparison.Ordinal);
         return ["/bin/sh", "-ec", string.Join('\n', script), "clamav"];
+    }
+
+    // The only block of text in that file.
+    public static string[] ReadCommandOfLowResourceProfile()
+    {
+        string[] rest = ReadRepositoryFile("deploy", "docker-compose.low-resource.yml")
+            .SkipWhile(line => line != "      - |")
+            .Skip(1)
+            .ToArray();
+        string[] script = rest
+            .TakeWhile(line => line.Length == 0 || line.StartsWith("        ", StringComparison.Ordinal))
+            .Select(line => line.Trim().Replace("$$", "$", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Equal("      - clamav", rest[script.Length]);
+        return ["sh", "-euc", string.Join('\n', script), "clamav"];
     }
 
     private static IEnumerable<string> ReadComposeFile() => ReadRepositoryFile("deploy", "docker-compose.yml");
