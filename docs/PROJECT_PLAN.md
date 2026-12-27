@@ -3,9 +3,9 @@
 FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NET
 Core, PostgreSQL, ClamAV, and Docker.
 
-**Status:** v1.2.0 was released on 2026-12-26, with a container image on GHCR; see its
-[release notes](release-notes/v1.2.0.md). The C# client on nuget.org is still the preview from v1.1.0. Work on v1.3.0 has
-not started.
+**Status:** v1.2.1 was released on 2026-12-27, with a container image on GHCR; see its
+[release notes](release-notes/v1.2.1.md). The C# client on nuget.org is still the preview from v1.1.0. Work on v1.3.0 has
+started.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -156,6 +156,12 @@ through owner-protected endpoints.
 - a measurement with 1 million files, which confirmed the defaults;
 - a listing for the total limit that continues when the client of an upload stops waiting.
 
+### v1.2.1
+
+- a security fix: files that exceed the limits of ClamAV, or that it can cut without a report, end as `ScanFailed` instead of `Clean`;
+- ClamAV does not start without its official signatures, and the API does not trust one that says it has none;
+- a guide to check files that older versions accepted.
+
 ## Architecture and trust boundaries
 
 The API and background worker are one deployable process. PostgreSQL is authoritative
@@ -246,8 +252,10 @@ grows.
 
 - v1.2.0 Observability & Reliability, [described above](#v120), in issues #71 to #90, #121, and #128. It was verified and
   published in issue #90.
-- v1.3.0, not started: smaller limits found during v1.2.0 (#118, #122 to #125), and tracing (#91), if operating v1.2.0 shows a
-  need for it.
+- v1.2.1, [described above](#v121), a security fix in pull request #132.
+- v1.3.0, in progress: an optional Lite mode that scans one file per request and stores nothing, signature updates with less memory, and a
+  self-test of ClamAV, in the issues #118 and #133 to #144. Issue #144 has the rules and the order.
+- Deferred, without a date: limits of very large installations (#122 to #125), and tracing (#91), if operation shows a need for it.
 - Later, if users ask: a Python SDK, webhooks, more integration examples, and YARA or
   other scan engines. Each needs an issue that the owner approves. Webhooks and extra engines
   need a security design first.
@@ -269,7 +277,7 @@ grows.
 
 ## Definition of Done
 
-These requirements were met for v1.0.0, v1.1.0, and v1.2.0. The issues #34 and #90 record the checks
+These requirements were met for v1.0.0, v1.1.0, v1.2.0, and v1.2.1. The issues #34 and #90 record the checks
 of v1.1.0 and v1.2.0. An item is not complete merely because an implementation or document claims it is.
 
 - [x] Core acceptance criteria pass.

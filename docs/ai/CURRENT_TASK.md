@@ -1,15 +1,18 @@
-# Current Task: none, v1.2.0 is released
+# Current Task: v1.3.0
 
 ## Status
 
-v1.2.0 was released on 2026-12-26 from commit `22f5710`. All its issues, #71 to #90, #121, and #128, are closed. Issue #90 records the
-final checks with the published image. v1.1.0 was released from `241d19a`; issue #34 records its checks.
+v1.2.1 was released on 2026-12-27 from commit `eccc198`. It fixes files that ClamAV scanned only in part and that became `Clean`
+(advisory `GHSA-6r9v-h536-8vh9`). v1.2.0 was released from `22f5710`; issue #90 records its checks.
 
-**No implementation work is approved at the moment.** The next milestone is v1.3.0, with the issues #91, #118, and #122 to #125. The owner
-has not started it. Do not work on these issues before the owner says so.
+**Work on v1.3.0 has started.** The owner approved its plan on 2026-12-26, with the issues #118 and #133 to #144. Issue #144 has the rules for
+all of them, the security model of the Lite mode, the order, and the points that go to the owner first.
 
-The permission to merge v1.2.0 pull requests without asking again ended with the release. The rules in `AGENTS.md` apply: only the
-owner approves merges, tags, releases, and package publishing.
+**Merging:** the owner allowed merging a v1.3.0 pull request after an independent review, if all acceptance criteria, required checks, and
+security guarantees are met. This covers no tag, release, advisory, package, or anything that costs money. Each of these needs the
+approval of the owner.
+
+**Deferred:** #91 and #122 to #125. Do not work on them before the owner says so.
 
 ## Where the work is defined
 
@@ -21,6 +24,24 @@ file does not repeat them.
 - Work only on the issue you were assigned. If you were given neither an issue nor a
   direct request, ask instead of choosing one.
 - Follow the parallel-work rules in `AGENTS.md`.
+
+## Decisions for v1.3.0
+
+- Lite is an optional mode of the same image. Full is the default and keeps its behavior and its security guarantees. The exceptions
+  for Lite in `AGENTS.md` apply only to code that runs in Lite.
+- Lite answers `200` only for a conclusively clean scan of exactly the bytes that the caller sent, `422` for detected malware, and `503` if a
+  reliable scan is not possible. Content that is known to be opaque, such as an encrypted document, never gets `200`.
+- In Full, a failed self-test of ClamAV stops new `Clean` results until trust is restored (#134). A log warning alone is not enough.
+- 2 GB is a target for a complete server with Lite, not a guarantee (#143).
+
+## Decisions from v1.2.1 that still apply
+
+- The Compose file sets the limits of ClamAV and writes our own signatures. ClamAV reports a file above its limits under
+  `Heuristics.Limits.Exceeded`, and the API ends it as `ScanFailed`, never as `Clean` or `Infected`.
+- `MaxScanSize` must not be larger than the other size limits, and it changes with every start of the container.
+- ClamAV must never answer scans without its official signatures. Our own signature files alone are enough for it to start, so the start
+  script and the API both check this.
+- A new ClamAV setting or start script needs `IncompleteScanTests` with a real ClamAV, and a test that fails without the change.
 
 ## Decisions from v1.2.0 that still apply
 
@@ -39,7 +60,8 @@ file does not repeat them.
 - The budget for 4 large uploads at once is +30%, as the owner confirmed on 2026-12-26. Every run is reported. The published image had +29.2,
   +6.4, and -0.8%. Earlier runs reached +31%, because scans now run during the uploads.
 - Single benchmark runs vary by several percent, also on GitHub machines. A value close to its budget needs at
-  least three complete runs. The median of all runs counts, including the ones that broke a budget.
+  least three complete runs. The median of all runs counts, including the ones that broke a budget. The image of v1.2.1 had +36.7, -11.7, -4.0,
+  +18.0, +31.0, and +23.7% for 4 large uploads at once, median +20.9%.
 - `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in
   `MetricAllowList`.
 - `AddStorageIdentity` of #82 is the only EF Core migration of v1.2.0.
