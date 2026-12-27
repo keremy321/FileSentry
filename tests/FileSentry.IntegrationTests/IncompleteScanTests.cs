@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
@@ -18,6 +19,15 @@ namespace FileSentry.IntegrationTests;
 public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
 {
     private const int MiB = 1024 * 1024;
+
+    // Two harmless blocks of random bytes that differ in six bits and have the same MD5. X. Wang and others published them in 2004.
+    private static readonly byte[] FirstOfTheSameMd5 = Convert.FromBase64String(
+        "0THdAsXm7sRpPZoGmK/5XC/KtYcSRn6rQARYPrj7f4lVrTQGCfSzAoPkiIMlcUFaCFEl6PfNyZ/ZHb3ygDc8W9iCPjFWNI9brm2s1DbJGcbdU+K0h9oD"
+        + "/QI5YwbSSM2g6Z8zQg9XfujOVLZwgKgNHsaYIby2qIOTlvllK2/3KnA=");
+
+    public static readonly byte[] SecondOfTheSameMd5 = FirstOfTheSameMd5
+        .Select((value, index) => index is 19 or 45 or 59 or 83 or 109 or 123 ? (byte)(value ^ 0x80) : value)
+        .ToArray();
 
     // Above the former limit of 100 MiB for one unpacked file, from which content was cut without a report.
     [Theory]
@@ -137,6 +147,20 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         ClamAvScanResult result = await ScanAsync(format, 0, cabinet);
 
         Assert.True(result.Result == ScanAttemptResult.Infected, result.ToString());
+    }
+
+    // By default ClamAV does not scan content again if it has the MD5 of clean content.
+    [Fact]
+    public async Task Scan_ContentWithTheMd5OfCleanContent_IsScannedToo()
+    {
+        Assert.Equal(MD5.HashData(FirstOfTheSameMd5), MD5.HashData(SecondOfTheSameMd5));
+
+        ClamAvScanResult first = await ScanAsync("docx", 0, FirstOfTheSameMd5);
+        ClamAvScanResult second = await ScanAsync("docx", 0, SecondOfTheSameMd5);
+
+        Assert.True(first.Result == ScanAttemptResult.Clean, first.ToString());
+        Assert.True(second.Result == ScanAttemptResult.Infected, second.ToString());
+        Assert.StartsWith(ClamAvContainerFixture.CollisionSignatureName, second.DetectionName, StringComparison.Ordinal);
     }
 
     // ClamAV does not always report content that fills this limit exactly, so nobody may know it.

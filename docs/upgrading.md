@@ -1,8 +1,8 @@
 # Upgrading
 
-If you run v1.2.0, go to [Upgrade from v1.2.0](#upgrade-from-v120), and with v1.1.0 to
+If you run v1.2.0 or v1.2.1, go to [Upgrade from v1.2.0 or v1.2.1](#upgrade-from-v120-or-v121), and with v1.1.0 to
 [Upgrade from v1.1.0](#upgrade-from-v110). Everything before these sections is for v1.0.0. After an upgrade from any version
-before v1.2.1, also [check the existing files](#check-files-from-older-versions).
+before v1.2.2, also [check the existing files](#check-files-from-older-versions).
 
 This guide moves a v1.0.0 installation to the current version. The database stays in its
 volume and is migrated. The files are copied once, by hand, from the host into Docker volumes.
@@ -259,23 +259,23 @@ upgrade is lost.** v1.1.0 does not know the markers of the newer version and doe
 one, it reports it as `UnexpectedEntry` and never removes it. Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
 is not supported.
 
-## Upgrade from v1.2.0
+## Upgrade from v1.2.0 or v1.2.1
 
-v1.2.1 fixes a security problem of the scan. The [release notes](release-notes/v1.2.1.md) describe it. The database does
-not change, and the volumes stay as they are.
+v1.2.1 and v1.2.2 each fix a security problem of the scan. The release notes of [v1.2.1](release-notes/v1.2.1.md) and
+[v1.2.2](release-notes/v1.2.2.md) describe them. The database does not change, and the volumes stay as they are.
 
-**The new Compose file is necessary.** It contains the settings of ClamAV that fix the problem. A new image alone does not help.
+**The new Compose file is necessary.** It contains the settings of ClamAV that fix the problems. A new image alone does not help.
 
 1. Make a [backup](backup-restore.md#back-up).
-2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.1.
+2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.2.
 
    ```bash
    git fetch --tags
-   git checkout v1.2.1
+   git checkout v1.2.2
    ```
 
 3. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell.
-   Stop the old API first, because it does not understand the new reports of ClamAV and would delete such files as infected.
+   Stop the old API first, because v1.2.0 does not understand the new reports of ClamAV and would delete such files as infected.
    ClamAV starts again, which takes about a minute. With a published image, `COMPOSE_FILE` must also contain
    `deploy/docker-compose.published.yml`.
 
@@ -284,11 +284,11 @@ not change, and the volumes stay as they are.
    docker compose up --detach --build
    ```
 
-4. Check that ClamAV uses the settings and the signatures. This must print four lines, then a size between 399 and 400 MB
+4. Check that ClamAV uses the settings and the signatures. This must print five lines, then a size between 399 and 400 MB
    in bytes, and then nine lines:
 
    ```bash
-   docker compose exec clamav grep -E '^(AlertExceedsMax yes|(MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
+   docker compose exec clamav grep -E '^(AlertExceedsMax yes|DisableCache yes|(MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
    docker compose exec clamav grep '^MaxScanSize' /etc/clamav/clamd.conf
    docker compose exec clamav cat /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
    ```
@@ -299,8 +299,8 @@ If you run your own ClamAV, set the same values there and put the same two `file
 also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose your own
 `MaxScanSize` a little below 400 MB, and do not tell it to anybody.
 
-To go back, first run the following commands, because v1.2.0 would delete files as infected that these signatures report. Then start v1.2.0
-with the same volumes. The problem is then back too.
+To go back to v1.2.1, start it with the same volumes. Before you go back to v1.2.0, run the following commands, because it would delete files
+as infected that these signatures report. Then start v1.2.0 with the same volumes. With an older version, its problems are back too.
 
 ```bash
 docker compose stop api
@@ -309,7 +309,8 @@ docker compose exec clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/fil
 
 ### Check files from older versions
 
-Files that became `Clean` before v1.2.1 are not scanned again by themselves. The check below scans them once and changes nothing.
+Files that became `Clean` before v1.2.2 are not scanned again by themselves. **Do this check also if you did it for v1.2.1,** because
+the old command could miss a file with the same MD5 as a harmless one. The check below scans them once and changes nothing.
 Users can download them until you have finished it. If strangers can upload files, keep the API stopped until then: run
 `docker compose stop api` before the check, and `docker compose up --detach` after it.
 
@@ -319,7 +320,7 @@ about 1 GB of memory in addition to the running services. ClamAV loads its signa
 
 ```bash
 docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro clamav \
-  clamscan --recursive --infected --alert-exceeds-max=yes \
+  clamscan --recursive --infected --disable-cache=yes --alert-exceeds-max=yes \
   --max-scansize=399M --max-filesize=400M --pcre-max-filesize=400M --max-htmlnormalize=400M /scan
 ```
 

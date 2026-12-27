@@ -271,9 +271,12 @@ only in part. Compose therefore changes this:
 - `MaxScanSize` is different after every start of the container. Some parsers of ClamAV stop without a report if the content fills this limit
   exactly, and only then. This stops files that were prepared in advance. A user can still find out the limit with a few dozen
   test uploads, because every result narrows it down, until the next start.
+- `DisableCache yes`: ClamAV 1.4 remembers clean content by its MD5 and size and does not scan the same MD5 again. Two different files with
+  the same MD5 can be made on purpose, so after a harmless file, a harmful one with the same MD5 would become `Clean`. The same is true for parts inside a
+  document. ClamAV 1.5 uses SHA-256 instead. Without the cache, our benchmark shows no slower scans, because uploads are rarely the same.
 - Own signatures in `filesentry.cdb` and `filesentry.ldb`, which the container writes next to the signatures of ClamAV when it starts.
   They report CAB, CHM, 7z, EGG, and ISO files inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV can cut these
-  without a report, and the settings do not prevent that. It then even remembers a cut archive as harmless. The first file covers
+  without a report, and the settings do not prevent that. With its cache, it even remembers a cut archive as harmless. The first file covers
   archives that ClamAV opens, the second one also archives that it cannot open or does not reach. If ClamAV finds something in the
   archive, that result wins. One more signature reports PDF files with more than 65,000 objects written directly in the file, because ClamAV reads at most
   65,536. Objects inside compressed object streams count towards that limit too, but the signature does not see them.
