@@ -9,7 +9,7 @@
 # directory with *.cvd files, nothing is downloaded.
 #
 # Usage: scripts/test-low-resource.sh [--rounds <number>] [--default] [--output <directory>]
-#   --rounds   how often each update is measured; the default is 2
+#   --rounds   how often a reload and each update are measured; the default is 2
 #   --default  measures the default deployment instead, for a comparison, and checks no limit
 #   --output   also save the results there
 
@@ -152,9 +152,11 @@ start_answer_samples() {
 stop_samples() {
   local what="$1" seconds="$2" result
   "${compose[@]}" exec -T clamav touch /tmp/enough
-  kill "$background_pid"
-  wait "$background_pid" "$answers_pid" 2> /dev/null || true
-  background_pid="" answers_pid=""
+  wait "$answers_pid" || fail "The answers of ClamAV were not recorded until the end."
+  answers_pid=""
+  kill "$background_pid" 2> /dev/null || fail "The memory was not recorded until the end."
+  wait "$background_pid" 2> /dev/null || true
+  background_pid=""
   result="$(awk 'NF == 5 { for (i = 1; i <= 5; i++) if ($i > peak[i]) peak[i] = $i }
     END { for (i = 1; i <= 5; i++) printf "%d ", peak[i] / 1024 }' "$work_dir/memory")"
   result+="$(awk 'NR > 1 && $1 - last > gap { gap = $1 - last } { last = $1 } END { printf "%.1f", gap }' "$work_dir/answers")"
@@ -179,23 +181,29 @@ wait_for_scans() {
 # Usage: clamav_logged <since> <text>
 clamav_logged() { [[ "$("${compose[@]}" logs --no-color --since "$1" clamav 2>&1)" == *"$2"* ]]; }
 
+# ClamAV writes this number only into its file, not into the log of the container.
+loaded_signatures() {
+  "${compose[@]}" exec -T clamav sed -n 's/.* Loaded \([0-9]*\) signatures.*/\1/p' /var/log/clamav/clamd.log | tail --lines=1
+}
+
 # Usage: signatures_loaded <since> <update or reload>. True after ClamAV has loaded all signatures. After
 # an update, only a load counts that came after the last downloaded file.
 signatures_loaded() {
-  local lines
+  local lines loaded
   lines="$("${compose[@]}" logs --no-color --since "$1" clamav 2>&1)"
   if [[ "$2" != reload && "$default" == false ]]; then
     [[ "$lines" != *"did not pass their test"* ]] || fail "The new signatures did not pass their test."
-    [[ "$lines" == *"ClamAV uses new signatures"*"There were no scans for"* ]]
-    return
+    [[ "$lines" == *"ClamAV uses new signatures"*"There were no scans for"* ]] || return 1
+    loaded="$(loaded_signatures)"
+  else
+    if [[ "$2" != reload ]]; then
+      [[ "$lines" == *"Clamd successfully notified"* ]] || return 1
+      lines="${lines##*Clamd successfully notified}"
+    fi
+    [[ "$lines" =~ correctly\ reloaded\ \(([0-9]+)\ signatures\) ]] || return 1
+    loaded="${BASH_REMATCH[1]}"
   fi
-  if [[ "$2" != reload ]]; then
-    [[ "$lines" == *"Clamd successfully notified"* ]] || return 1
-    lines="${lines##*Clamd successfully notified}"
-  fi
-  [[ "$lines" =~ correctly\ reloaded\ \(([0-9]+)\ signatures\) ]] || return 1
-  signatures="${signatures:-${BASH_REMATCH[1]}}"
-  [[ "${BASH_REMATCH[1]}" == "$signatures" ]] || fail "ClamAV loaded ${BASH_REMATCH[1]} instead of $signatures signatures."
+  [[ "$loaded" == "$signatures" ]] || fail "ClamAV loaded '$loaded' instead of $signatures signatures."
 }
 
 # Usage: measure <what> <command in the ClamAV container>. The command makes ClamAV load signatures.
@@ -271,6 +279,9 @@ fi
 log "Building and starting the stack. The first ClamAV start takes several minutes."
 start_current_stack
 use_mirror
+signatures="$(loaded_signatures)"
+[[ "$signatures" =~ ^[0-9]+$ ]] || fail "The number of signatures is unknown."
+log "ClamAV uses $signatures signatures."
 create_samples
 register_user alice
 login alice
@@ -282,12 +293,13 @@ if [[ "$default" == true ]]; then
   # shellcheck disable=SC2016
   update='kill -USR1 $(pidof freshclam)'
 else
-  update="pkill -xf 'sleep 86400'"
+  # Without the old lines, the number of signatures can only come from this update.
+  update=": > /var/log/clamav/clamd.log; pkill -xf 'sleep 86400'"
 fi
 for ((round = 1; round <= rounds; round++)); do
   log "Round $round of $rounds."
   login load
-  if [[ "$default" == true ]]; then measure reload 'clamdscan --reload'; fi
+  measure reload 'clamdscan --reload'
   measure daily "rm -f /var/lib/clamav/daily.c?d; $update"
   measure all "rm -f /var/lib/clamav/*.c?d; $update"
 done
@@ -305,6 +317,8 @@ awk -v maximum="$maximum_clamav_mib" '$3 > maximum { exit 1 }' "$work_dir/result
   || fail "ClamAV needed more than $maximum_clamav_mib MiB."
 awk -v maximum="$maximum_seconds_without_scans" '$7 > maximum { exit 1 }' "$work_dir/results" \
   || fail "There were no scans for more than $maximum_seconds_without_scans seconds."
+# ClamAV needs much more than that, so the measurement itself did not work then.
+awk '$3 < 100 || $7 < 1 { exit 1 }' "$work_dir/results" || fail "The memory or the time without scans was not measured."
 
 log "Checking the protection after the updates."
 upload alice infected.pdf
@@ -313,7 +327,6 @@ check_unavailable alice infected.pdf Infected
 { cat "$samples/image.png"; printf 'MSCF\0\0\0\0size\0\0\0\0file\0\0\0\0'; } > "$samples/incomplete.png"
 upload alice incomplete.png
 check_unavailable alice incomplete.png ScanFailed
-measure reload 'clamdscan --reload'
 
 log "Stopping ClamAV for lack of memory."
 container="$("${compose[@]}" ps --quiet clamav)"
