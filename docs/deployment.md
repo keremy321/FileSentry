@@ -278,8 +278,8 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
   they are missing. If `docker compose logs clamav` says `ClamAV does not start, because its official signatures are missing`, the
   download failed. The lines above it give the reason, often a server of ClamAV that limits downloads. ClamAV tries it again
   automatically. If the API was not started yet, run `docker compose up --detach` again as soon as ClamAV is healthy. If ClamAV
-  restarts again and again with `Malformed database`, and the lines above it name a file such as `main.cvd`, that file is damaged. Delete
-  it, and ClamAV downloads it again: `docker compose stop clamav`, then
+  restarts again and again with `Failed to start clamd`, and a line with `cli_loaddbdir: error` above it names a file such as
+  `main.cvd`, that file is damaged. Delete the file with that name, and ClamAV downloads it again: `docker compose stop clamav`, then
   `docker compose run --rm --no-deps --entrypoint rm clamav /var/lib/clamav/main.cvd`, then `docker compose start clamav`.
 
   This prints the version and date:

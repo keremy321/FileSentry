@@ -277,10 +277,11 @@ only in part. Compose therefore changes this:
   65,536. Objects inside compressed object streams count towards that limit too, but the signature does not see them.
 - These files alone are enough for ClamAV to start, and it would then call everything harmless. A download that the server refuses with
   `429` ends without an error, so the start script checks that the official `main` and `daily` signatures exist. Otherwise the container
-  ends, and Docker starts it again. The API has its own check: if ClamAV names no version of its signatures, the scan worker treats it
-  like a ClamAV that does not answer, and an `OK` is no result. Files then wait without using up an attempt. This is also the only
-  protection for another ClamAV installation, and it has two gaps: readiness stays `200`, and the API cannot see that only the `main`
-  signatures are missing, because ClamAV names just the version of the daily ones.
+  ends, and Docker starts it again. The API has its own check: if ClamAV answers that it has no daily
+  signatures, the scan worker treats it like a ClamAV that does not answer, and an `OK` is no result. Files then wait without using up an
+  attempt. This is also the only protection for another ClamAV installation, and it has three gaps. Readiness stays `200`. The API cannot
+  see that only the `main` signatures are missing, because ClamAV names just the version of the daily ones. And if ClamAV does not answer
+  the question for its version, or refuses it, an `OK` still counts, and the API only logs a warning.
 
 `MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
 script text. With 400 MB, a large script took about three times as long, more than the scan timeout.

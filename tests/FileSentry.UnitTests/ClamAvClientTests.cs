@@ -341,7 +341,7 @@ public sealed class ClamAvClientTests
 
         Assert.Equal(expected, await new ClamAvClient(Options.Create(CreateOptions(port))).PingAsync(default));
 
-        await serverTask;
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(30));
         listener.Stop();
     }
 

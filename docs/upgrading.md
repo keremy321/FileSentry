@@ -276,7 +276,8 @@ not change, and the volumes stay as they are.
 
 3. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell.
    Stop the old API first, because it does not understand the new reports of ClamAV and would delete such files as infected.
-   ClamAV starts again, which takes about a minute.
+   ClamAV starts again, which takes about a minute. With a published image, `COMPOSE_FILE` must also contain
+   `deploy/docker-compose.published.yml`.
 
    ```bash
    docker compose stop api
