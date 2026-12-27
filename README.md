@@ -222,8 +222,9 @@ contains both a Bearer header and `X-Api-Key`, the Bearer credential is authorit
 and an invalid JWT cannot fall back to the service key.
 
 The key is checked together with the service ID in PostgreSQL. While that is not possible, every request that needs
-the key gets `503` with `DATABASE_UNAVAILABLE`, whether the key is right or wrong. A wrong key gets `401` again as
-soon as the database answers. See [File access endpoints](#file-access-endpoints).
+the key gets `503` with `DATABASE_UNAVAILABLE`, whether the key is right or wrong. All requests with a wrong key share
+one check of the database, and its result is used for one second. So they can notice the start and the end of an outage
+a little later. See [File access endpoints](#file-access-endpoints).
 
 The migration service creates a reserved passwordless Identity row for the stable
 service ID. Rotating `FILESENTRY_SERVICE_API_KEY` and recreating the API preserves

@@ -1,4 +1,5 @@
 using System.Globalization;
+using FileSentry.Api.Infrastructure.Storage;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -8,6 +9,7 @@ namespace FileSentry.Api.Persistence;
 // authentication have their own answer in the controller.
 public sealed class DatabaseUnavailableMiddleware(
     RequestDelegate next,
+    RepeatedWarningFilter warningFilter,
     ILogger<DatabaseUnavailableMiddleware> logger)
 {
     public const string ErrorCode = "DATABASE_UNAVAILABLE";
@@ -24,7 +26,7 @@ public sealed class DatabaseUnavailableMiddleware(
             && !context.RequestAborted.IsCancellationRequested
             && !context.Response.HasStarted)
         {
-            await RejectAsync(context, exception, logger);
+            await RejectAsync(context, exception, warningFilter, logger);
         }
     }
 
@@ -40,10 +42,15 @@ public sealed class DatabaseUnavailableMiddleware(
         _ => false
     };
 
-    public static Task RejectAsync(HttpContext context, Exception exception, ILogger logger)
+    public static Task RejectAsync(
+        HttpContext context,
+        Exception exception,
+        RepeatedWarningFilter warningFilter,
+        ILogger logger)
     {
-        // The message of the exception can name the database host.
-        logger.LogError(
+        // Anyone can send many such requests. The message of the exception can name the database host.
+        logger.Log(
+            warningFilter.GetLevel("database-unavailable", LogLevel.Error, LogLevel.Debug),
             "A request was rejected because the database is not available ({ExceptionType}). ErrorCode={ErrorCode} CorrelationId={CorrelationId}",
             exception.GetType().Name,
             ErrorCode,
