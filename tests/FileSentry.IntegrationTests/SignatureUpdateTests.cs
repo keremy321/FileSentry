@@ -322,6 +322,63 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
         Assert.DoesNotContain("freshclam_first", await ReadLogAsync(defaultContainer), StringComparison.Ordinal);
     }
 
+    // After a stop while the new files were put in place, somebody can use the default deployment for some time.
+    [Fact]
+    public async Task InterruptedUpdate_DoesNotReplaceNewerSignatures()
+    {
+        await using IContainer container = CreateContainer(
+            SmallSet
+            + """
+                . /sets/functions
+                mkdir /var/lib/clamav/filesentry.tested
+                cp /real/bytecode.cvd /var/lib/clamav/filesentry.tested/main.cvd
+                cp /real/bytecode.cvd /var/lib/clamav/filesentry.tested/daily.cvd
+                change_version /var/lib/clamav/filesentry.tested/daily.cvd 19
+
+            """ + FakeFreshclam);
+        await container.StartAsync();
+        await AssertScansAsync(container);
+
+        Assert.Equal("same", await RunAsync(container, "cmp /real/bytecode.cvd /var/lib/clamav/daily.cvd && echo same"));
+        Assert.DoesNotContain("filesentry.tested", await RunAsync(container, "ls /var/lib/clamav"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("08")]
+    [InlineData("51")]
+    [InlineData("daily")]
+    public async Task InvalidNumberOfChecks_EndsTheContainer(string checks)
+    {
+        await using IContainer container = CreateContainer(
+            SmallSet + FakeFreshclam,
+            configure: builder => builder.WithEnvironment("FRESHCLAM_CHECKS", checks));
+        await container.StartAsync();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        Assert.Equal(1, await container.GetExitCodeAsync(timeout.Token));
+        string log = await ReadLogAsync(container);
+        Assert.Contains("ClamAV ends: FRESHCLAM_CHECKS must be a number from 1 to 50.", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("up-to-date", log, StringComparison.Ordinal);
+    }
+
+    // The servers of ClamAV would block somebody who asks again and again.
+    [Fact]
+    public async Task FailedPause_LeadsToNoMoreUpdates()
+    {
+        await using IContainer container = CreateContainer(
+            SmallSet + FakeFreshclam,
+            configure: builder => builder.WithEnvironment("FRESHCLAM_CHECKS", "50"));
+        await container.StartAsync();
+        await WaitForPortAsync(container);
+        await RunAsync(container, "until pgrep -xf 'sleep 1728'; do sleep 0.1; done; pkill -9 -xf 'sleep 1728'");
+        await WaitForLogAsync(container, "The pause failed. ClamAV scans, but gets no new signatures until it is restarted.");
+        await Task.Delay(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, Regex.Count(await ReadLogAsync(container), "main.cvd database is up-to-date"));
+        await AssertScansAsync(container);
+    }
+
     [Fact]
     public async Task FilesWaitDuringTheUpdate_AndRunningScansEndFirst()
     {
@@ -388,7 +445,7 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
     {
         const string prepare =
             """
-            mkdir -p /sets/old /sets/new /sets/interrupted
+            mkdir -p /sets/old /sets/new /sets/broken /sets/interrupted
             cp /real/bytecode.cvd /sets/old/main.cvd
             cp /real/bytecode.cvd /sets/old/daily.cvd
             echo '44d88612fea8a8f36de82e1278abb02f:68:Eicar-Small' > /sets/old/eicar.hdb
@@ -399,6 +456,8 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
             cp /real/bytecode.cvd /sets/new/main.cvd
             cp /real/bytecode.cvd /sets/new/daily.cld
             cp /real/bytecode.cvd /sets/new/bytecode.cvd
+            cp /real/bytecode.cvd /sets/broken/main.cvd
+            { head -c 100 /real/bytecode.cvd | sed 's/:[0-9]*:/:90001:/'; tail -c +101 /real/bytecode.cvd; } > /sets/broken/daily.cvd
             cp -a /sets/old/. /sets/interrupted/
             cp -a /sets/new /sets/interrupted/filesentry.tested
             mkdir /sets/interrupted/filesentry.next
@@ -414,6 +473,7 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
         await Task.WhenAll(
             RunStepsAsync("old", "power-loss"),
             RunStepsAsync("old", "error"),
+            RunStepsAsync("broken", "error"),
             RunStepsAsync("interrupted", "power-loss"));
 
         async Task RunStepsAsync(string first, string disturbance)
@@ -428,8 +488,9 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
             Assert.True(exitCode == 0, log);
             Match passed = Regex.Match(log, "PASSED: ([0-9]+) steps. After ([0-9]+) of them");
             // Some steps are before the switch, and some after it.
-            Assert.InRange(int.Parse(passed.Groups[1].Value, CultureInfo.InvariantCulture), 30, 60);
-            Assert.InRange(int.Parse(passed.Groups[2].Value, CultureInfo.InvariantCulture), 10, 60);
+            Assert.InRange(int.Parse(passed.Groups[1].Value, CultureInfo.InvariantCulture), 30, 90);
+            int updated = int.Parse(passed.Groups[2].Value, CultureInfo.InvariantCulture);
+            Assert.InRange(updated, first == "broken" ? 0 : 10, first == "broken" ? 0 : 90);
         }
     }
 

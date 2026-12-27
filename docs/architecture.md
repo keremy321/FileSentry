@@ -297,7 +297,10 @@ neither `freshclam`, nor `clamscan`, nor a second ClamAV tests the new set while
 - ClamAV opens its port as soon as it has loaded any signatures, before anyone could test them. So it listens only on
   a local socket, and port 3310 belongs to `nc`, which starts after the test and ends before the next stop. While the
   port is closed, the API [waits](#waiting-for-clamav). `nc` accepts connections more slowly than ClamAV: from 3
-  at the same instant, some wait a second, and of 8, a few get no answer. The API scans one file at a time.
+  at the same instant, some wait a second, and of 8, a few get no answer. The API scans one file at a time, but every
+  request to `/health/ready` also opens a connection, and it needs no login. In a test with very many of them, single
+  scans lost an attempt. That never means "clean", but a file that loses all attempts becomes `ScanFailed`. So
+  `/health/ready` must not be reachable from outside, as the [checklist](deployment.md#checklist) says.
 - Before the test, the versions are written to `filesentry.failed`, and the file is removed after the update. So a set
   that stops the whole container is not tried again either.
 - After the test, one rename from `filesentry.next` to `filesentry.tested` makes the new set valid. Then its files

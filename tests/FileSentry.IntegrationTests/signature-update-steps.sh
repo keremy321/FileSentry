@@ -4,16 +4,20 @@
 # SignatureUpdateTests runs this in a container of the ClamAV image, with small sets of signatures:
 #   /sets/old          before the update
 #   /sets/new          what the update downloads: daily with the other file extension, and bytecode in addition
+#   /sets/broken       a download that ClamAV cannot load
 #   /sets/interrupted  "old" with "new" next to it, after a stop while the new files were put in place
 #   /sets/malware      a file that ClamAV must find with every set
 #
-# Usage: signature-update-steps.sh <old or interrupted> <power-loss or error> <script>
+# Usage: signature-update-steps.sh <old, broken, or interrupted> <power-loss or error> <script>
+#   broken      like "old", but the update downloads the broken set. The old files must stay as they are.
 #   power-loss  kills all processes before the step. Everything that was not flushed to the disk is then empty.
 #   error       the step does nothing and fails, like with a full disk.
 set -eu
 first="$1" disturbance="$2" script="$3"
 signatures=/var/lib/clamav
-export disturbance
+download=/sets/new allowed=/sets/new
+if [ "$first" = broken ]; then first=old download=/sets/broken allowed=/sets/old; fi
+export disturbance download
 
 fail() {
   echo "FAILED after a disturbance at step $step, '$(cat /run/disturbed)': $1"
@@ -22,7 +26,7 @@ fail() {
   exit 1
 }
 
-# Each of these commands is one step. They are all that changes files or starts something.
+# Each of these commands is one step: all that change files or start something, and others whose result matters.
 mkdir /steps
 cat > /steps/step << 'STEP'
 #!/bin/sh
@@ -44,9 +48,8 @@ case "$name" in
   freshclam)
     for argument in "$@"; do case "$argument" in --datadir=*) next="${argument#*=}" ;; esac; done
     if [ -e /run/download ]; then
-      cp /sets/new/bytecode.cvd "$next/bytecode.cvd"
-      cp /sets/new/daily.cld "$next/daily.cld"
       rm "$next/daily.cvd"
+      cp "$download"/* "$next/"
     fi
     echo 'main.cvd database is up-to-date (version: 1)'
     echo 'daily.cld updated (version: 1)'
@@ -60,7 +63,7 @@ case "$name" in
 esac
 STEP
 chmod 755 /steps/step
-for command in install cp ln mv rm sync clamd freshclam sleep; do ln -s step "/steps/$command"; done
+for command in install cp ln mv rm sync clamd freshclam sleep cmp od readlink sed; do ln -s step "/steps/$command"; done
 
 # Starts the script, and waits until it waits for the next update or ends.
 start() {
@@ -89,7 +92,7 @@ check_set() {
   [ -e "$signatures/main.cvd" ] || fail 'main is missing.'
   [ -e "$signatures/daily.cvd" ] || [ -e "$signatures/daily.cld" ] || fail 'daily is missing.'
   for file in "$signatures"/*.c[vl]d "$signatures"/filesentry.?db; do
-    cmp -s "$file" "/sets/old/${file##*/}" || cmp -s "$file" "/sets/new/${file##*/}" || fail "${file##*/} is damaged."
+    cmp -s "$file" "/sets/old/${file##*/}" || cmp -s "$file" "$allowed/${file##*/}" || fail "${file##*/} is damaged."
   done
 }
 
@@ -131,5 +134,9 @@ done
 finds_malware || fail 'ClamAV does not scan.'
 stop
 check_set
-[ -e "$signatures/daily.cld" ] || fail 'the update without a disturbance did not work.'
+if [ "$download" = /sets/broken ]; then
+  grep -q 'did not pass their test' /run/log || fail 'the broken signatures were not tested.'
+else
+  [ -e "$signatures/daily.cld" ] || fail 'the update without a disturbance did not work.'
+fi
 echo "PASSED: $((step - 1)) steps. After $updated of them ClamAV had the new signatures."

@@ -137,13 +137,14 @@ start_memory_samples() {
   background_pid=$!
 }
 
-# Asks ClamAV all the time whether it answers, in the same way as the API, and writes the time of each answer.
+# Asks ClamAV all the time whether it answers, in the same way as the API, and writes the time of each answer. The
+# first and the last line are the start and the end, so that an outage at the end counts too.
 start_answer_samples() {
   # shellcheck disable=SC2016
-  "${compose[@]}" exec -T clamav sh -c 'rm -f /tmp/enough; until [ -e /tmp/enough ]; do
+  "${compose[@]}" exec -T clamav sh -c 'rm -f /tmp/enough; cut -d " " -f 1 /proc/uptime; until [ -e /tmp/enough ]; do
     if [ "$(echo PING | nc -w 1 127.0.0.1 3310 2> /dev/null)" = PONG ]; then cut -d " " -f 1 /proc/uptime; fi
     sleep 0.1
-  done' > "$work_dir/answers" &
+  done; cut -d " " -f 1 /proc/uptime' > "$work_dir/answers" &
   answers_pid=$!
 }
 
@@ -180,6 +181,8 @@ wait_for_scans() {
 
 # Usage: clamav_logged <since> <text>
 clamav_logged() { [[ "$("${compose[@]}" logs --no-color --since "$1" clamav 2>&1)" == *"$2"* ]]; }
+
+clamav_answers() { [[ "$("${compose[@]}" exec -T clamav sh -c 'echo PING | nc -w 1 127.0.0.1 3310' 2> /dev/null)" == PONG ]]; }
 
 # ClamAV writes this number only into its file, not into the log of the container.
 loaded_signatures() {
@@ -218,6 +221,7 @@ measure() {
   "${compose[@]}" exec -T clamav sh -c "$command" > /dev/null
   wait_for 600 "ClamAV did not load the signatures." signatures_loaded "$since" "$what"
   start=$((SECONDS - start))
+  wait_for 120 "ClamAV does not answer after it has loaded the signatures." clamav_answers
   sleep 10
   stop_samples "$what" "$start"
   if [[ "$what" != reload && "$default" == true ]]; then

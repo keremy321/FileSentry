@@ -518,8 +518,9 @@ one set. Signatures, limits, and checks stay the same. An update, normally once 
 
 1. The new signatures are downloaded into a second directory. ClamAV continues to scan.
 2. ClamAV lets a running scan end, stops, and starts with the new signatures. **No file is scanned during that time.**
-   In our measurements this took 14 to 15 seconds, and it takes longer on a slow server. Files wait and use up no
-   attempt, and `/health/ready` can return `503`. Uploads and downloads continue.
+   In our [measurements](performance.md#low-resource-profile) this took 14 to 15 seconds, and it takes longer on a slow
+   server. The API then notices up to 15 seconds later that ClamAV is back, so files can wait that much longer. They
+   use up no attempt, and `/health/ready` can return `503`. Uploads and downloads continue.
 3. The new ClamAV must find the EICAR test text and accept a harmless text. Only then can the API reach it.
 4. If anything fails, ClamAV starts with the old signatures again. The versions that failed are remembered, also after
    a restart, and are not tried again until there are newer ones.
@@ -532,12 +533,15 @@ This is what you see in `docker compose logs clamav`:
 | `The update of the signatures failed. ClamAV keeps the ones it has.` | The download failed or was not complete, or the disk is full. The lines above give the reason. The next try is on the next day. ClamAV did not stop. |
 | `These new signatures did not pass their test, so ClamAV starts with the old ones again: ...` | The lines above say why ClamAV could not use them. Nothing to do, unless the age of the signatures [becomes a problem](#health-checks-and-monitoring). |
 | `The new signatures did not pass their test before. ClamAV waits for newer ones.` | The same versions as in the message above. This also happens if the container was stopped during the test. To try them again, delete `/var/lib/clamav/filesentry.failed` in the container and restart it. |
-| `ClamAV ends: ...` | ClamAV has no signatures that work, or one of its processes stopped. Docker starts the container again, and files wait. If this repeats, follow [the instructions for damaged signatures](#health-checks-and-monitoring). |
+| `The pause failed. ClamAV scans, but gets no new signatures until it is restarted.` | Should never happen. Run `docker compose restart clamav`. |
+| `ClamAV ends: ...` | ClamAV has no signatures that work, one of its processes stopped, or a setting is wrong. The message says which. Docker starts the container again, and files wait. If this repeats, follow [the instructions for damaged signatures](#health-checks-and-monitoring). |
 
-- The volume needs room for a second set, about 250 MB more, for a short time.
+- For a short time, the volume needs room for a second set, up to about 340 MB more. This number is calculated, not
+  measured: after an update that downloads only the changes, the daily file is not compressed and has about 83 MB.
 - To look for new signatures at once, run `docker compose restart clamav`. Do not run `freshclam` in the container
   yourself: it would load a second set into memory.
-- `FRESHCLAM_CHECKS` in the environment of `clamav` sets how often per day ClamAV looks for new signatures.
+- `FRESHCLAM_CHECKS` in the environment of `clamav` sets how often per day ClamAV looks for new signatures, from 1
+  to 50. The default is 1. With any other value, ClamAV does not start.
 
 The file sets no memory limits. A limit that is too low would stop ClamAV. To go back, remove the file from
 `COMPOSE_FILE` and run the command again. The signatures stay, and nothing has to be downloaded.

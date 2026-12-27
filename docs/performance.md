@@ -463,8 +463,9 @@ So read the whole report, also the rows without a budget, and compare several ru
 a small difference.
 
 - The numbers are only valid for comparisons on one machine. Never compare two reports from different machines.
-- Loading an update is measured with `clamdscan --reload`. A real update also tests the new signatures in a separate
-  process before that, which needs memory too. The test of the [low-resource profile](#low-resource-profile) measures this.
+- Loading an update is measured with `clamdscan --reload`. In the default deployment, a real update also tests the new
+  signatures in a separate process before that, which needs memory too. `scripts/test-low-resource.sh --default`
+  [measures this](#low-resource-profile).
 - Random files are the simplest case for ClamAV. Large documents and archives with much content need more time.
 - There are only a few thousand files, and the database is almost empty. `scripts/benchmark-large.sh` measures
   [large installations](deployment.md#large-installations).
