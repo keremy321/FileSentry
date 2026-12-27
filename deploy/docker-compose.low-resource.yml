@@ -46,6 +46,10 @@ services:
           done
         }
 
+        has_official_signatures() {
+          for name in main daily; do versions "$$1" | grep -q "^$$name [0-9][0-9]*$$" || return 1; done
+        }
+
         # The highest one, because after a stop there can be two files with different extensions.
         daily_version() { versions "$$1" | sed -n 's/^daily //p' | sort -n | tail -n 1; }
 
@@ -53,7 +57,7 @@ services:
 
         # Starts ClamAV with the set in a directory and tests it. The API cannot reach this ClamAV yet.
         start() {
-          for name in main daily; do versions "$$1" | grep -q "^$$name [0-9]" || return 1; done
+          has_official_signatures "$$1" || return 1
           for name in cdb ldb; do cmp "$$current/filesentry.$$name" "$$1/filesentry.$$name" || return 1; done
           # With an old link, the test would be about another set.
           ln -sfn "$$1" /tmp/signatures && [ "$$(readlink /tmp/signatures)" = "$$1" ] || return 1
@@ -163,8 +167,10 @@ services:
         esac
         rm -rf "$$next" "$$temporary" "$$current"/tmp.*
         if [ -d "$$tested" ]; then
-          # Without this file, the default deployment can have updated the current set in the meantime.
-          if [ "$$(daily_version "$$tested")" -lt "$$(daily_version "$$current")" ]; then
+          # Without this file, the default deployment can have updated the current set in the meantime. A tested set
+          # always has both official files, so another one is damaged. If only the current set is damaged, it is replaced.
+          if ! has_official_signatures "$$tested" \
+            || [ "$$(daily_version "$$tested")" -lt "$$(daily_version "$$current")" ]; then
             mv "$$tested" "$$next"
             rm -rf "$$next"
           else

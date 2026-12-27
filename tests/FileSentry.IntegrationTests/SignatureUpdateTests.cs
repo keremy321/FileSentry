@@ -322,24 +322,37 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
         Assert.DoesNotContain("freshclam_first", await ReadLogAsync(defaultContainer), StringComparison.Ordinal);
     }
 
-    // After a stop while the new files were put in place, somebody can use the default deployment for some time.
-    [Fact]
-    public async Task InterruptedUpdate_DoesNotReplaceNewerSignatures()
+    // After a stop while the new files were put in place, somebody can use the default deployment for some time. Files
+    // can also be damaged. In all cases, the good files are the ones in use afterwards.
+    [Theory]
+    [InlineData("change_version $tested/daily.cvd 19")]
+    [InlineData("change_version $tested/daily.cvd unreadable")]
+    [InlineData("change_version $tested/main.cvd 19; rm $tested/daily.cvd")]
+    [InlineData("rm $tested/main.cvd")]
+    [InlineData(": > $tested/main.cvd")]
+    [InlineData("rm $tested/*")]
+    [InlineData("echo broken > /var/lib/clamav/daily.cvd")]
+    public async Task InterruptedUpdate_DoesNotReplaceNewerSignatures(string damage)
     {
         await using IContainer container = CreateContainer(
             SmallSet
-            + """
+            + $"""
                 . /sets/functions
-                mkdir /var/lib/clamav/filesentry.tested
-                cp /real/bytecode.cvd /var/lib/clamav/filesentry.tested/main.cvd
-                cp /real/bytecode.cvd /var/lib/clamav/filesentry.tested/daily.cvd
-                change_version /var/lib/clamav/filesentry.tested/daily.cvd 19
+                tested=/var/lib/clamav/filesentry.tested
+                mkdir $tested
+                cp /real/bytecode.cvd $tested/main.cvd
+                cp /real/bytecode.cvd $tested/daily.cvd
+                {damage}
 
             """ + FakeFreshclam);
         await container.StartAsync();
         await AssertScansAsync(container);
 
-        Assert.Equal("same", await RunAsync(container, "cmp /real/bytecode.cvd /var/lib/clamav/daily.cvd && echo same"));
+        foreach (string file in new[] { "main.cvd", "daily.cvd" })
+        {
+            Assert.Equal("same", await RunAsync(container, $"cmp /real/bytecode.cvd /var/lib/clamav/{file} && echo same"));
+        }
+
         Assert.DoesNotContain("filesentry.tested", await RunAsync(container, "ls /var/lib/clamav"), StringComparison.Ordinal);
     }
 
