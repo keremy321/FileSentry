@@ -2,6 +2,7 @@ using System.Net;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Volumes;
 
 namespace FileSentry.IntegrationTests;
 
@@ -14,12 +15,19 @@ public sealed class ClamAvContainerCollection : ICollectionFixture<ClamAvContain
 public sealed class ClamAvContainerFixture : IAsyncLifetime
 {
     private const int ClamAvPort = 3310;
+    private const string SignatureDirectory = "/var/lib/clamav";
+
+    // Other containers of the tests use the signatures too, so they are downloaded only once.
+    private static readonly IVolume Signatures = new VolumeBuilder().Build();
 
     private readonly IContainer _container = new ContainerBuilder(TestContainerImages.ClamAv)
         .WithImagePullPolicy(TestContainerImages.PullPolicy)
         .WithEnvironment("CLAMD_STARTUP_TIMEOUT", "180")
         // A reload then blocks every answer, which the test of a blocking reload needs.
         .WithEnvironment("CLAMD_CONF_ConcurrentDatabaseReload", "no")
+        .WithEnvironment(ReadLimitsOfDefaultDeployment())
+        .WithEntrypoint(ReadEntrypointOfDefaultDeployment())
+        .WithVolumeMount(Signatures, SignatureDirectory)
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
         .WithWaitStrategy(Wait.ForUnixContainer()
@@ -44,7 +52,57 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
 
     public Task InitializeAsync() => _container.StartAsync();
 
-    public Task DisposeAsync() => _container.DisposeAsync().AsTask();
+    public async Task DisposeAsync()
+    {
+        await _container.DisposeAsync();
+        await Signatures.DisposeAsync();
+    }
+
+    // Runs one command in the ClamAV service of the Compose file.
+    public static ContainerBuilder CreateContainer(bool withSignatures, params string[] command)
+    {
+        ContainerBuilder builder = new ContainerBuilder(TestContainerImages.ClamAv)
+            .WithImagePullPolicy(TestContainerImages.PullPolicy)
+            .WithEntrypoint(ReadEntrypointOfDefaultDeployment())
+            .WithCommand(command);
+        return withSignatures ? builder.WithVolumeMount(Signatures, SignatureDirectory) : builder;
+    }
+
+    // The tests of the limits are about the settings that are delivered, so they come from that file.
+    private static Dictionary<string, string> ReadLimitsOfDefaultDeployment() =>
+        ReadComposeFile()
+            .Select(line => line.Split(':', 2, StringSplitOptions.TrimEntries))
+            .Where(parts => parts.Length == 2 && parts[0].StartsWith("CLAMD_CONF_", StringComparison.Ordinal))
+            .ToDictionary(parts => parts[0], parts => parts[1].Trim('"'));
+
+    // The start script is the only block of text in the file. It ends at the first line that is indented less, which
+    // must be its name. Without a name, a command such as "clamscan" would be lost.
+    public static string[] ReadEntrypointOfDefaultDeployment()
+    {
+        string[] rest = ReadComposeFile().SkipWhile(line => line != "      - |").Skip(1).ToArray();
+        string[] script = rest
+            .TakeWhile(line => line.StartsWith("        ", StringComparison.Ordinal))
+            .Select(line => line.Trim().Replace("$$", "$", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Equal("exec /init \"$@\"", script[^1]);
+        Assert.StartsWith("      - clamav ", rest[script.Length], StringComparison.Ordinal);
+        return ["/bin/sh", "-ec", string.Join('\n', script), "clamav"];
+    }
+
+    private static IEnumerable<string> ReadComposeFile() => ReadRepositoryFile("deploy", "docker-compose.yml");
+
+    public static IEnumerable<string> ReadRepositoryFile(params string[] path)
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "FileSentry.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        return File.ReadLines(Path.Combine([directory.FullName, .. path]));
+    }
 
     // clamd has no authentication, and Testcontainers publishes ports on all interfaces.
     private static void BindPortsToLoopback(CreateContainerParameters parameters)

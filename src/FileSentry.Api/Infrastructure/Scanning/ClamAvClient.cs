@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using FileSentry.Api.Domain.Scanning;
@@ -14,17 +15,23 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
     private const int MaximumVersionLength = 256;
     private const int MaximumPingLength = 64;
 
+    // ClamAV reports a file that exceeds one of its limits, such as the unpacked size, like a detection
+    // with this name. It found nothing, but it did not scan everything either.
+    private const string LimitReportPrefix = "Heuristics.Limits.Exceeded";
+
     private static readonly byte[] InStreamCommand = Encoding.ASCII.GetBytes("zINSTREAM\0");
     private static readonly byte[] VersionCommand = Encoding.ASCII.GetBytes("zVERSION\0");
     private static readonly byte[] PingCommand = Encoding.ASCII.GetBytes("zPING\0");
 
+    // True if ClamAV answers and does not say that it has no signatures.
     public async Task<bool> PingAsync(CancellationToken cancellationToken)
     {
         string? response = await TrySendCommandAsync(
             PingCommand,
             MaximumPingLength,
             cancellationToken);
-        return string.Equals(response, "PONG", StringComparison.Ordinal);
+        return string.Equals(response, "PONG", StringComparison.Ordinal)
+            && !ReportsMissingSignatures(await GetVersionAsync(cancellationToken));
     }
 
     // The answer to VERSION as ClamAV sent it, or null if no complete one arrives in time. It is not
@@ -51,12 +58,29 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
             VersionCommand,
             MaximumVersionLength,
             cancellationToken);
+        if (result.Result == ScanAttemptResult.Clean && ReportsMissingSignatures(version))
+        {
+            // The scan proves nothing, and the file is not the cause. So it waits, like during an outage.
+            return ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable);
+        }
+
         return result with
         {
             ScannerVersion = string.IsNullOrWhiteSpace(version)
                 ? null
                 : SanitizeMetadata(version, MaximumVersionLength)
         };
+    }
+
+    // Without its daily signatures ClamAV answers only "ClamAV 1.4.7", and also calls malware harmless.
+    private static bool ReportsMissingSignatures(string? version)
+    {
+        string[] parts = version?.Split('/') ?? [];
+        return parts.Length != 0
+            && parts[0].StartsWith("ClamAV ", StringComparison.Ordinal)
+            && !(parts.Length > 1
+                && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int signatures)
+                && signatures > 0);
     }
 
     private async Task<ClamAvScanResult> ScanCoreAsync(
@@ -223,6 +247,13 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
         {
             string detectionName = response[
                 prefix.Length..^foundSuffix.Length];
+            if (detectionName.StartsWith(LimitReportPrefix, StringComparison.Ordinal))
+            {
+                return ClamAvScanResult.Failed(
+                    ScanFailureCode.ScannerSizeLimit,
+                    isRetryable: false);
+            }
+
             if (!string.IsNullOrWhiteSpace(detectionName))
             {
                 return ClamAvScanResult.Infected(

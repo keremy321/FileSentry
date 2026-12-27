@@ -257,6 +257,39 @@ Readiness uses `PING`; scans use `INSTREAM`. The application sends file bytes ra
 than filesystem paths, and the scanner has no access to FileSentry storage. Compose
 does not publish the unencrypted/unauthenticated ClamAV TCP port to the host.
 
+ClamAV unpacks documents and archives only up to its limits, and by default answers `OK` for a file that it scanned
+only in part. Compose therefore changes this:
+
+- `AlertExceedsMax yes`: ClamAV reports such a file as `Heuristics.Limits.Exceeded...`. The API stores this as
+  `ScanFailed` with the reason `ScannerSizeLimit`, without a retry. It is neither `Clean` nor `Infected`.
+- `MaxFileSize`, `PCREMaxFileSize`, and `MaxHTMLNormalize` are 400 MB, and `MaxScanSize` is up to 1 MB smaller. ClamAV reports
+  only what exceeds `MaxScanSize`, so it must not be larger than the others. Above `MaxFileSize` it cuts a part of an archive, above `PCREMaxFileSize` it ends the check of a part
+  early, and above `MaxHTMLNormalize` it does not look into a web page. ClamAV counts the content of a DOCX twice, so the limit for it
+  is about 200 MB.
+- `MaxScanSize` is different after every start of the container. Some parsers of ClamAV stop without a report if the content fills this limit
+  exactly, and only then. This stops files that were prepared in advance. A user can still find out the limit with a few dozen
+  test uploads, because every result narrows it down, until the next start.
+- Own signatures in `filesentry.cdb` and `filesentry.ldb`, which the container writes next to the signatures of ClamAV when it starts.
+  They report CAB, CHM, 7z, EGG, and ISO files inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV can cut these
+  without a report, and the settings do not prevent that. It then even remembers a cut archive as harmless. The first file covers
+  archives that ClamAV opens, the second one also archives that it cannot open or does not reach. If ClamAV finds something in the
+  archive, that result wins. One more signature reports PDF files with more than 65,000 objects written directly in the file, because ClamAV reads at most
+  65,536. Objects inside compressed object streams count towards that limit too, but the signature does not see them.
+- These files alone are enough for ClamAV to start, and it would then call everything harmless. A download that the server refuses with
+  `429` ends without an error, so the start script checks that the official `main` and `daily` signatures exist. Otherwise the container
+  ends, and Docker starts it again. The API has its own check: if ClamAV answers that it has no daily
+  signatures, the scan worker treats it like a ClamAV that does not answer, and an `OK` is no result. Files then wait without using up an
+  attempt. This is also the only protection for another ClamAV installation, and it has three gaps. Readiness stays `200`. The API cannot
+  see that only the `main` signatures are missing, because ClamAV names just the version of the daily ones. And if ClamAV does not answer
+  the question for its version, or refuses it, an `OK` still counts, and the API only logs a warning.
+
+`MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
+script text. With 400 MB, a large script took about three times as long, more than the scan timeout.
+
+The number of files in an archive (10,000) and the depth (17) keep the values of ClamAV and are reported too. The API
+cannot see these settings, so another ClamAV needs the same ones and the same signatures. `IncompleteScanTests` reads them from the
+Compose file and checks them with a real ClamAV. The [threat model](threat-model.md) lists what remains.
+
 ## Durable state model
 
 ```mermaid

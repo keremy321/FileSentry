@@ -71,6 +71,57 @@ services:
     image: clamav/clamav:1.4.7_base@sha256:6a9f4d117ac4a9714276effa0ef72e9569c70960c3c97a290d891832f02685c7
     environment:
       CLAMD_STARTUP_TIMEOUT: 180
+      # ClamAV unpacks documents only up to its limits. By default it then answers "OK", although it did not
+      # scan everything. With these settings it reports such a file, and the API never releases it.
+      # ClamAV does not report content that exceeds only one of these three sizes. So MaxScanSize, which the
+      # start script sets, must not be larger than any of them.
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_MaxFileSize: 400M
+      CLAMD_CONF_PCREMaxFileSize: 400M
+      CLAMD_CONF_MaxHTMLNormalize: 400M
+    # ClamAV can cut the content of CAB, CHM, 7z, EGG, and ISO files without a report, and the settings do not
+    # prevent it. These signatures report uploads that contain one: the first file finds archives that ClamAV
+    # opens, the second one finds the first bytes of an archive, and PDF files with more objects than ClamAV
+    # reads. ClamAV loads them together with its own.
+    # ClamAV also does not always report content that fills MaxScanSize exactly. So this limit is up to 1 MB
+    # below 400 MB, and different after every start. This stops files that were prepared in advance.
+    # Our signatures are enough for ClamAV to start, and a failed download does not always end with an error.
+    # Without its official signatures, ClamAV would then call every file harmless. So the script loads them first,
+    # in the same way as the image does it, and ends if they are missing. Docker then starts the container again.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        has_signatures() {
+          for name in main daily; do
+            [ -s "/var/lib/clamav/$$name.cvd" ] || [ -s "/var/lib/clamav/$$name.cld" ] || return 1
+          done
+        }
+        if ! has_signatures; then
+          /bin/sh /init true # applies the settings from the environment
+          sed -e '/^TestDatabases /d' -e '/^NotifyClamd /d' -e '$$ a\TestDatabases no' /etc/clamav/freshclam.conf > /tmp/freshclam_first.conf
+          freshclam --foreground --stdout --config-file=/tmp/freshclam_first.conf || true
+          has_signatures || { echo 'ClamAV does not start, because its official signatures are missing.' >&2; exit 1; }
+        fi
+        printf '%s\n' \
+          'Heuristics.Limits.Exceeded.Cab:CL_TYPE_MSCAB:*:*:*:*:*:*:*:*' \
+          'Heuristics.Limits.Exceeded.Chm:CL_TYPE_MSCHM:*:*:*:*:*:*:*:*' \
+          'Heuristics.Limits.Exceeded.SevenZip:CL_TYPE_7Z:*:*:*:*:*:*:*:*' \
+          'Heuristics.Limits.Exceeded.Iso:CL_TYPE_ISO9660:*:*:*:*:*:*:*:*' \
+          > /var/lib/clamav/filesentry.cdb
+        printf '%s\n' \
+          'Heuristics.Limits.Exceeded.Cab;Engine:81-255,Target:0;0;4d53434600000000{4}00000000{4}00000000' \
+          'Heuristics.Limits.Exceeded.Chm;Engine:81-255,Target:0;0;4954534603000000' \
+          'Heuristics.Limits.Exceeded.SevenZip;Engine:81-255,Target:0;0;377abcaf271c00' \
+          'Heuristics.Limits.Exceeded.Egg;Engine:81-255,Target:0;0;454747410001{4}00000000' \
+          'Heuristics.Limits.Exceeded.PdfObjects;Engine:81-255,Target:0;0>65000;(00|09|0a|0c|0d|20)6f626a' \
+          > /var/lib/clamav/filesentry.ldb
+        # A restarted container still has the line of the last start, and ClamAV would use that one.
+        sed -i '/^MaxScanSize /d' /etc/clamav/clamd.conf
+        random="$$(od -An -N3 -tu4 /dev/urandom)"
+        export CLAMD_CONF_MaxScanSize="$$((400 * 1024 * 1024 - 1 - random % (1024 * 1024)))"
+        exec /init "$$@"
+      - clamav # the name of the script; a command comes after it
     volumes:
       - clamav-signatures:/var/lib/clamav
     restart: unless-stopped

@@ -197,6 +197,8 @@ check_storage_maintenance
 # --- docs/upgrading.md: roll back --------------------------------------------------------------
 
 log "Rolling back to $old_version from the backup."
+"${compose[@]}" stop api > /dev/null 2>&1
+"${compose[@]}" exec -T clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
 "${compose[@]}" down > /dev/null 2>&1
 git -C "$checkout" checkout --quiet --detach "$old_version"
 rm --recursive "$checkout/data"
