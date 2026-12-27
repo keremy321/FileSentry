@@ -170,7 +170,9 @@ services:
           # Without this file, the default deployment can have updated the current set in the meantime. A tested set
           # always has both official files, so another one is damaged. If only the current set is damaged, it is replaced.
           if ! has_official_signatures "$$tested" \
-            || [ "$$(daily_version "$$tested")" -lt "$$(daily_version "$$current")" ]; then
+            || { has_official_signatures "$$current" \
+              && [ "$$(daily_version "$$tested")" -lt "$$(daily_version "$$current")" ]; }; then
+            rm -f "$$failed"
             mv "$$tested" "$$next"
             rm -rf "$$next"
           else

@@ -332,6 +332,7 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
     [InlineData(": > $tested/main.cvd")]
     [InlineData("rm $tested/*")]
     [InlineData("echo broken > /var/lib/clamav/daily.cvd")]
+    [InlineData("change_version /var/lib/clamav/main.cvd unreadable; change_version /var/lib/clamav/daily.cvd 90001")]
     public async Task InterruptedUpdate_DoesNotReplaceNewerSignatures(string damage)
     {
         await using IContainer container = CreateContainer(
@@ -354,6 +355,33 @@ public sealed class SignatureUpdateTests(AuthenticationApiFactory factory) : ICl
         }
 
         Assert.DoesNotContain("filesentry.tested", await RunAsync(container, "ls /var/lib/clamav"), StringComparison.Ordinal);
+    }
+
+    // An interrupted update also leaves the record of its versions, although they passed their test.
+    [Fact]
+    public async Task IgnoredInterruptedUpdate_DoesNotCountAsFailed()
+    {
+        await using IContainer container = CreateContainer(
+            SmallSet
+            + """
+                . /sets/functions
+                tested=/var/lib/clamav/filesentry.tested
+                mkdir $tested
+                cp /real/bytecode.cvd $tested/main.cvd
+                cp /real/bytecode.cvd $tested/daily.cvd
+                cp /real/bytecode.cvd $tested/bytecode.cvd
+                version="$(head -c 100 /real/bytecode.cvd | cut -d : -f 3)"
+                printf '%s\n' "main $version" "daily $version" "bytecode $version" > /var/lib/clamav/filesentry.failed
+                change_version $tested/daily.cvd unreadable
+
+            """ + FakeFreshclam);
+        await container.StartAsync();
+
+        await UpdateAsync(container, "cp /real/bytecode.cvd \"$next/\"");
+        await WaitForLogAsync(container, NewSignatures, "There were no scans for");
+
+        Assert.DoesNotContain(RememberedSignatures, await ReadLogAsync(container), StringComparison.Ordinal);
+        await AssertScansAsync(container);
     }
 
     [Theory]
