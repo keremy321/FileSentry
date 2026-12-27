@@ -821,8 +821,8 @@ such as the last self-test of ClamAV and the numbers for metrics.
 
 **The mode is chosen once, at the start.** `FileSentry:Mode` accepts exactly `Full` or `Lite`. Without it, Full starts, and any other value stops
 the start. The choice decides which services and routes exist. No service checks the mode later, so code for Lite cannot
-loosen a rule inside Full. A setting that belongs only to the other mode stops the start, and the routes of the other mode
-answer `404`. Both modes share the code that receives a file and checks the service key.
+loosen a rule inside Full. If the operator sets something that belongs only to the other mode, the service does not start. This applies in both directions;
+settings that both modes share are allowed. The routes of the other mode answer `404`. Both modes share the code that receives a file and checks the service key.
 
 **The verdict belongs to exact bytes.** Three SHA-256 values must be equal, otherwise there is no `200`:
 
@@ -832,5 +832,6 @@ answer `404`. Both modes share the code that receives a file and checks the serv
 
 The third one matters because the file is read again for the scan. FileSentry cannot check which file the application opens afterwards.
 
-`200` needs a complete, conclusive, clean scan. Everything uncertain is an error. The
+`200` needs a passed file validation and a conclusive, clean scan within the documented limits of ClamAV. Everything uncertain, and content that is known to be opaque
+or only partly scanned, is refused. The
 [threat model](threat-model.md#lite-mode-planned) says what this does not cover.
