@@ -171,8 +171,9 @@ Everything in this README describes the mode Full. It is the default, so an inst
 > **The second mode, Lite, is planned for v1.3.0 and cannot be used yet.** It starts, but it has no route that scans a file. See the
 > [architecture](docs/architecture.md#lite-mode-planned).
 
-`FileSentry__Mode` accepts exactly `Full` or `Lite`. Anything else, such as `lite` or an empty value, stops the start. If several
-sources set it, for example a file and an environment variable, they must agree.
+The environment variable is `FileSentry__Mode`, with two underscores. A variable with another name, such as `FileSentry_Mode`, has no
+effect. The value must be exactly `Full` or `Lite`. Anything else, such as `lite` or an empty value, stops the start. If the mode is set
+more than once, for example in a file and in the environment, all values must agree.
 
 A setting that belongs only to the other mode stops the start too, also if it is empty. The message names the setting, but not its value.
 
@@ -180,9 +181,12 @@ A setting that belongs only to the other mode stops the start too, also if it is
   `ScannerWorker`, `AuthenticationRateLimit`, `UploadRateLimit`, and `UploadLimits`, and the commands `--migrate` and `--accept-storage`.
   The Compose file in this repository sets many of them, so it starts only Full.
 - Only Lite has the section `FileSentry:Lite`. It has no settings yet.
-- Both modes accept the other settings, such as `ClamAV` and `ServiceAuthentication`.
+- Both modes accept the other settings, such as `ClamAV` and `ServiceAuthentication`. Lite does not use or check most of them yet, so it
+  also starts with wrong values.
 
-The defaults in the `appsettings.json` of the image do not count. If you replace this file, the values that you changed count.
+The defaults in the `appsettings.json` of the image do not count. Set single values with environment variables or in an
+`appsettings.Production.json`, and do not replace `appsettings.json`. In a replaced file, every value that differs from the defaults of
+the running version counts, so an older copy can stop Lite after an upgrade.
 
 ## Health checks
 

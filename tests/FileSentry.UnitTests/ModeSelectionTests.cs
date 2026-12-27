@@ -1,6 +1,17 @@
+using System.Collections;
+using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Files;
+using FileSentry.Api.Application.Quotas;
+using FileSentry.Api.Application.Scanning;
+using FileSentry.Api.Infrastructure.Health;
 using FileSentry.Api.Infrastructure.Options;
+using FileSentry.Api.Infrastructure.Scanning;
+using FileSentry.Api.Infrastructure.Storage;
+using FileSentry.Api.Infrastructure.Telemetry;
 using FileSentry.Api.Lite;
+using FileSentry.Api.Security;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -14,6 +25,26 @@ public sealed class ModeSelectionTests
     // Both modes have them. The last ones belong to the framework.
     private static readonly string[] SharedSections =
         ["ClamAV", "ServiceAuthentication", "Telemetry", "TrustedProxies", "Logging", "AllowedHosts"];
+
+    private static readonly Type[] FullOnlyTypes =
+    [
+        typeof(FileAccessService),
+        typeof(FileIngestionService),
+        typeof(AuditEventWriter),
+        typeof(StorageQuotaService),
+        typeof(StorageCapacityService),
+        typeof(ScanBacklogService),
+        typeof(FileScanWorkflowService),
+        typeof(FileScanProcessor),
+        typeof(StoragePathProvider),
+        typeof(JwtTokenService),
+        typeof(ServiceIdentityProvisioner),
+        typeof(UnchargedStorageMeasurement),
+        typeof(WorkerWatchdog),
+        typeof(FileScannerBackgroundService),
+        typeof(StorageMaintenanceBackgroundService),
+        typeof(DatabaseSampler)
+    ];
 
     [Theory]
     [InlineData(null, FileSentryMode.Full)]
@@ -174,18 +205,18 @@ public sealed class ModeSelectionTests
             using var configuration = new ConfigurationManager();
             configuration.SetBasePath(directory).AddJsonFile(name);
             configuration.AddInMemoryCollection([Setting("FileSentry:Mode", "Lite")]);
-            return ModeSelection.Choose(configuration, []);
+            return ModeSelection.Choose(configuration, [], new Hashtable());
         }
     }
 
-    // Lite has no service of its own yet. Whatever is added later must not bring back anything of Full.
+    // Names of Full that Lite must never register. Both modes may share everything else.
     [Fact]
     public async Task Lite_RegistersNothingOfFull()
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         await using WebApplication app = LiteApplication.Build(builder);
 
-        string[] assemblies = [.. builder.Services
+        Type[] types = [.. builder.Services
             .SelectMany(service => new[]
             {
                 service.ServiceType,
@@ -193,17 +224,48 @@ public sealed class ModeSelectionTests
                 service.IsKeyedService ? null : service.ImplementationInstance?.GetType()
             })
             .OfType<Type>()
-            .Select(type => type.Assembly.GetName().Name!)
+            // Also the types inside of others, such as DbContextOptions<FileSentryDbContext>.
+            .SelectMany(type => type.GetGenericArguments().Append(type))
             .Distinct()];
-        Assert.Contains("Microsoft.AspNetCore.Hosting", assemblies);
-        Assert.DoesNotContain(assemblies, name =>
-            name.StartsWith("FileSentry", StringComparison.Ordinal)
-            || name.Contains("EntityFrameworkCore", StringComparison.Ordinal)
-            || name.Contains("Npgsql", StringComparison.Ordinal)
-            || name.Contains("Identity", StringComparison.Ordinal)
-            || name.Contains("Authentication", StringComparison.Ordinal)
-            || name.Contains("Mvc", StringComparison.Ordinal)
-            || name.Contains("DataProtection", StringComparison.Ordinal));
+        Assert.Contains(typeof(Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService), types);
+        Assert.DoesNotContain(types, IsOnlyForFull);
+
+        static bool IsOnlyForFull(Type type)
+        {
+            string assembly = type.Assembly.GetName().Name!;
+            return assembly.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal)
+                || assembly.StartsWith("Npgsql", StringComparison.Ordinal)
+                || assembly.StartsWith("Microsoft.AspNetCore.Identity", StringComparison.Ordinal)
+                || assembly.StartsWith("Microsoft.Extensions.Identity", StringComparison.Ordinal)
+                || assembly.StartsWith("Microsoft.AspNetCore.Authentication.JwtBearer", StringComparison.Ordinal)
+                || type.Namespace is "FileSentry.Api.Persistence" or "FileSentry.Api.Application.Storage"
+                || FullOnlyTypes.Contains(type);
+        }
+    }
+
+    // No request is served without the service key, except the health checks. This is the complete list, so a
+    // new route has to be added here, together with a test that it answers nobody without the key.
+    [Fact]
+    public async Task Lite_HasOnlyTheseRoutes()
+    {
+        await using WebApplication app = LiteApplication.Build(WebApplication.CreateBuilder());
+
+        Assert.Equal(
+            ["/health/live"],
+            ((IEndpointRouteBuilder)app).DataSources
+                .SelectMany(source => source.Endpoints)
+                .Select(endpoint => endpoint is RouteEndpoint route ? route.RoutePattern.RawText : endpoint.DisplayName));
+    }
+
+    [Theory]
+    [InlineData("FORWARDEDHEADERS_ENABLED", "true", "ASPNETCORE_FORWARDEDHEADERS_ENABLED")]
+    [InlineData("TrustedProxies", "0.0.0.0", "TrustedProxies")]
+    public void Lite_RefusesToTrustEverySender_AsFullDoes(string key, string value, string expected)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.Configuration.AddInMemoryCollection([Setting(key, value)]);
+
+        Assert.Contains(expected, Assert.Throws<InvalidOperationException>(() => LiteApplication.Build(builder)).Message);
     }
 
     // The decision is made once at the start. A service that asks for the mode could loosen a rule of Full.
@@ -224,6 +286,50 @@ public sealed class ModeSelectionTests
             .Order(StringComparer.Ordinal);
 
         Assert.Equal(["FileSentryMode.cs", "ModeSelection.cs", "Program.cs"], files);
+    }
+
+    // Different variables for Linux, but one key for .NET, which keeps any one of them.
+    [Theory]
+    [InlineData("FileSentry__Mode", "Full", "FILESENTRY__MODE", "Lite", "is set to different modes")]
+    [InlineData("FileSentry__Mode", "Lite", "FileSentry:Mode", "Full", "is set to different modes")]
+    [InlineData("ASPNETCORE_FileSentry__Mode", "Full", "aspnetcore_filesentry__mode", "Lite", "is set to different modes")]
+    [InlineData("FileSentry__Mode", "Lite", "FILESENTRY__MODE", "lite", "must be exactly Full or Lite")]
+    [InlineData("DOTNET_FileSentry__Mode", "Lite", "DOTNET_FileSentry:Mode", "", "must be exactly Full or Lite")]
+    public void VariablesWithTheSameMeaning_MustAgree(
+        string first, string firstValue, string second, string secondValue, string expected)
+    {
+        // What .NET may keep: one of the two, here each of them once.
+        foreach (string kept in new[] { firstValue, secondValue })
+        {
+            using var configuration = new ConfigurationManager();
+            configuration.AddInMemoryCollection([Setting("FileSentry:Mode", kept)]);
+            var environment = new Hashtable { [first] = firstValue, [second] = secondValue };
+            Assert.Contains(expected, GetError(() => ModeSelection.Choose(configuration, [], environment)));
+
+            environment[second] = firstValue;
+            if (kept == firstValue)
+            {
+                Assert.Equal(Enum.Parse<FileSentryMode>(firstValue), ModeSelection.Choose(configuration, [], environment));
+            }
+        }
+    }
+
+    [Fact]
+    public void UnrelatedSettings_AreNotReadInDetail()
+    {
+        var provider = new RecordingProvider();
+        for (int index = 0; index < 100; index++)
+        {
+            provider.Set($"UNRELATED_{index}", Value);
+        }
+
+        provider.Set("FileSentry:Mode", "Lite");
+        using var configuration = new ConfigurationManager();
+        ((IConfigurationBuilder)configuration).Add(provider);
+        provider.Parents.Clear();
+
+        Assert.Equal(FileSentryMode.Lite, ModeSelection.Choose(configuration, [], new Hashtable()));
+        Assert.Equal([null, "FileSentry", "FileSentry:Mode"], provider.Parents);
     }
 
     [Theory]
@@ -254,7 +360,10 @@ public sealed class ModeSelectionTests
         {
             $"--FileSentry:Mode=Lite {command}",
             $"{command} --FileSentry:Mode=Lite",
-            $"--FileSentry:Mode=Lite {command} {Value}"
+            $"--FileSentry:Mode=Lite {command} {Value}",
+            $"--FileSentry:Mode=Lite {command}=true",
+            $"--FileSentry:Mode=Lite --anything {command}",
+            $"--FileSentry:Mode=Lite /{command.TrimStart('-')}"
         })
         {
             Assert.Contains(command, GetError(() => ChooseWithArguments(arguments)));
@@ -263,12 +372,43 @@ public sealed class ModeSelectionTests
         Assert.Equal(FileSentryMode.Full, ChooseWithArguments($"{command} {Value}"));
     }
 
+    // The configuration ignores all of these.
+    [Theory]
+    [InlineData("--Storage:RootPath")]
+    [InlineData("-Storage:RootPath " + Value)]
+    [InlineData("Storage:RootPath " + Value)]
+    [InlineData("--anything --Storage:RootPath=" + Value)]
+    [InlineData("--Storage__RootPath")]
+    public void ArgumentsOfFullThatDotNetLoses_StopLite(string arguments)
+    {
+        Assert.Contains(
+            "other mode: Storage:RootPath.",
+            GetError(() => ChooseWithArguments($"--FileSentry:Mode=Lite {arguments}")));
+        Assert.Equal(FileSentryMode.Full, ChooseWithArguments(arguments));
+    }
+
+    [Theory]
+    [InlineData("--FileSentry:Lite:Any")]
+    [InlineData("--anything --FileSentry:Lite:Any=" + Value)]
+    public void ArgumentsOfLiteThatDotNetLoses_StopFull(string arguments) => Assert.Contains(
+        "other mode: FileSentry:Lite:Any.", GetError(() => ChooseWithArguments(arguments)));
+
+    [Theory]
+    [InlineData("--contentRoot /storage")]
+    [InlineData("--urls http://127.0.0.1:0 --FileSentry:BaseUrl")]
+    [InlineData("-x text --Logging:LogLevel:Default Debug")]
+    public void OtherArguments_AreAllowedInBothModes(string arguments)
+    {
+        Assert.Equal(FileSentryMode.Full, ChooseWithArguments(arguments));
+        Assert.Equal(FileSentryMode.Lite, ChooseWithArguments($"--FileSentry:Mode=Lite {arguments}"));
+    }
+
     private static FileSentryMode ChooseWithArguments(string arguments)
     {
         string[] args = arguments.Split(' ');
         using var configuration = new ConfigurationManager();
         configuration.AddCommandLine(args);
-        return ModeSelection.Choose(configuration, args);
+        return ModeSelection.Choose(configuration, args, new Hashtable());
     }
 
     private static FileSentryMode Choose(params KeyValuePair<string, string?>[][] sources)
@@ -279,7 +419,7 @@ public sealed class ModeSelectionTests
             configuration.AddInMemoryCollection(source);
         }
 
-        return ModeSelection.Choose(configuration, []);
+        return ModeSelection.Choose(configuration, [], new Hashtable());
     }
 
     private static void AssertStops(string message, params KeyValuePair<string, string?>[][] sources) =>
@@ -293,4 +433,17 @@ public sealed class ModeSelectionTests
     }
 
     private static KeyValuePair<string, string?> Setting(string key, string? value) => new(key, value);
+
+    private sealed class RecordingProvider : ConfigurationProvider, IConfigurationSource
+    {
+        public List<string?> Parents { get; } = [];
+
+        public IConfigurationProvider Build(IConfigurationBuilder builder) => this;
+
+        public override IEnumerable<string> GetChildKeys(IEnumerable<string> earlierKeys, string? parentPath)
+        {
+            Parents.Add(parentPath);
+            return base.GetChildKeys(earlierKeys, parentPath);
+        }
+    }
 }

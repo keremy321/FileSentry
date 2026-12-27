@@ -30,7 +30,7 @@ using Npgsql;
 var builder = WebApplication.CreateBuilder(args);
 
 // The only place that looks at the mode. Everything below this block is Full.
-if (ModeSelection.Choose(builder.Configuration, args) == FileSentryMode.Lite)
+if (ModeSelection.Choose(builder.Configuration, args, Environment.GetEnvironmentVariables()) == FileSentryMode.Lite)
 {
     await LiteApplication.Build(builder).RunAsync();
     return;

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Text;
 
 namespace FileSentry.IntegrationTests;
 
@@ -53,6 +54,7 @@ public sealed class ModeStartTests(PublishedApi api) : IClassFixture<PublishedAp
     [Theory]
     [InlineData("--Storage:RootPath=" + Value, "Storage:RootPath")]
     [InlineData("/Jwt:SigningKey " + Value, "Jwt:SigningKey")]
+    [InlineData("--Storage:RootPath", "Storage:RootPath")]
     [InlineData("--ConnectionStrings__PostgreSql=" + Value, "ConnectionStrings:PostgreSql")]
     public Task Lite_WithASettingOfFull_OnTheCommandLine_DoesNotStart(string arguments, string expected) =>
         AssertStopsAsync(
@@ -74,6 +76,7 @@ public sealed class ModeStartTests(PublishedApi api) : IClassFixture<PublishedAp
 
     [Theory]
     [InlineData("--migrate")]
+    [InlineData("--migrate=true")]
     [InlineData("--accept-storage " + Value)]
     public Task Lite_WithACommandOfFull_DoesNotStart(string arguments) => AssertStopsAsync(
         "belongs only to the mode Full", new() { ["FileSentry__Mode"] = "Lite" }, arguments);
@@ -189,6 +192,35 @@ public sealed class ModeStartTests(PublishedApi api) : IClassFixture<PublishedAp
         Assert.Empty(run.CreatedFiles);
         Assert.DoesNotContain(key, run.Output);
     }
+
+    // The server asks for the body with "100 Continue" as soon as something reads it.
+    [Theory]
+    [InlineData("/api/v1/files")]
+    [InlineData("/api/v1/scans")]
+    public async Task Lite_AnswersWithoutReadingTheBody(string path)
+    {
+        await using PublishedApi.Run run = await api.StartAsync(new Dictionary<string, string> { ["FileSentry__Mode"] = "Lite" });
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, GetAddress(run).Port);
+        await using NetworkStream stream = client.GetStream();
+
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(
+            $"POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=x\r\n"
+            + "Content-Length: 1000\r\nExpect: 100-continue\r\n\r\n"));
+        using var reader = new StreamReader(stream, Encoding.ASCII);
+        Assert.Equal("HTTP/1.1 404 Not Found", await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public Task Lite_WithForwardedHeadersOfTheFramework_DoesNotStart() => AssertStopsAsync(
+        "ASPNETCORE_FORWARDEDHEADERS_ENABLED",
+        new() { ["FileSentry__Mode"] = "Lite", ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "true" });
+
+    // .NET keeps any one of the two, so without its own check this start fails only sometimes.
+    [Fact]
+    public Task TwoVariablesForTheMode_StopTheStart() => AssertStopsAsync(
+        "FileSentry:Mode is set to different modes",
+        new() { ["FileSentry__Mode"] = "Lite", ["FILESENTRY__MODE"] = "Full" });
 
     private async Task AssertStopsAsync(
         string message,

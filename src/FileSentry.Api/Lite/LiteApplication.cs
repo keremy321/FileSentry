@@ -1,3 +1,4 @@
+using FileSentry.Api.Infrastructure.Options;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
@@ -9,6 +10,9 @@ public static class LiteApplication
 {
     public static WebApplication Build(WebApplicationBuilder builder)
     {
+        // Nothing uses the proxies yet, but this also refuses the setting of the framework that trusts everyone.
+        _ = new TrustedProxyOptions(builder.Configuration);
+
         builder.Services
             .AddHealthChecks()
             .AddCheck("self", () => HealthCheckResult.Healthy(), ["live"]);
@@ -21,7 +25,8 @@ public static class LiteApplication
             Predicate = registration => registration.Tags.Contains("live")
         });
 
-        app.Logger.LogWarning("The mode Lite is not finished. It cannot scan files yet.");
+        app.Logger.LogWarning(
+            "The mode Lite is not finished. It cannot scan files yet, and it does not check all settings that both modes have.");
         return app;
     }
 }

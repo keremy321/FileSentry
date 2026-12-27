@@ -15,8 +15,10 @@ using FileSentry.Api.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -44,7 +46,8 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
             string methods = string.Join(
                 ',', endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["*"]);
             lines.Add($"{methods} /{endpoint.RoutePattern.RawText!.TrimStart('/')} | {DescribeAccess(endpoint)}"
-                + $" | rate limit: {DescribeRateLimit(endpoint)} | {DescribeFilters(endpoint)}");
+                + $" | rate limit: {DescribeRateLimit(endpoint)} | size limit: {DescribeSizeLimit(endpoint)}"
+                + $" | {DescribeFilters(endpoint)}");
         }
 
         var schemes = services.GetRequiredService<IAuthenticationSchemeProvider>();
@@ -59,11 +62,14 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
         lines.Add($"authorization by default: {string.Join(", ", authorization.DefaultPolicy.Requirements)}");
         lines.Add($"authorization without an attribute: {authorization.FallbackPolicy?.ToString() ?? "none"}");
 
+        long? bodyLimit = services.GetRequiredService<IOptions<KestrelServerOptions>>().Value.Limits.MaxRequestBodySize;
+        lines.Add($"request size limit by default: {bodyLimit?.ToString(CultureInfo.InvariantCulture) ?? "none"}");
+
         AssertSameAsV121("routes.txt", lines.Order(StringComparer.Ordinal));
     }
 
     // The names, types, and defaults of all settings, as an installation without any own setting gets them.
-    // StartupValidationTests covers the values that are refused.
+    // StartupValidationTests and JwtStartupTests cover the values that are refused.
     [Fact]
     public void Settings_AreTheSameAsInV121()
     {
@@ -288,6 +294,11 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
         endpoint.Metadata.GetMetadata<DisableRateLimitingAttribute>() is not null
             ? "disabled"
             : endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName ?? "none";
+
+    private static string DescribeSizeLimit(Endpoint endpoint) =>
+        endpoint.Metadata.GetMetadata<IRequestSizeLimitMetadata>() is not { } limit
+            ? "default"
+            : limit.MaxRequestBodySize?.ToString(CultureInfo.InvariantCulture) ?? "none";
 
     private static string DescribeFilters(Endpoint endpoint) =>
         "filters: " + string.Join(", ", endpoint.Metadata

@@ -1,14 +1,14 @@
-* /health/live | anonymous | rate limit: none | filters: none
-* /health/ready | anonymous | rate limit: none | filters: none
-DELETE /api/v1/files/{fileId:guid} | signed in, policy=default roles=any schemes=default | rate limit: none | filters: none
-GET /api/v1/auth/me | signed in, policy=default roles=any schemes=Bearer | rate limit: none | filters: none
-GET /api/v1/files | signed in, policy=default roles=any schemes=default | rate limit: none | filters: none
-GET /api/v1/files/usage | signed in, policy=default roles=any schemes=default | rate limit: none | filters: none
-GET /api/v1/files/{fileId:guid} | signed in, policy=default roles=any schemes=default | rate limit: none | filters: none
-GET /api/v1/files/{fileId:guid}/download | signed in, policy=default roles=any schemes=default | rate limit: none | filters: none
-POST /api/v1/auth/login | anonymous | rate limit: authentication | filters: none
-POST /api/v1/auth/register | anonymous | rate limit: authentication | filters: none
-POST /api/v1/files | signed in, policy=default roles=any schemes=default | rate limit: upload | filters: DisableFormValueModelBindingAttribute, DisableFormValueModelBindingAttribute
+* /health/live | anonymous | rate limit: none | size limit: default | filters: none
+* /health/ready | anonymous | rate limit: none | size limit: default | filters: none
+DELETE /api/v1/files/{fileId:guid} | signed in, policy=default roles=any schemes=default | rate limit: none | size limit: default | filters: none
+GET /api/v1/auth/me | signed in, policy=default roles=any schemes=Bearer | rate limit: none | size limit: default | filters: none
+GET /api/v1/files | signed in, policy=default roles=any schemes=default | rate limit: none | size limit: default | filters: none
+GET /api/v1/files/usage | signed in, policy=default roles=any schemes=default | rate limit: none | size limit: default | filters: none
+GET /api/v1/files/{fileId:guid} | signed in, policy=default roles=any schemes=default | rate limit: none | size limit: default | filters: none
+GET /api/v1/files/{fileId:guid}/download | signed in, policy=default roles=any schemes=default | rate limit: none | size limit: default | filters: none
+POST /api/v1/auth/login | anonymous | rate limit: authentication | size limit: default | filters: none
+POST /api/v1/auth/register | anonymous | rate limit: authentication | size limit: default | filters: none
+POST /api/v1/files | signed in, policy=default roles=any schemes=default | rate limit: upload | size limit: default | filters: DisableFormValueModelBindingAttribute, DisableFormValueModelBindingAttribute
 authentication by default: FileSentry
 authentication scheme Bearer: JwtBearerHandler
 authentication scheme FileSentry: PolicySchemeHandler
@@ -16,3 +16,4 @@ authentication scheme ServiceApiKey: ServiceApiKeyAuthenticationHandler
 authorization by default: DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
 authorization without an attribute: none
 challenge by default: FileSentry
+request size limit by default: 30000000

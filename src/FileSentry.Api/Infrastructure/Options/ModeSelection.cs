@@ -1,3 +1,4 @@
+using System.Collections;
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.Extensions.Configuration.Json;
@@ -31,18 +32,27 @@ public static class ModeSelection
     ];
 
     private const string DefaultsFile = "appsettings.json";
+
+    // As WebApplication.CreateBuilder reads them.
+    private static readonly string[] VariablePrefixes = ["ASPNETCORE_", "DOTNET_"];
+
     private static readonly string[] FullCommands =
         [DatabaseMigrationRunner.CommandArgument, StorageAcceptCommand.CommandArgument];
 
-    public static FileSentryMode Choose(IConfigurationRoot configuration, string[] args)
+    public static FileSentryMode Choose(IConfigurationRoot configuration, string[] args, IDictionary environment)
     {
-        List<(string Key, string? Value)> settings = GetOperatorSettings(configuration);
-        FileSentryMode mode = GetMode([
-            // A key below the mode, such as an entry of a list, is not a valid mode either.
-            .. settings.Where(setting => IsWithin(setting.Key, Key))
-                .Select(setting => setting.Key.Length == Key.Length ? setting.Value : null),
-            .. GetModesFromArguments(args)
-        ]);
+        (string Key, string? Value)[] arguments = [.. GetArguments(args)];
+        (string Key, string? Value)[] settings =
+        [
+            .. GetConfiguredSettings(configuration),
+            .. GetVariables(environment),
+            // An argument without ":" is no setting of FileSentry. It can be a value, such as the path /storage.
+            .. arguments.Where(argument => argument.Key.Contains(ConfigurationPath.KeyDelimiter))
+        ];
+
+        // A key below the mode, such as an entry of a list, is not a valid mode either.
+        FileSentryMode mode = GetMode([.. settings.Where(setting => IsWithin(setting.Key, Key))
+            .Select(setting => setting.Key.Length == Key.Length ? setting.Value : null)]);
 
         string[] otherSections = mode == FileSentryMode.Lite ? FullSections : [LiteSection];
         string[] otherSettings = settings
@@ -59,7 +69,8 @@ public static class ModeSelection
         }
 
         if (mode == FileSentryMode.Lite
-            && FullCommands.FirstOrDefault(command => args.Contains(command, StringComparer.OrdinalIgnoreCase)) is { } used)
+            && FullCommands.FirstOrDefault(command => arguments.Any(argument =>
+                command.Equals($"--{argument.Key}", StringComparison.OrdinalIgnoreCase))) is { } used)
         {
             throw new InvalidOperationException($"The command {used} belongs only to the mode Full. Change {Key}.");
         }
@@ -84,23 +95,33 @@ public static class ModeSelection
         };
     }
 
-    // The configuration ignores an argument without a value, and takes the argument after one like --migrate
-    // as its value. The mode would be lost in both cases, and Full would start.
-    private static IEnumerable<string?> GetModesFromArguments(string[] args)
+    // The configuration loses some arguments, for example without a value, or after one like --migrate, which
+    // takes the next argument as its value. So every argument is read as a setting here.
+    private static IEnumerable<(string Key, string? Value)> GetArguments(string[] args)
     {
         for (int index = 0; index < args.Length; index++)
         {
             string[] parts = args[index].TrimStart('-', '/').Split('=', 2);
-            if (IsWithin(Normalize(parts[0]), Key))
-            {
-                yield return parts.Length == 2 ? parts[1] : args.ElementAtOrDefault(index + 1);
-            }
+            yield return (Normalize(parts[0]), parts.Length == 2 ? parts[1] : args.ElementAtOrDefault(index + 1));
+        }
+    }
+
+    // The configuration keeps only one of several variables with the same meaning, such as FileSentry__Mode and
+    // FILESENTRY__MODE, and which one changes from start to start.
+    private static IEnumerable<(string Key, string? Value)> GetVariables(IDictionary environment)
+    {
+        foreach (DictionaryEntry variable in environment)
+        {
+            string key = Normalize((string)variable.Key);
+            string? prefix = VariablePrefixes.FirstOrDefault(prefix =>
+                key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+            yield return (key[(prefix?.Length ?? 0)..], (string?)variable.Value);
         }
     }
 
     // Everything from any source, also if it is empty or if another source replaces it. Only the defaults of
     // FileSentry do not count. An appsettings.json that the operator changed counts where it differs from them.
-    private static List<(string Key, string? Value)> GetOperatorSettings(IConfigurationRoot configuration)
+    private static List<(string Key, string? Value)> GetConfiguredSettings(IConfigurationRoot configuration)
     {
         using Stream defaultsFile = typeof(ModeSelection).Assembly.GetManifestResourceStream(DefaultsFile)!;
         IConfigurationProvider defaults = new ConfigurationBuilder().AddJsonStream(defaultsFile).Build().Providers.Single();
@@ -126,6 +147,13 @@ public static class ModeSelection
     {
         foreach (string child in provider.GetChildKeys([], parent).Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            // Each step reads all keys again. That takes seconds with thousands of other variables.
+            if (parent is null
+                && !FullSections.Append("FileSentry").Any(section => IsWithin(Normalize(child), section)))
+            {
+                continue;
+            }
+
             string key = parent is null ? child : ConfigurationPath.Combine(parent, child);
             yield return key;
             foreach (string descendant in GetKeys(provider, key))
