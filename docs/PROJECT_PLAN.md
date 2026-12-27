@@ -158,8 +158,10 @@ through owner-protected endpoints.
 
 ### v1.2.1
 
-- a security fix: files that exceed the limits of ClamAV, or that it can cut without a report, end as `ScanFailed` instead of `Clean`;
-- ClamAV does not start without its official signatures, and the API does not trust one that says it has none;
+- a security fix: files that ClamAV reports as above its limits end as `ScanFailed` instead of `Clean`. The same applies to CAB, CHM, 7z,
+  EGG, and ISO content and to PDF files with very many objects, which ClamAV can cut without a report. Some limits that it does not
+  report remain, see the [threat model](threat-model.md);
+- ClamAV does not start without its official signatures, and the API does not trust one that reports no daily signatures;
 - a guide to check files that older versions accepted.
 
 ## Architecture and trust boundaries
@@ -278,7 +280,7 @@ grows.
 ## Definition of Done
 
 These requirements were met for v1.0.0, v1.1.0, v1.2.0, and v1.2.1. The issues #34 and #90 record the checks
-of v1.1.0 and v1.2.0. An item is not complete merely because an implementation or document claims it is.
+of v1.1.0 and v1.2.0. Pull request #132 and the release page record those of v1.2.1. An item is not complete merely because an implementation or document claims it is.
 
 - [x] Core acceptance criteria pass.
 - [x] Release build succeeds without warnings selected as errors.

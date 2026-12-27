@@ -342,7 +342,7 @@ configured stable passwordless service owner before starting the API.
 
 ## Current verified state
 
-The latest release is v1.2.1 of 2026-12-27, built from commit `eccc198`. It fixes files that ClamAV scanned only in part, see its
+The latest release is v1.2.1 of 2026-12-27, built from commit `eccc198`. It fixes a security problem with files that ClamAV scanned only in part; see its
 [release notes](../release-notes/v1.2.1.md). v1.2.0 was built from `22f5710`, and issue #90 records its checks. New in v1.2.0: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
 storage identity, a worker that uploads wake, a time limit for maintenance runs, fair cleanup of temp files, the low-resource
 profile, the benchmark with its budgets, the test of the upgrade from v1.1.0, the failure tests, and a measurement with 1 million files.
