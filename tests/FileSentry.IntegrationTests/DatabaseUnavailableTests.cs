@@ -63,6 +63,10 @@ public sealed class DatabaseUnavailableTests(AuthenticationApiFactory factory) :
             || message.Contains(WrongKey, StringComparison.Ordinal));
         Assert.DoesNotContain(messages, message => message.StartsWith("A request was rejected", StringComparison.Ordinal)
             && message.Contains(databaseHost, StringComparison.Ordinal));
+        // The log does not show which requests had the right key.
+        Assert.Single(messages
+            .Where(message => message.Contains("was not authenticated. Failure message:", StringComparison.Ordinal))
+            .Distinct());
 
         ConnectTo(host, working);
         _time.Elapsed += SharedDatabaseCheck.ResultLifetime;
@@ -221,7 +225,7 @@ public sealed class DatabaseUnavailableTests(AuthenticationApiFactory factory) :
         const int connections = 5;
         var released = new TaskCompletionSource();
         bool hangs = true;
-        var work = new DatabaseWork(() => Volatile.Read(ref hangs) ? released.Task : Task.CompletedTask);
+        var work = new DatabaseWork(_ => Volatile.Read(ref hangs) ? released.Task : Task.CompletedTask);
         await using WebApplicationFactory<Program> host = CreateHost(work);
         IOptions<PostgreSqlOptions> options = host.Services.GetRequiredService<IOptions<PostgreSqlOptions>>();
         ConnectTo(host, new NpgsqlConnectionStringBuilder(options.Value.ConnectionString)
@@ -363,6 +367,46 @@ public sealed class DatabaseUnavailableTests(AuthenticationApiFactory factory) :
         }
 
         Assert.Equal(1, CountRejections() - logged);
+    }
+
+    [Fact]
+    public async Task FirstCallerThatGoesAway_DoesNotStopTheSharedQuery()
+    {
+        var lost = new TaskCompletionSource();
+        var work = new DatabaseWork(token => lost.Task.WaitAsync(token));
+        await using WebApplicationFactory<Program> host = CreateHost(work);
+        using HttpClient client = _context.CreateClient(host);
+        using var gone = new CancellationTokenSource();
+
+        // Directly on the server, so the request is canceled as soon as CancelAsync returns.
+        Task first = host.Server.SendAsync(request =>
+        {
+            request.Request.Scheme = "https";
+            request.Request.Method = "GET";
+            request.Request.Path = "/api/v1/files";
+            request.Request.Headers[ServiceAuthenticationDefaults.HeaderName] = WrongKey;
+            request.RequestAborted = gone.Token;
+        });
+        Task<HttpResponseMessage[]> others;
+        try
+        {
+            await WaitUntilAsync(() => work.KeyChecks > 0, "the first wrong key is checked");
+            others = SendManyAsync(client, 100);
+            await gone.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        }
+        finally
+        {
+            lost.SetException(new NpgsqlException("lost", new IOException()));
+        }
+
+        // The result of the query. If it had been canceled, they would get 401.
+        foreach (HttpResponseMessage response in await others)
+        {
+            await AssertUnavailableAsync(response, "/api/v1/files");
+        }
+
+        Assert.Equal((1, 1), (work.Commands, work.Connections));
     }
 
     [Fact]
@@ -522,7 +566,7 @@ public sealed class DatabaseUnavailableTests(AuthenticationApiFactory factory) :
 
     // Counts what the requests of one host do in the database. Checks of a key can wait before they start, with their
     // connection already open.
-    private sealed class DatabaseWork(Func<Task>? beforeKeyCheck = null) : DbCommandInterceptor, IDbConnectionInterceptor
+    private sealed class DatabaseWork(Func<CancellationToken, Task>? beforeKeyCheck = null) : DbCommandInterceptor, IDbConnectionInterceptor
     {
         private int _commands;
         private int _keyChecks;
@@ -554,7 +598,7 @@ public sealed class DatabaseUnavailableTests(AuthenticationApiFactory factory) :
             if (command.CommandText.Contains("\"AspNetUsers\"", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref _keyChecks);
-                await (beforeKeyCheck?.Invoke() ?? Task.CompletedTask);
+                await (beforeKeyCheck?.Invoke(cancellationToken) ?? Task.CompletedTask);
             }
 
             return result;

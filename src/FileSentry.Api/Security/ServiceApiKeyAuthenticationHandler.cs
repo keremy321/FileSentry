@@ -25,6 +25,8 @@ public sealed class ServiceApiKeyAuthenticationHandler(
         loggerFactory,
         encoder)
 {
+    private const string FailureMessage = "Invalid service credential.";
+
     // The handler exists once for each request.
     private bool _isWrongKey;
     private Exception? _databaseFailure;
@@ -47,7 +49,7 @@ public sealed class ServiceApiKeyAuthenticationHandler(
         if (!IsValidCredential(suppliedKey, configuredOptions.ApiKey))
         {
             _isWrongKey = true;
-            return AuthenticateResult.Fail("Invalid service credential.");
+            return AuthenticateResult.Fail(FailureMessage);
         }
 
         bool identityExists;
@@ -62,14 +64,15 @@ public sealed class ServiceApiKeyAuthenticationHandler(
             DatabaseUnavailableMiddleware.IsUnavailable(exception)
             && !Context.RequestAborted.IsCancellationRequested)
         {
-            // Not authenticated, like a wrong key. Only the answer differs, see below.
+            // Not authenticated, like a wrong key. The answer is given below. ASP.NET Core logs this message for each
+            // request, so another one would show which requests had the right key.
             _databaseFailure = exception;
-            return AuthenticateResult.Fail("The service credential could not be checked.");
+            return AuthenticateResult.Fail(FailureMessage);
         }
 
         if (!identityExists)
         {
-            return AuthenticateResult.Fail("Invalid service credential.");
+            return AuthenticateResult.Fail(FailureMessage);
         }
 
         Claim[] claims =
