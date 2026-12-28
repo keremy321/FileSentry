@@ -39,8 +39,9 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
             FilePath.Of($"{SignatureDirectory}/collision-test.hsb"))
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
+        // The check of the port in Testcontainers can find a closed download instead of ClamAV. This one needs a real answer.
         .WithWaitStrategy(Wait.ForUnixContainer()
-            .UntilInternalTcpPortIsAvailable(ClamAvPort))
+            .UntilCommandIsCompleted("clamdcheck.sh"))
         .Build();
 
     public string ContainerId => _container.Id;
