@@ -31,19 +31,28 @@ public sealed class ModeSelectionTests
         typeof(FileAccessService),
         typeof(FileIngestionService),
         typeof(AuditEventWriter),
+        typeof(OwnerUploadLimiter),
+        typeof(IngestionCommitResolver),
+        typeof(StorageQuotaPolicy),
         typeof(StorageQuotaService),
+        typeof(StorageCapacityGuard),
         typeof(StorageCapacityService),
+        typeof(StorageSpaceSampler),
+        typeof(ScanBacklogGuard),
         typeof(ScanBacklogService),
+        typeof(ScanWakeUpSignal),
         typeof(FileScanWorkflowService),
         typeof(FileScanProcessor),
         typeof(StoragePathProvider),
         typeof(JwtTokenService),
         typeof(ServiceIdentityProvisioner),
         typeof(UnchargedStorageMeasurement),
+        typeof(WorkerHealth),
         typeof(WorkerWatchdog),
         typeof(FileScannerBackgroundService),
         typeof(StorageMaintenanceBackgroundService),
-        typeof(DatabaseSampler)
+        typeof(DatabaseSampler),
+        typeof(PostgreSqlOptions)
     ];
 
     [Theory]
@@ -239,7 +248,8 @@ public sealed class ModeSelectionTests
                 || assembly.StartsWith("Microsoft.Extensions.Identity", StringComparison.Ordinal)
                 || assembly.StartsWith("Microsoft.AspNetCore.Authentication.JwtBearer", StringComparison.Ordinal)
                 || type.Namespace is "FileSentry.Api.Persistence" or "FileSentry.Api.Application.Storage"
-                || FullOnlyTypes.Contains(type);
+                || FullOnlyTypes.Contains(type)
+                || ModeSelection.FullSections.Contains(type.GetField("SectionName")?.GetRawConstantValue());
         }
     }
 
@@ -392,6 +402,41 @@ public sealed class ModeSelectionTests
     [InlineData("--anything --FileSentry:Lite:Any=" + Value)]
     public void ArgumentsOfLiteThatDotNetLoses_StopFull(string arguments) => Assert.Contains(
         "other mode: FileSentry:Lite:Any.", GetError(() => ChooseWithArguments(arguments)));
+
+    // These are values, also if they look like a setting of the other mode.
+    [Theory]
+    [InlineData("--Jwt:Issuer FileSentry:Lite", FileSentryMode.Full)]
+    [InlineData("--Jwt:SigningKey FileSentry:Lite:" + Value, FileSentryMode.Full)]
+    [InlineData("/Jwt:SigningKey FileSentry__Lite__" + Value, FileSentryMode.Full)]
+    [InlineData("--FileSentry:Mode=Lite --ServiceAuthentication:ApiKey Jwt:" + Value, FileSentryMode.Lite)]
+    [InlineData("--FileSentry:Mode Lite --ServiceAuthentication:ServiceName migrate", FileSentryMode.Lite)]
+    public void ValuesOfOtherArguments_AreNoSettings(string arguments, FileSentryMode expected) =>
+        Assert.Equal(expected, ChooseWithArguments(arguments));
+
+    // GetError checks that the value is not in the message.
+    [Theory]
+    [InlineData("--Jwt:SigningKey FileSentry:Lite:" + Value + " --FileSentry:Lite:Any", "FileSentry:Lite:Any.")]
+    [InlineData("--FileSentry:Mode=Lite --ServiceAuthentication:ApiKey Jwt:" + Value + " --Jwt:Issuer", "Jwt:Issuer.")]
+    public void ValuesOfOtherArguments_AreNotInTheMessage(string arguments, string expected) =>
+        Assert.Contains($"other mode: {expected}", GetError(() => ChooseWithArguments(arguments)));
+
+    [Theory]
+    [InlineData("--anything FileSentry:Mode=Lite")]
+    [InlineData("--anything FileSentry:Mode Lite")]
+    [InlineData("--anything filesentry__mode Lite")]
+    [InlineData("--anything --FileSentry:Mode Lite")]
+    [InlineData("/anything FileSentry:Mode Lite")]
+    [InlineData("--Logging:Any=text FileSentry:Mode Lite")]
+    public void ModeAfterAnotherArgument_IsNotLost(string arguments)
+    {
+        Assert.Equal(FileSentryMode.Lite, ChooseWithArguments(arguments));
+        Assert.Contains(
+            "FileSentry:Mode must be exactly Full or Lite",
+            GetError(() => ChooseWithArguments(arguments.Replace("Lite", Value))));
+        Assert.Contains(
+            "The command --migrate",
+            GetError(() => ChooseWithArguments($"--migrate {arguments[(arguments.IndexOf(' ') + 1)..]}")));
+    }
 
     [Theory]
     [InlineData("--contentRoot /storage")]

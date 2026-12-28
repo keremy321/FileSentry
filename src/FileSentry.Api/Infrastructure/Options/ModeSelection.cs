@@ -96,15 +96,26 @@ public static class ModeSelection
     }
 
     // The configuration loses some arguments, for example without a value, or after one like --migrate, which
-    // takes the next argument as its value. So every argument is read as a setting here.
+    // takes the next argument as its value. So every argument that can be a setting is read here.
     private static IEnumerable<(string Key, string? Value)> GetArguments(string[] args)
     {
         for (int index = 0; index < args.Length; index++)
         {
             string[] parts = args[index].TrimStart('-', '/').Split('=', 2);
-            yield return (Normalize(parts[0]), parts.Length == 2 ? parts[1] : args.ElementAtOrDefault(index + 1));
+            string key = Normalize(parts[0]);
+
+            // The value of the argument before it. The mode always counts, so that it can never be lost.
+            bool isValue = index > 0 && TakesNextArgument(args[index - 1])
+                && parts.Length == 1 && args[index].IndexOfAny(['-', '/']) != 0;
+            if (!isValue || IsWithin(key, Key))
+            {
+                yield return (key, parts.Length == 2 ? parts[1] : args.ElementAtOrDefault(index + 1));
+            }
         }
     }
+
+    private static bool TakesNextArgument(string argument) =>
+        (argument.StartsWith("--", StringComparison.Ordinal) || argument.StartsWith('/')) && !argument.Contains('=');
 
     // The configuration keeps only one of several variables with the same meaning, such as FileSentry__Mode and
     // FILESENTRY__MODE, and which one changes from start to start.
