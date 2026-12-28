@@ -178,6 +178,20 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         AssertUncounted(await ScanAsync("clean"));
     }
 
+    // The result is complete, so a ClamAV that stops answering right after it changes nothing about it.
+    [Fact]
+    public async Task NoVersionAfterTheScan_NeedsNoNewTest_WhileThePassCounts()
+    {
+        ClamAvSelfTestPass pass = (await _selfTest.GetPassAsync(default))!;
+
+        Assert.True(await _selfTest.ConfirmAsync(pass, scannerVersion: null, default));
+        Assert.Equal(1, _clamd.SelfTests);
+
+        _time.Advance(ClamAvSelfTest.MaximumAge + TimeSpan.FromSeconds(1));
+        _clamd.SelfTestAnswer = _ => null;
+        Assert.False(await _selfTest.ConfirmAsync(pass, scannerVersion: null, default));
+    }
+
     [Fact]
     public async Task LostConnection_NeedsANewTest()
     {

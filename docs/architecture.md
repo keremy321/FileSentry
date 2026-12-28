@@ -423,8 +423,8 @@ at most 15 seconds.
 
 - No pass before the scan: the file is not claimed, or the claim is given back. It stays in quarantine and uses up no attempt.
 - A test failed or was not answered during the scan, or the connection was lost: the result `OK` does not count, even if ClamAV has passed again by then.
-- After the scan, ClamAV names another version than in the test, or none. It can have loaded new signatures, or be another ClamAV. The test is then repeated
-  before the result counts.
+- After the scan, ClamAV names another version than in the test. It can have loaded new signatures, or be another ClamAV. The test is then repeated
+  before the result counts. If it does not answer the question for its version, that shows nothing about the scan, and the pass from before the scan counts.
 - When the result is stored, the worker looks at the test again, also for a file that was scanned long ago and waited for its promotion. Without a pass
   the promotion waits. If a test failed since the scan began, the file is scanned again.
 

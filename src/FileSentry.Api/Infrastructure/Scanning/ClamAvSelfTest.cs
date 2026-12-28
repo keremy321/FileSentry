@@ -103,7 +103,7 @@ public sealed class ClamAvSelfTest(
 
     // After a scan with the result Clean. True if the pass from before the scan still counts, or if ClamAV passes again
     // and no test failed and no connection was lost in between. The version changes with a reload of the signatures
-    // and can show that another ClamAV answers.
+    // and can show that another ClamAV answers. A missing one shows nothing, so the pass before the scan counts.
     public async Task<bool> ConfirmAsync(
         ClamAvSelfTestPass before,
         string? scannerVersion,
@@ -123,8 +123,8 @@ public sealed class ClamAvSelfTest(
 
                 if (IsValid(_pass, MaximumAge)
                     && (_pass!.Run > lastRunBefore
-                        || (scannerVersion is not null
-                            && string.Equals(_pass.ScannerVersion, scannerVersion, StringComparison.Ordinal))))
+                        || scannerVersion is null
+                        || string.Equals(_pass.ScannerVersion, scannerVersion, StringComparison.Ordinal)))
                 {
                     return true;
                 }
