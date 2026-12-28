@@ -440,9 +440,9 @@ counts, because the file can be the cause. Malware that ClamAV found is recorded
 - `ClamAV:Host` must be exactly one ClamAV. If several share the name, the test can reach another one than the scan.
 - After a restart of the API, it does not know of an earlier failure. A file that was scanned before and waits for its promotion then needs only a new pass.
 
-**Cost.** One test sends about 45 KB in 9 scans. On our server, with other work running at the same time, it took about 0.55 seconds,
-at most 0.7. With files waiting, that is about 1% of the time of the scanner worker, and half of it while idle. A test without the default cache of ClamAV,
-which FileSentry turns off, takes longer than one with it. `RealClamAvSelfTestTests` fails above one second.
+**Cost.** One test sends 44 KB in 9 scans. On our server, 20 tests in a row took 0.4 seconds each in the median and at most 0.8 seconds. With files
+waiting, that is less than 1% of the time of the scanner worker, and less while it is idle. `RealClamAvSelfTestTests` fails if the median is above
+one second.
 
 ## Ingestion and storage coordination
 
