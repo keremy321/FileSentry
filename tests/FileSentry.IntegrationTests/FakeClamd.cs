@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using FileSentry.Api.Infrastructure.Scanning;
 
 namespace FileSentry.IntegrationTests;
 
@@ -15,6 +16,8 @@ internal sealed class FakeClamd : IAsyncDisposable
     private CancellationTokenSource? _stopping;
     private Task _accepting = Task.CompletedTask;
     private int _pings;
+    private int _selfTests;
+    private int _connections;
 
     public FakeClamd()
     {
@@ -38,6 +41,28 @@ internal sealed class FakeClamd : IAsyncDisposable
     // The answer to a scan. Null closes the connection without one, like a crash.
     public Func<string, string?> Answer { get; set; } = content =>
         content.Contains("infected", StringComparison.Ordinal) ? "stream: Test-Signature FOUND" : "stream: OK";
+
+    // The answers to the self-test of the API, by the name of the check. Those contents are not in Scans, and Answer
+    // does not see them. By default like a ClamAV with the settings of FileSentry.
+    public Func<string, string?> SelfTestAnswer { get; set; } = PassSelfTest;
+
+    // How often a self-test began.
+    public int SelfTests => Volatile.Read(ref _selfTests);
+
+    public int Connections => Volatile.Read(ref _connections);
+
+    public static string PassSelfTest(string check) => check switch
+    {
+        "malware" => "stream: Eicar-Test-Signature FOUND",
+        "limits" or "cache" => "stream: Heuristics.Limits.Exceeded.MaxRecursion FOUND",
+        "harmless" => "stream: OK",
+        "cab" => "stream: Heuristics.Limits.Exceeded.Cab.UNOFFICIAL FOUND",
+        "chm" => "stream: Heuristics.Limits.Exceeded.Chm.UNOFFICIAL FOUND",
+        "7z" => "stream: Heuristics.Limits.Exceeded.SevenZip.UNOFFICIAL FOUND",
+        "egg" => "stream: Heuristics.Limits.Exceeded.Egg.UNOFFICIAL FOUND",
+        "iso" => "stream: Heuristics.Limits.Exceeded.Iso.UNOFFICIAL FOUND",
+        _ => throw new ArgumentOutOfRangeException(nameof(check), check, "Unknown check.")
+    };
 
     public void Start()
     {
@@ -70,9 +95,9 @@ internal sealed class FakeClamd : IAsyncDisposable
         {
             while (true)
             {
-                connections.Add(ServeAsync(
-                    await listener.AcceptTcpClientAsync(cancellationToken),
-                    cancellationToken));
+                TcpClient client = await listener.AcceptTcpClientAsync(cancellationToken);
+                // On another thread, because an answer of a test can block.
+                connections.Add(Task.Run(() => ServeAsync(client, cancellationToken), CancellationToken.None));
             }
         }
         catch (Exception exception) when (exception is OperationCanceledException or SocketException)
@@ -84,6 +109,7 @@ internal sealed class FakeClamd : IAsyncDisposable
 
     private async Task ServeAsync(TcpClient client, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _connections);
         try
         {
             using (client)
@@ -136,7 +162,18 @@ internal sealed class FakeClamd : IAsyncDisposable
             content.Write(chunk);
         }
 
-        string text = Encoding.ASCII.GetString(content.ToArray());
+        byte[] bytes = content.ToArray();
+        if (ClamAvSelfTestCheck.All.FirstOrDefault(check => check.Content.AsSpan().SequenceEqual(bytes)) is { } selfTest)
+        {
+            if (selfTest == ClamAvSelfTestCheck.All[0])
+            {
+                Interlocked.Increment(ref _selfTests);
+            }
+
+            return SelfTestAnswer(selfTest.Name);
+        }
+
+        string text = Encoding.ASCII.GetString(bytes);
         _scans.Enqueue(text);
         return Answer(text);
     }

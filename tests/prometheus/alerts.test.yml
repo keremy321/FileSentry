@@ -120,6 +120,19 @@ tests:
       - expr: ALERTS{alertname="FileSentryClamAvUnavailable", alertstate="firing"}
         eval_time: 42m
 
+  - name: ClamAV gives a wrong answer in its self-test
+    input_series:
+      - series: 'filesentry_clamav_self_test{job="filesentry-api"}'
+        values: 1x4 _x10 1x4 0x10
+    promql_expr_test:
+      - expr: ALERTS{alertname="FileSentryClamAvSelfTestFailed", alertstate="firing"}
+        eval_time: 19m
+      - expr: ALERTS{alertname="FileSentryClamAvSelfTestFailed", alertstate="firing"}
+        eval_time: 22m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FileSentryClamAvSelfTestFailed", alertstate="firing", job="filesentry-api", severity="critical"}'
+            value: 1
+
   - name: The oldest file waits for longer than 30 minutes
     input_series:
       - series: 'filesentry_backlog_oldest_age_seconds{job="filesentry-api"}'

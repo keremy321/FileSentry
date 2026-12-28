@@ -172,6 +172,14 @@ Do not restart the API. It continues by itself. See [During a ClamAV outage](dep
 [low-resource profile](deployment.md#servers-with-less-memory), ClamAV does not answer for up to a minute or a little more once a day. That
 causes no alert.
 
+### FileSentryClamAvSelfTestFailed
+
+**Critical.** ClamAV answers, but it did not find a test text, or did not report content that it cannot scan completely. No file becomes `Clean` until this is
+repaired. Files wait and use up no attempt. But files that became `Clean` shortly before may not have been scanned completely.
+
+`docker compose logs api | grep 'self-test'` names the check and the time. Then follow
+[ClamAV failed its self-test](deployment.md#clamav-failed-its-self-test).
+
 ### FileSentryFilesWaitTooLong
 
 **Warning.** The oldest file has waited for its result for more than 30 minutes.

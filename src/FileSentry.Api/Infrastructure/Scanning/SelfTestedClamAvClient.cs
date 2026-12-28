@@ -1,0 +1,49 @@
+using FileSentry.Api.Domain.Scanning;
+
+namespace FileSentry.Api.Infrastructure.Scanning;
+
+// The only scanner of the application. It treats a ClamAV that did not pass its self-test like one that does not
+// answer, so files wait. ClamAvClient alone would trust every answer.
+public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest selfTest) : IClamAvClient
+{
+    public async Task<bool> PingAsync(CancellationToken cancellationToken)
+    {
+        if (await client.PingAsync(cancellationToken))
+        {
+            return await selfTest.GetPassAsync(cancellationToken) is not null;
+        }
+
+        selfTest.ReportConnectionLost();
+        return false;
+    }
+
+    public async Task<ClamAvScanResult> ScanAsync(Stream content, CancellationToken cancellationToken)
+    {
+        if (await selfTest.GetPassAsync(cancellationToken) is not { } pass)
+        {
+            return ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable);
+        }
+
+        ClamAvScanResult result = await client.ScanAsync(content, cancellationToken);
+        if (result.FailureCode is ScanFailureCode.ScannerUnavailable
+            or ScanFailureCode.Timeout
+            or ScanFailureCode.MalformedResponse
+            or ScanFailureCode.ScannerError)
+        {
+            selfTest.ReportConnectionLost();
+        }
+
+        // Detected malware counts in every case.
+        if (result.Result != ScanAttemptResult.Clean
+            || await selfTest.ConfirmAsync(pass, result.ScannerVersion, cancellationToken))
+        {
+            return result;
+        }
+
+        // A wrong answer in the self-test is not caused by the file. But if ClamAV stopped answering, this file can be
+        // the cause, so it counts like a connection that is lost during a scan. Otherwise it could be repeated forever.
+        return selfTest.HasFailed
+            ? ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable)
+            : ClamAvScanResult.Failed(ScanFailureCode.ScannerUnavailable, isRetryable: true);
+    }
+}

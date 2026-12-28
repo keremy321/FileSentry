@@ -10,7 +10,7 @@ public sealed record ClamAvScanResult(
     string? ScannerVersion = null)
 {
     // False only if the file cannot be the cause: the connection failed before any content was sent, or
-    // ClamAV has no signatures.
+    // ClamAV has no signatures or fails its self-test.
     public bool CountsAsAttempt { get; init; } = true;
 
     public static ClamAvScanResult Clean() => new(ScanAttemptResult.Clean);

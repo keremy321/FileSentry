@@ -1,7 +1,9 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Persistence;
 using FileSentry.Api.Security;
 using Microsoft.AspNetCore.Hosting;
@@ -156,13 +158,42 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
         {
             using TcpClient client = await _clamAvListener.AcceptTcpClientAsync(cancellationToken);
             await using NetworkStream stream = client.GetStream();
-            byte[] command = new byte[ExpectedClamAvPing.Length];
-            await stream.ReadExactlyAsync(command, cancellationToken);
-
-            if (command.AsSpan().SequenceEqual(ExpectedClamAvPing))
+            try
             {
-                await stream.WriteAsync(ClamAvPong, cancellationToken);
+                byte[] command = new byte[ExpectedClamAvPing.Length];
+                await stream.ReadExactlyAsync(command, cancellationToken);
+
+                if (command.AsSpan().SequenceEqual(ExpectedClamAvPing))
+                {
+                    await stream.WriteAsync(ClamAvPong, cancellationToken);
+                }
+                else if (command.AsSpan().SequenceEqual("zINSTR"u8))
+                {
+                    await AnswerSelfTestAsync(stream, cancellationToken);
+                }
             }
+            catch (IOException)
+            {
+                // The client went away.
+            }
+        }
+    }
+
+    // Before a scanned file becomes Clean, the API checks this scanner. Its contents arrive in one chunk.
+    private static async Task AnswerSelfTestAsync(NetworkStream stream, CancellationToken cancellationToken)
+    {
+        byte[] header = new byte["EAM\0"u8.Length + sizeof(uint)];
+        await stream.ReadExactlyAsync(header, cancellationToken);
+        byte[] content = new byte[Math.Min(
+            BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(header.Length - sizeof(uint))),
+            1024 * 1024)];
+        await stream.ReadExactlyAsync(content, cancellationToken);
+        if (ClamAvSelfTestCheck.All.FirstOrDefault(check => check.Content.AsSpan().SequenceEqual(content)) is { } selfTest)
+        {
+            await stream.ReadExactlyAsync(new byte[sizeof(uint)], cancellationToken);
+            await stream.WriteAsync(
+                Encoding.ASCII.GetBytes(FakeClamd.PassSelfTest(selfTest.Name) + "\0"),
+                cancellationToken);
         }
     }
 }

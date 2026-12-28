@@ -39,6 +39,23 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
     public Task<string?> GetVersionAsync(CancellationToken cancellationToken) =>
         TrySendCommandAsync(VersionCommand, MaximumVersionLength, cancellationToken);
 
+    // For the self-test: the answer as ClamAV sent it, or null if no complete one arrives in time. The content must
+    // fit into one chunk.
+    public Task<string?> ScanSmallContentAsync(byte[] content, CancellationToken cancellationToken)
+    {
+        byte[] length = new byte[sizeof(uint)];
+        BinaryPrimitives.WriteUInt32BigEndian(length, (uint)content.Length);
+        return TrySendCommandAsync(
+            [.. InStreamCommand, .. length, .. content, .. new byte[sizeof(uint)]],
+            MaximumResponseLength,
+            cancellationToken);
+    }
+
+    // True if ClamAV scanned the content and gave a verdict, and false for an error.
+    public static bool IsVerdict(string? answer) =>
+        ParseResponse(answer) is { Result: not ScanAttemptResult.Failed }
+            or { FailureCode: ScanFailureCode.ScannerSizeLimit };
+
     public async Task<ClamAvScanResult> ScanAsync(
         Stream content,
         CancellationToken cancellationToken)
@@ -73,7 +90,7 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
     }
 
     // Without its daily signatures ClamAV answers only "ClamAV 1.4.7", and also calls malware harmless.
-    private static bool ReportsMissingSignatures(string? version)
+    public static bool ReportsMissingSignatures(string? version)
     {
         string[] parts = version?.Split('/') ?? [];
         return parts.Length != 0

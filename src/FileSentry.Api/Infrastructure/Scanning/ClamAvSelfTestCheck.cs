@@ -1,0 +1,154 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Text;
+
+namespace FileSentry.Api.Infrastructure.Scanning;
+
+// One small and harmless content that ClamAV must answer in a known way. The limits for sizes are not here, because
+// content that exceeds them needs seconds. IncompleteScanTests checks them with the delivered settings.
+public sealed class ClamAvSelfTestCheck
+{
+    // Our own signatures use this name too, so that the API handles both in the same way.
+    private const string LimitReport = "stream: Heuristics.Limits.Exceeded.";
+
+    // ClamAV opens archives inside of archives up to a depth of 17.
+    private const int HalfDepth = 10;
+
+    private readonly Func<string, bool> _isExpected;
+
+    private ClamAvSelfTestCheck(string name, string problem, byte[] content, Func<string, bool> isExpected)
+    {
+        Name = name;
+        Problem = problem;
+        Content = content;
+        _isExpected = isExpected;
+    }
+
+    // In this order: the check of the cache needs ClamAV to know the content of the one before it.
+    public static IReadOnlyList<ClamAvSelfTestCheck> All { get; } = CreateAll();
+
+    public string Name { get; }
+
+    // For the log.
+    public string Problem { get; }
+
+    public byte[] Content { get; }
+
+    public bool IsExpected(string? answer) => answer is not null && _isExpected(answer);
+
+    private static ClamAvSelfTestCheck[] CreateAll()
+    {
+        byte[] known = Nest("FileSentry self-test 1"u8.ToArray(), HalfDepth);
+        return
+        [
+            // In parts, so that no virus scanner reports this program.
+            new(
+                "malware",
+                "it did not find the EICAR test text.",
+                Encoding.ASCII.GetBytes(string.Concat(
+                    "X5O!P%@AP[4\\PZX54(P^)7CC)7}$", "EICAR-STANDARD-ANTIVIRUS-TEST-FILE", "!$H+H*")),
+                answer => answer.EndsWith(" FOUND", StringComparison.Ordinal)
+                    && !answer.StartsWith(LimitReport, StringComparison.Ordinal)),
+            new(
+                "limits",
+                "it did not report content above its limits. AlertExceedsMax must be on, and MaxRecursion must have its default.",
+                Nest("FileSentry self-test 2"u8.ToArray(), 2 * HalfDepth),
+                IsLimitReport("Max")),
+            new(
+                "harmless",
+                "it did not accept harmless content.",
+                known,
+                answer => string.Equals(answer, "stream: OK", StringComparison.Ordinal)),
+            // Too deep as well, but its inner half was clean just now. A ClamAV that remembers this skips that half,
+            // so it does not reach its limit and reports nothing.
+            new(
+                "cache",
+                "it did not scan content again that it had seen before. DisableCache must be on.",
+                Nest(known, HalfDepth),
+                IsLimitReport("Max")),
+            Signature("cab", "Cab", [.. "MSCF"u8, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+            Signature("chm", "Chm", [.. "ITSF"u8, 3, 0, 0, 0]),
+            Signature("7z", "SevenZip", [.. "7z"u8, 0xBC, 0xAF, 0x27, 0x1C, 0, 4]),
+            Signature("egg", "Egg", [.. "EGGA"u8, 0, 1, 1, 2, 3, 4, 0, 0, 0, 0]),
+            Signature("iso", "Iso", CreateIso())
+        ];
+    }
+
+    private static ClamAvSelfTestCheck Signature(string name, string signature, byte[] content) => new(
+        name,
+        "it did not report an archive that it can scan only in part. The signatures of FileSentry are missing.",
+        content,
+        IsLimitReport(signature));
+
+    // ClamAV adds ".UNOFFICIAL" to the names of our signatures.
+    private static Func<string, bool> IsLimitReport(string name) => answer =>
+        answer.StartsWith(LimitReport + name, StringComparison.Ordinal)
+        && answer.EndsWith(" FOUND", StringComparison.Ordinal);
+
+    private static byte[] Nest(byte[] content, int depth)
+    {
+        for (int level = 0; level < depth; level++)
+        {
+            using var file = new MemoryStream();
+            using (var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                ZipArchiveEntry entry = archive.CreateEntry("a", CompressionLevel.NoCompression);
+                // Always the same content, so that a cache of ClamAV that is still on knows it.
+                entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                using Stream stream = entry.Open();
+                stream.Write(content);
+            }
+
+            content = file.ToArray();
+        }
+
+        return content;
+    }
+
+    // ClamAV recognizes an ISO file only by its complete structure: 16 empty sectors, a volume with the root directory
+    // in sector 18, the end of the volumes, the directory with one file, and the file.
+    private static byte[] CreateIso()
+    {
+        const int sector = 2048;
+        byte[] iso = new byte[(19 * sector) + 8];
+        Span<byte> volume = iso.AsSpan(16 * sector);
+        "\u0001CD001\u0001"u8.CopyTo(volume);
+        WriteBothOrders(volume[128..], sector, sizeof(ushort));
+        WriteEntry(volume[156..], "\0"u8, 18, sector, flags: 2);
+        Span<byte> end = iso.AsSpan(17 * sector);
+        end[0] = 0xFF;
+        "CD001\u0001"u8.CopyTo(end[1..]);
+        Span<byte> directory = iso.AsSpan(18 * sector);
+        WriteEntry(directory, "\0"u8, 18, sector, flags: 2);
+        WriteEntry(directory[34..], "\u0001"u8, 18, sector, flags: 2);
+        WriteEntry(directory[68..], "A;1"u8, 19, 8, flags: 0);
+        "harmless"u8.CopyTo(iso.AsSpan(19 * sector));
+        return iso;
+    }
+
+    private static void WriteEntry(Span<byte> target, ReadOnlySpan<byte> name, int sector, int size, byte flags)
+    {
+        target[0] = (byte)(33 + name.Length);
+        WriteBothOrders(target[2..], sector, sizeof(uint));
+        WriteBothOrders(target[10..], size, sizeof(uint));
+        target[25] = flags;
+        WriteBothOrders(target[28..], 1, sizeof(ushort));
+        target[32] = (byte)name.Length;
+        name.CopyTo(target[33..]);
+    }
+
+    // ISO 9660 stores each number twice.
+    private static void WriteBothOrders(Span<byte> target, int value, int size)
+    {
+        if (size == sizeof(ushort))
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(target, (ushort)value);
+            BinaryPrimitives.WriteUInt16BigEndian(target[size..], (ushort)value);
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(target, (uint)value);
+            BinaryPrimitives.WriteUInt32BigEndian(target[size..], (uint)value);
+        }
+    }
+}

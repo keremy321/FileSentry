@@ -172,7 +172,7 @@ Invoke-WebRequest http://127.0.0.1:8080/health/ready
 ```
 
 - `GET /health/live` checks that the process is running.
-- `GET /health/ready` checks the process, PostgreSQL, and ClamAV.
+- `GET /health/ready` checks the process, PostgreSQL, and ClamAV, including its last self-test.
 
 Readiness returns a failure status while either dependency is unavailable. That
 failure never makes quarantined content downloadable.
@@ -248,7 +248,7 @@ The durable workflow is:
 PendingScan -> Scanning -> Clean
                         -> Infected
                         -> ScanFailed -> PendingScan (bounded retry)
-                        -> PendingScan (ClamAV was not reachable; no attempt is counted)
+                        -> PendingScan (ClamAV was not reachable or failed its self-test; no attempt is counted)
 
 PendingScan / Scanning / Clean / Infected / ScanFailed -> Deleted
 ```
@@ -266,6 +266,9 @@ content may have been sent, everything counts as an attempt: a lost connection, 
 answer. So a file that crashes ClamAV ends as `ScanFailed` after three attempts, and the others are
 scanned. Files that already ended as `ScanFailed` are not scanned again. See
 [During a ClamAV outage](docs/deployment.md#during-a-clamav-outage).
+
+FileSentry also tests about once per minute whether ClamAV has the right settings and signatures. Without a passed
+[self-test](docs/architecture.md#self-test-of-clamav), files wait in the same way, and none becomes `Clean`.
 
 ### Storage quotas
 

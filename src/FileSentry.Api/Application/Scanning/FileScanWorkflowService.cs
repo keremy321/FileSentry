@@ -28,7 +28,8 @@ public sealed class FileScanWorkflowService(
     StoredFilePromotionObserver? promotionObserver = null,
     StorageDisk? storageDisk = null,
     ScanMetrics? metrics = null,
-    WorkerHealth? health = null)
+    WorkerHealth? health = null,
+    ClamAvSelfTest? selfTest = null)
 {
     private const int RecoveryBatchSize = 100;
 
@@ -38,8 +39,8 @@ public sealed class FileScanWorkflowService(
 
     private readonly StorageDisk _disk = storageDisk ?? StorageDisk.Default;
 
-    // Of the last deferred promotion, only for the metrics.
-    private PromotionDeferral _deferral;
+    // Of the last deferred promotion, only for the metrics. Null while a promotion waits for ClamAV.
+    private PromotionDeferral? _deferral;
 
     // Whether the file that was finalized last still needs work: its scan failed and will be repeated, or
     // it is infected and its bytes could not be deleted.
@@ -157,7 +158,7 @@ public sealed class FileScanWorkflowService(
             record.CorrelationId);
     }
 
-    // Undoes a claim whose content never left this process. The file waits again at its old place and
+    // Undoes a claim whose scan says nothing about the file. The file waits again at its old place and
     // the attempt is not counted. The claim can already be lost to a delete or to the recovery of
     // stale claims; then nothing changes. Not cancelable, because a claim that stays behind when the
     // host stops is later counted as interrupted.
@@ -179,11 +180,22 @@ public sealed class FileScanWorkflowService(
             return;
         }
 
-        DateTimeOffset now = timeProvider.GetUtcNow();
+        UndoAttempt(record, attempt, failureCode, timeProvider.GetUtcNow());
+        await dbContext.SaveChangesAsync(CancellationToken.None);
+        await transaction.CommitAsync(CancellationToken.None);
+    }
+
+    private void UndoAttempt(
+        FileRecord record,
+        ScanAttempt attempt,
+        ScanFailureCode? failureCode,
+        DateTimeOffset now)
+    {
         // The next claim uses the same attempt number.
         dbContext.ScanAttempts.Remove(attempt);
         record.Status = FileRecordStatus.PendingScan;
-        record.ScanAttemptCount = job.AttemptNumber - 1;
+        record.ScanAttemptCount = attempt.AttemptNumber - 1;
+        record.NextScanAttemptAtUtc = null;
         record.UpdatedAtUtc = now;
         ClearActiveClaim(record);
         auditWriter.Add(
@@ -194,10 +206,8 @@ public sealed class FileScanWorkflowService(
             newStatus: FileRecordStatus.PendingScan,
             failureCode: failureCode,
             durationMilliseconds: Math.Max(0, (long)(now - attempt.StartedAtUtc).TotalMilliseconds));
-        await dbContext.SaveChangesAsync(CancellationToken.None);
-        await transaction.CommitAsync(CancellationToken.None);
         logger.LogInformation(
-            "File {FileRecordId} waits again because no content was sent to ClamAV ({FailureCode}). The attempt does not count. CorrelationId={CorrelationId}",
+            "File {FileRecordId} waits again because it was not scanned, or the result does not count ({FailureCode}). The attempt does not count. CorrelationId={CorrelationId}",
             record.Id,
             failureCode,
             record.CorrelationId);
@@ -282,7 +292,7 @@ public sealed class FileScanWorkflowService(
         {
             FinalizationOutcome outcome = await FinalizeCompletedAttemptAsync(
                 fileRecordId, metrics?.GetTimestamp() ?? 0, cancellationToken);
-            if (outcome == FinalizationOutcome.Finalized)
+            if (outcome is FinalizationOutcome.Finalized or FinalizationOutcome.ScanRepeated)
             {
                 recovered++;
             }
@@ -290,7 +300,7 @@ public sealed class FileScanWorkflowService(
             unreadableInARow = outcome == FinalizationOutcome.PromotionUnreadable ? unreadableInARow + 1 : 0;
             if (outcome == FinalizationOutcome.PromotionDeferred || unreadableInARow == MaximumUnreadableInARow)
             {
-                // The rest would most likely not fit, or fail, either. This cannot starve another file:
+                // The rest would most likely not fit, wait for ClamAV, or fail, either. This cannot starve another file:
                 // the deferred ones move behind every file that is already due, so each poll starts
                 // with the next one.
                 break;
@@ -409,11 +419,15 @@ public sealed class FileScanWorkflowService(
                 copyDuration = metrics?.GetElapsedTime(copyStarted);
                 if (outcome != FinalizationOutcome.Finalized)
                 {
-                    // Persists only the time of the next promotion attempt and a failed flush, also
-                    // while the host stops.
+                    // Persists only the time of the next promotion attempt and a failed flush, or that the
+                    // file waits for a new scan, also while the host stops.
                     await dbContext.SaveChangesAsync(CancellationToken.None);
                     await transaction.CommitAsync(CancellationToken.None);
-                    metrics?.RecordDeferral(_deferral);
+                    if (_deferral is { } deferral)
+                    {
+                        metrics?.RecordDeferral(deferral);
+                    }
+
                     return outcome;
                 }
 
@@ -449,7 +463,7 @@ public sealed class FileScanWorkflowService(
         return FinalizationOutcome.Finalized;
     }
 
-    // Any outcome other than Finalized means that the promotion was deferred.
+    // Any outcome other than Finalized means that the promotion was deferred, or that the file is scanned again.
     //
     // An earlier attempt may have been interrupted anywhere, so each one starts from what is in
     // storage. The order is always the same: a complete copy in clean storage, verified there and
@@ -470,6 +484,28 @@ public sealed class FileScanWorkflowService(
         {
             DeferPromotion(record, attempt, now, PromotionDeferral.StorageNotVerified);
             return FinalizationOutcome.PromotionUnreadable;
+        }
+
+        if (selfTest is not null)
+        {
+            // Again, because the scan can be long ago. Every file that becomes Clean passes here.
+            bool isTrusted = await selfTest.GetPassAsync(cancellationToken) is not null;
+            if (selfTest.HasFailedSince(attempt.StartedAtUtc)
+                && StoredFileOpener.Check(
+                    storagePaths.GetQuarantinePath(record.StorageName),
+                    record.SizeBytes) == StoredFileStatus.Available)
+            {
+                // ClamAV may have been wrong about this file already.
+                _deferral = null;
+                UndoAttempt(record, attempt, ScanFailureCode.ScannerUnavailable, now);
+                return FinalizationOutcome.ScanRepeated;
+            }
+
+            if (!isTrusted)
+            {
+                DeferPromotion(record, attempt, now, reason: null);
+                return FinalizationOutcome.PromotionDeferred;
+            }
         }
 
         StoredFileStatus? quarantine = null;
@@ -1009,7 +1045,7 @@ public sealed class FileScanWorkflowService(
         FileRecord record,
         ScanAttempt attempt,
         DateTimeOffset now,
-        PromotionDeferral reason)
+        PromotionDeferral? reason)
     {
         _deferral = reason;
         // Doubles the time since the scan completed, within the configured retry delays.
@@ -1267,8 +1303,11 @@ public sealed class FileScanWorkflowService(
         NotFinalized,
         Finalized,
 
-        // Clean storage lacks space.
+        // Clean storage lacks space, or ClamAV has not passed its self-test.
         PromotionDeferred,
+
+        // ClamAV failed its self-test after the scan, so the file waits for a new one.
+        ScanRepeated,
 
         // Storage or stored content could not be used: read, written, locked, flushed, or removed. The
         // next files are still tried, because the cause can be this one.

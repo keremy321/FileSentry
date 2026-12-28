@@ -16,7 +16,7 @@ public sealed class ClamAvAvailability(
     public static readonly TimeSpan IdleCheckInterval = TimeSpan.FromSeconds(50);
 
     // ClamAV itself needs longer than this to load its signatures, so files wait little longer than
-    // necessary after it is back. A check is one small connection.
+    // necessary after it is back. A check is one small connection, and at most once per minute also the self-test.
     public static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromSeconds(15);
 
     // Long enough to store the result of a file and to claim the next one.
@@ -104,13 +104,13 @@ public sealed class ClamAvAvailability(
         if (!isAvailable)
         {
             LogLevel level = warningFilter.GetLevel("clamav-unavailable", LogLevel.Warning, LogLevel.Debug);
-            logger.Log(level, "ClamAV does not answer. Files wait in quarantine until it answers again.");
+            logger.Log(level, "ClamAV does not answer, or it did not pass its self-test. Files wait in quarantine until it works again.");
             _outageWasLogged |= level == LogLevel.Warning;
         }
         else if (_outageWasLogged)
         {
             // Only after a logged warning, so it is limited in the same way.
-            logger.LogInformation("ClamAV answers again. Waiting files are scanned now.");
+            logger.LogInformation("ClamAV works again. Waiting files are scanned now.");
             _outageWasLogged = false;
         }
     }
