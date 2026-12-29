@@ -1,0 +1,141 @@
+using System.IO.Compression;
+using System.Text;
+using Docker.DotNet.Models;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
+using DotNet.Testcontainers.Containers;
+
+namespace FileSentry.IntegrationTests;
+
+// What the start script of the ClamAV service in the Compose file does with the directory for temporary files.
+[Collection(ClamAvContainerCollection.Name)]
+public sealed class ClamAvTemporaryFilesTests
+{
+    private const string TemporaryDirectory = "/var/lib/clamav-temp";
+    private const UnixFileModes Executable = UnixFileModes.UserRead | UnixFileModes.UserWrite | UnixFileModes.UserExecute
+        | UnixFileModes.GroupRead | UnixFileModes.GroupExecute | UnixFileModes.OtherRead | UnixFileModes.OtherExecute;
+
+    private static readonly string[] Leftovers =
+        ["20261228_101112-scantemp.0123456789/html-tmp.1/nocomment.html", "clamav-0123456789abcdef.tmp"];
+
+    private static readonly string[] OtherFiles = ["clamav-notes.txt", "other/clamav-1.tmp", "backup.tmp"];
+
+    [Fact]
+    public async Task ServiceStart_DeletesOnlyTheLeftoversOfClamAv()
+    {
+        await using IContainer container = CreateWithFiles().Build();
+
+        Assert.Equal(OtherFiles.Order(StringComparer.Ordinal), await RunAndListFilesAsync(container));
+    }
+
+    // For example "clamscan" from the upgrade guide, while the service scans uploads.
+    [Fact]
+    public async Task Command_DeletesNothing()
+    {
+        await using IContainer container = CreateWithFiles("/init").Build();
+
+        Assert.Equal(
+            Leftovers.Concat(OtherFiles).Order(StringComparer.Ordinal),
+            await RunAndListFilesAsync(container));
+    }
+
+    [Fact]
+    public async Task SecondService_DoesNotDeleteTheFilesOfTheFirst()
+    {
+        const string runningScan = $"{TemporaryDirectory}/clamav-running.tmp";
+        await using IContainer container = WithOwnInit(
+            $"[ ! -f {runningScan} ] || exit 0; touch {runningScan}; exec sleep 120").Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await container.StartAsync(timeout.Token);
+        while ((await container.ExecAsync(["test", "-f", runningScan], timeout.Token)).ExitCode != 0)
+        {
+            await Task.Delay(100, timeout.Token);
+        }
+
+        ExecResult second = await container.ExecAsync(
+            ClamAvContainerFixture.ReadEntrypointOfDefaultDeployment(), timeout.Token);
+
+        Assert.True(second.ExitCode == 0, second.Stderr);
+        Assert.Equal(0, (await container.ExecAsync(["test", "-f", runningScan], timeout.Token)).ExitCode);
+    }
+
+    [Fact]
+    public async Task ClamAv_UsesTheDirectory_WhichOnlyItCanOpen_AlsoAfterARestart()
+    {
+        await using IContainer container = WithOwnInit(
+            $"grep -h '^TemporaryDirectory ' /etc/clamav/clamd.conf; stat -c '%U %a' {TemporaryDirectory}").Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        for (int start = 0; start < 2; start++)
+        {
+            await container.StartAsync(timeout.Token);
+            Assert.Equal(0, await container.GetExitCodeAsync(timeout.Token));
+        }
+
+        (string output, _) = await container.GetLogsAsync(timestampsEnabled: false, ct: timeout.Token);
+        string[] expected = [$"TemporaryDirectory {TemporaryDirectory}", "clamav 700"];
+        Assert.Equal([.. expected, .. expected], SplitLines(output));
+    }
+
+    // clamscan reports nothing if it could not unpack a document. So the script stops it, before or during the scan.
+    [Theory]
+    [InlineData(100)]
+    [InlineData(1100)]
+    public async Task ScanCommandOfTheUpgradeGuide_IsStopped_WithTooLittleSpace(int sizeMiB)
+    {
+        await using IContainer container = ClamAvContainerFixture
+            .CreateContainer(withSignatures: true, IncompleteScanTests.ReadScanCommandOfTheUpgradeGuide())
+            .WithCreateParameterModifier(parameters => parameters.HostConfig!.Tmpfs =
+                new Dictionary<string, string> { [TemporaryDirectory] = $"size={sizeMiB}m" })
+            .WithResourceMapping(CreateLargeArchive(), FilePath.Of("/scan/large"))
+            .Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        await container.StartAsync(timeout.Token);
+
+        long exitCode = await container.GetExitCodeAsync(timeout.Token);
+
+        (string output, string errors) = await container.GetLogsAsync(ct: timeout.Token);
+        Assert.Equal(143, exitCode); // ended by SIGTERM
+        Assert.Contains("STOPPED: too little disk space", errors, StringComparison.Ordinal);
+        Assert.DoesNotContain("SCAN SUMMARY", output, StringComparison.Ordinal);
+    }
+
+    // Harmless, and 200 MiB when it is unpacked.
+    private static byte[] CreateLargeArchive()
+    {
+        using var output = new MemoryStream();
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            using Stream entry = archive.CreateEntry("large.txt", CompressionLevel.Fastest).Open();
+            byte[] block = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("harmless text\n", 1 << 16)));
+            for (int written = 0; written < 200 * 1024 * 1024; written += block.Length)
+            {
+                entry.Write(block);
+            }
+        }
+
+        return output.ToArray();
+    }
+
+    private static ContainerBuilder CreateWithFiles(params string[] command) => Leftovers.Concat(OtherFiles).Aggregate(
+        WithOwnInit($"cd {TemporaryDirectory}; find . -type f | sed 's|^./||'", command),
+        (builder, name) => builder.WithResourceMapping("x"u8.ToArray(), FilePath.Of($"{TemporaryDirectory}/{name}")));
+
+    // The signatures are only imitated, and this script runs in place of the one that starts ClamAV.
+    private static ContainerBuilder WithOwnInit(string script, params string[] command) =>
+        ClamAvContainerFixture.CreateContainer(withSignatures: false, command)
+            .WithResourceMapping("x"u8.ToArray(), FilePath.Of("/var/lib/clamav/main.cvd"))
+            .WithResourceMapping("x"u8.ToArray(), FilePath.Of("/var/lib/clamav/daily.cvd"))
+            .WithResourceMapping(Encoding.ASCII.GetBytes($"#!/bin/sh\n{script}\n"), FilePath.Of("/init"), fileMode: Executable);
+
+    private static async Task<string[]> RunAndListFilesAsync(IContainer container)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await container.StartAsync(timeout.Token);
+        long exitCode = await container.GetExitCodeAsync(timeout.Token);
+        (string output, string errors) = await container.GetLogsAsync(timestampsEnabled: false, ct: timeout.Token);
+        Assert.True(exitCode == 0, errors);
+        return [.. SplitLines(output).Order(StringComparer.Ordinal)];
+    }
+
+    private static string[] SplitLines(string output) => output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+}
