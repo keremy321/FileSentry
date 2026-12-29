@@ -370,7 +370,6 @@ Accepted or unverified risks:
 
 Follow-ups:
 
-- #118: answer requests with a service key with an error code while PostgreSQL is down, and count such uploads.
 - #122: stream the file list without `limit`, whose memory grows with the number of files.
 - #123: faster storage maintenance above 1.6 million files.
 - #124: uploads that do not become slower with very many files of an owner, or with a total limit.

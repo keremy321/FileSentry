@@ -42,7 +42,8 @@ file does not repeat them.
 
 - `DisableCache` stays on for ClamAV 1.4. Without it, ClamAV skips content that has the MD5 and size of clean content. The slower scan of DOCX files
   is accepted.
-- The tests wait until ClamAV answers with `clamdcheck.sh`. The port check of Testcontainers can report ready too early.
+- Since #151, which was merged after the release, the tests wait until `clamdcheck.sh` gets an answer from ClamAV. The port check of
+  Testcontainers can report ready too early.
 
 ## Decisions from v1.2.1 that still apply
 
