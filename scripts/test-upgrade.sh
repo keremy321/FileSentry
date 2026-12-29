@@ -187,6 +187,25 @@ as alice 200 GET /api/v1/files/usage
 [[ "$(body_value .usedBytes)" == "$retained_bytes" ]] || fail "The storage usage does not match the upgraded files."
 check_storage_maintenance
 
+log "Checking the stored files with the commands of the guide."
+# shellcheck disable=SC2016
+waiting="$("${compose[@]}" exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \
+  "SELECT COUNT(*) FROM \"FileRecords\" WHERE \"Status\" = 'Scanning';")"
+[[ "$waiting" =~ [[:space:]]0[[:space:]] ]] || fail "Files still wait for their release: $waiting"
+# Usage: check_documents <exit code> <expected output>
+check_documents() {
+  local code=0 output
+  output="$("${compose[@]}" run --rm --no-deps migrate --check-documents 2> "$work_dir/check.log")" || code=$?
+  [[ "$code" == "$1" && "$output" == "$2" ]] \
+    || { tail --lines=20 "$work_dir/check.log" >&2; fail "The check of the stored files ended with $code: $output"; }
+}
+check_documents 0 $'Checked files: 4\nFiles with a problem: 0\nFiles that could not be checked: 0'
+damaged="$(random_hex 16).quarantine"
+damaged_path="/var/lib/filesentry/clean/$damaged"
+run_in_storage "printf 'PK\\003\\004' > $damaged_path && chown \$APP_UID $damaged_path" 2> /dev/null
+check_documents 1 "clean/$damaged: not a valid document"$'\nChecked files: 5\nFiles with a problem: 1\nFiles that could not be checked: 0'
+run_in_storage "rm $damaged_path" 2> /dev/null
+
 log "Uploading and deleting on the new version."
 login alice
 check_new_upload alice new.pdf
@@ -198,7 +217,7 @@ check_storage_maintenance
 
 log "Rolling back to $old_version from the backup."
 "${compose[@]}" stop api > /dev/null 2>&1
-"${compose[@]}" exec -T clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
+"${compose[@]}" exec -T clamav sh -c 'rm /var/lib/clamav/filesentry.*'
 "${compose[@]}" down > /dev/null 2>&1
 git -C "$checkout" checkout --quiet --detach "$old_version"
 rm --recursive "$checkout/data"
