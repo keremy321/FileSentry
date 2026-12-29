@@ -583,7 +583,8 @@ run_full_disk_scans() {
   check_waiting_files
   check_download alice report.pdf
   last_long_enough
-  has_attempts '= 0' || fail "The full disk used a scan attempt."
+  [[ "$(sql "SELECT count(*) FROM \"FileRecords\" WHERE \"Status\" = 'PendingScan' AND \"ScanAttemptCount\" = 0")" == 4 ]] \
+    || fail "The full disk used a scan attempt."
   api_is_ready || fail "The full disk for ClamAV stopped the API."
   empty scan
   wait_for 120 "Files still wait for a result." nothing_waits
