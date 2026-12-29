@@ -2,8 +2,8 @@
 
 ## Status
 
-**v1.2.4 comes first.** ClamAV can answer `OK` if it has no disk space for its temporary files. Issue #156 contains the fix. No v1.3.0 pull
-request is merged before v1.2.4 is released, because a release always contains everything on `main`.
+**v1.2.4 comes first.** ClamAV can answer `OK` if it has no disk space for its temporary files. Issue #156 describes the work. No other
+v1.3.0 pull request is merged before v1.2.4 is released, because a release always contains everything on `main`.
 
 v1.2.3 was released on 2026-12-29 from commit `3950065`. It fixes a security problem: ClamAV did not check some content, and the file became `Clean`
 (advisory `GHSA-5qxw-gx4h-x23v`).
@@ -14,10 +14,10 @@ different file with the same MD5 became `Clean` without a scan (advisory `GHSA-2
 v1.2.1 was released on 2026-12-27 from commit `eccc198`. It fixes another security problem: ClamAV scanned some files only
 in part, and they became `Clean` (advisory `GHSA-6r9v-h536-8vh9`). v1.2.0 was released from `22f5710`; issue #90 records its checks.
 
-**Work on v1.3.0 has started.** The owner approved its plan on 2026-12-26. The issues #118 and #133 to #144 contain the work. Issue #144 has
-the rules for all of them, the security model of the Lite mode, the order, and the points that go to the owner first.
+**Work on v1.3.0 has started.** The owner approved its plan on 2026-12-26. The issues #118 and #133 to #144 contain the work. #136 is done.
+#118 is done too, and was released with v1.2.3. Issue #144 has the rules for all of them, the security model of the Lite mode, the order, and the points that go to the owner first.
 
-**Merging:** the owner allowed merging a v1.3.0 pull request after an independent review, if all acceptance criteria, required checks, and
+**Merging:** after the release of v1.2.4, the owner allows merging a v1.3.0 pull request after an independent review, if all acceptance criteria, required checks, and
 security guarantees are met. This covers no tag, release, advisory, package, or anything that costs money. Each of these needs the
 approval of the owner. An issue can require more, such as a second review or the approval of the owner (#136). The points in #144 and in the
 issues go to the owner first.
@@ -46,12 +46,14 @@ file does not repeat them.
 
 ## Decisions from v1.2.3 that still apply
 
-- The fix has two parts: rules and settings of ClamAV in the Compose file, and the stricter check of DOCX files in the image. A release needs both.
+- The fix has two parts: rules and settings of ClamAV in the Compose file, and the stricter check of DOCX files in the image. An installation needs both.
 - The rules depend on the list of types that ClamAV ignores, which is part of its signatures. `ci.yml` therefore also runs every
   week, and `IncompleteScanTests` checks them.
-- Do not move to ClamAV 1.5 without a new test of all scan limits. The rules for web pages have no effect there.
+- Do not move to ClamAV 1.5 without a new test of all scan limits. The setting for web pages in
+  `filesentry.cfg` applies only to ClamAV 1.4.
 - The API repeats the check of a DOCX directly before the release of the file.
-- The published image had +3.2, +5.2, +5.5, +13.7, and +1.7 MiB for the memory of the API with small files, median +5.2 MiB, budget +10 MiB.
+- Compared with v1.1.0, the API of the published image needed +3.2, +5.2, +5.5, +13.7, and +1.7 MiB more memory with small files. The median is
+  +5.2 MiB, and the budget is +10 MiB.
 
 ## Decisions from v1.2.2 that still apply
 

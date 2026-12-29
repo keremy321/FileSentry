@@ -29,7 +29,7 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, alert rules, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark, monitoring test, and failure tests of the complete stack; Dependabot |
+| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, alert rules, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark, monitoring test, and failure tests of the complete stack, and weekly CI tests with the current ClamAV signatures; Dependabot |
 | Metrics | OpenTelemetry SDK, OTLP only, off by default; optional Prometheus example with alert rules |
 | Distribution | API image on GHCR and client preview on nuget.org, published by workflows behind the owner's approval |
 
@@ -242,7 +242,8 @@ unfinished uploads at once (`429 UPLOAD_CONCURRENCY_LIMITED`), and each upload b
 total time limit (`408 UPLOAD_TIMEOUT`). Uploads that do not fit the server-wide capacity
 limit get `507 STORAGE_CAPACITY_EXCEEDED`. While too many files wait for a scan, uploads get
 `503 SCAN_BACKLOG_FULL` with `Retry-After`. While storage is not verified, uploads, downloads, and deletes get
-`503 STORAGE_NOT_VERIFIED`.
+`503 STORAGE_NOT_VERIFIED`. While PostgreSQL cannot be reached, requests get `503 DATABASE_UNAVAILABLE` with `Retry-After`, except for
+uploads of users, which keep their own error codes.
 
 Paging is opt-in. A request without `limit` and `cursor` returns the full list as before,
 and the next cursor is returned in the `X-Next-Cursor` header.

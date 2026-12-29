@@ -4,8 +4,8 @@ FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NE
 Core, PostgreSQL, ClamAV, and Docker.
 
 **Status:** v1.2.3 was released on 2026-12-29, with a container image on GHCR; see its
-[release notes](release-notes/v1.2.3.md). The C# client on nuget.org is still the preview from v1.1.0. Work on v1.3.0 has
-started.
+[release notes](release-notes/v1.2.3.md). The C# client on nuget.org is still the preview from v1.1.0. v1.2.4 comes
+next. Work on v1.3.0 has started.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -172,7 +172,9 @@ through owner-protected endpoints.
 ### v1.2.3
 
 - a security fix: ClamAV scans or reports content that it ignored before, and also searches the original text of web pages. The API checks the
-  structure of a DOCX more strictly and rejects one that two programs could read differently.
+  structure of a DOCX more strictly and rejects one that two programs could read differently. Some gaps remain, see the [threat model](threat-model.md);
+- while PostgreSQL cannot be reached, requests with a service key and requests of users get `503 DATABASE_UNAVAILABLE` (#118). Uploads of users
+  keep their own error codes.
 
 ## Architecture and trust boundaries
 
@@ -269,7 +271,7 @@ grows.
 - v1.2.3, [described above](#v123), a security fix in pull request #154.
 - v1.2.4, in progress: no `Clean` result if ClamAV has no space for its temporary files, in issue #156. It is released before v1.3.0.
 - v1.3.0, in progress: an optional Lite mode that scans one file per request and stores nothing, signature updates with less memory, and a
-  self-test of ClamAV, in the issues #118 and #133 to #144. Issue #144 has the rules and the order.
+  self-test of ClamAV, in the issues #133 to #144. Issue #144 has the rules and the order.
 - Deferred, without a date: limits of very large installations (#122 to #125), and tracing (#91), if operation shows a need for it.
 - Later, if users ask: a Python SDK, webhooks, more integration examples, and YARA or
   other scan engines. Each needs an issue that the owner approves. Webhooks and extra engines
