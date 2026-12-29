@@ -9,7 +9,7 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
     public async Task<bool> PingAsync(CancellationToken cancellationToken)
     {
         long requested = selfTest.GetTimestamp();
-        if (await client.PingAsync(cancellationToken))
+        if (await CheckClientAsync(cancellationToken))
         {
             if (await selfTest.GetPassAsync(cancellationToken) is not { } pass)
             {
@@ -20,7 +20,6 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
             return true;
         }
 
-        selfTest.ReportConnectionLost();
         return false;
     }
 
@@ -28,12 +27,11 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
     // time before. So the next file still needs its own test.
     public async Task<bool> PingWhileIdleAsync(CancellationToken cancellationToken)
     {
-        if (await client.PingAsync(cancellationToken))
+        if (await CheckClientAsync(cancellationToken))
         {
             return await selfTest.GetPassWhileIdleAsync(cancellationToken) is not null;
         }
 
-        selfTest.ReportConnectionLost();
         return false;
     }
 
@@ -75,5 +73,21 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
         return selfTest.HasFailed
             ? ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable)
             : ClamAvScanResult.Failed(ScanFailureCode.ScannerUnavailable, isRetryable: true);
+    }
+
+    private async Task<bool> CheckClientAsync(CancellationToken cancellationToken)
+    {
+        (bool answers, bool reportsMissingSignatures) = await client.CheckAsync(cancellationToken);
+        if (reportsMissingSignatures)
+        {
+            // No test runs then, so this is the only place that can show it in readiness.
+            selfTest.ReportMissingSignatures();
+        }
+        else if (!answers)
+        {
+            selfTest.ReportConnectionLost();
+        }
+
+        return answers && !reportsMissingSignatures;
     }
 }

@@ -115,6 +115,42 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.Equal(0, _clamd.SelfTests);
     }
 
+    // ClamAV answers every PING, so nothing else would show in readiness that files wait.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingDailySignatures_AreNotReady_AsLongAsTheyAreMissing(bool hadPassed)
+    {
+        ClamAvAvailability worker = CreateAvailability();
+        string version = _clamd.Version;
+        if (hadPassed)
+        {
+            Assert.True(await worker.CheckWhileIdleAsync(default));
+            Assert.Equal(HealthStatus.Healthy, await CheckHealthAsync());
+            _time.Advance(worker.NextCheckIn);
+        }
+
+        int testsBefore = _clamd.SelfTests;
+        _clamd.Version = "ClamAV 1.4.7";
+        DateTimeOffset end = _time.GetUtcNow().AddMinutes(20);
+        while (_time.GetUtcNow() < end)
+        {
+            Assert.False(await worker.CheckWhileIdleAsync(default));
+            Assert.False(await _scanner.PingAsync(default));
+            Assert.Equal(HealthStatus.Unhealthy, await CheckHealthAsync());
+            Assert.False(_selfTest.IsShownAsPassed);
+            Assert.False(_selfTest.HasFailed);
+            AssertUncounted(await ScanAsync("clean"));
+            _time.Advance(worker.NextCheckIn);
+        }
+
+        Assert.Empty(_clamd.Scans);
+        Assert.Equal(testsBefore, _clamd.SelfTests);
+        _clamd.Version = version;
+        Assert.True(await worker.CheckWhileIdleAsync(default));
+        Assert.Equal(HealthStatus.Healthy, await CheckHealthAsync());
+    }
+
     [Theory]
     [InlineData("clean", ScanAttemptResult.Failed)]
     [InlineData("infected", ScanAttemptResult.Infected)]

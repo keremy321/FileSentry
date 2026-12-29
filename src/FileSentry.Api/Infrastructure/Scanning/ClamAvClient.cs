@@ -24,14 +24,18 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
     private static readonly byte[] PingCommand = Encoding.ASCII.GetBytes("zPING\0");
 
     // True if ClamAV answers and does not say that it has no signatures.
-    public async Task<bool> PingAsync(CancellationToken cancellationToken)
+    public async Task<bool> PingAsync(CancellationToken cancellationToken) =>
+        await CheckAsync(cancellationToken) is { Answers: true, ReportsMissingSignatures: false };
+
+    // The version is only requested if ClamAV answers.
+    public async Task<(bool Answers, bool ReportsMissingSignatures)> CheckAsync(CancellationToken cancellationToken)
     {
         string? response = await TrySendCommandAsync(
             PingCommand,
             MaximumPingLength,
             cancellationToken);
-        return string.Equals(response, "PONG", StringComparison.Ordinal)
-            && !ReportsMissingSignatures(await GetVersionAsync(cancellationToken));
+        bool answers = string.Equals(response, "PONG", StringComparison.Ordinal);
+        return (answers, answers && ReportsMissingSignatures(await GetVersionAsync(cancellationToken)));
     }
 
     // The answer to VERSION as ClamAV sent it, or null if no complete one arrives in time. It is not

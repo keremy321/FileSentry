@@ -287,7 +287,7 @@ only in part. Compose therefore changes this:
   `429` ends without an error, so the start script checks that the official `main` and `daily` signatures exist. Otherwise the container
   ends, and Docker starts it again. The API has its own check: if ClamAV answers that it has no daily
   signatures, the scan worker treats it like a ClamAV that does not answer, and an `OK` is no result. Files then wait without using up an
-  attempt. This has two gaps, also with another ClamAV installation. Readiness stays `200`. And the API cannot
+  attempt, and readiness is `503`. One gap remains, also with another ClamAV installation: the API cannot
   see that only the `main` signatures are missing, because ClamAV names just the version of the daily ones.
 
 `MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
@@ -399,7 +399,7 @@ harmless contents with known answers. No file becomes `Clean` without a passed t
 
 | Check | Expected answer | Notices |
 |---|---|---|
-| `malware` | The EICAR test text is found | A ClamAV that finds nothing, for example without its daily signatures |
+| `malware` | The EICAR test text is found | A ClamAV that does not find even this well-known text. Missing daily signatures show in the answer to `VERSION`, not here |
 | `pdf` | The EICAR test text in a compressed part of a PDF file is found | `ScanPDF` is off |
 | `limits` | 20 archives inside each other are reported | `AlertExceedsMax` is off, or `MaxRecursion` is 20 or more |
 | `harmless` | 10 archives inside each other are `OK` | A ClamAV that reports everything |
@@ -416,6 +416,9 @@ harmless contents with known answers. No file becomes `Clean` without a passed t
 So small files that follow each other share a test. The first file after a pause of more than 2 seconds needs a new one, and a scan that takes longer than
 2 seconds leads to one before the promotion of its file.
 
+If a file arrives just when the regular `PING` is due, it is claimed first. ClamAV is then tested before anything is sent, and the file is given back if
+the test does not pass.
+
 While no file waits, the worker still sends a `PING` every 50 seconds, but it tests only every 5 minutes. These tests protect no file. They only show wrong
 settings in the log, in readiness, and in the metric, so without uploads that can take up to 5 minutes. The answer to such a `PING` does not count for the
 2 seconds above. At the start, and at the first answered `PING` after an outage, the worker tests at once.
@@ -427,9 +430,9 @@ at most 15 seconds.
 
 | State | Reached by | Effect |
 |---|---|---|
-| No pass | Start, a lost connection, more than 2 seconds without an answer, or a pass older than one minute | A test must pass first. Until then no file is claimed or promoted. A running scan may use a pass of up to 10 minutes |
+| No pass | Start, a lost connection, more than 2 seconds without an answer, or a pass older than one minute | A test must pass first. Until then no file is scanned or promoted, and none stays claimed. A running scan may use a pass of up to 10 minutes |
 | Passed | All checks passed, on a connection that was not lost in between | Files are scanned and can become `Clean` |
-| Not answered | A check had no result: no answer, an error, two checks in a row that took more than 2 seconds, or no end after 30 seconds. Normal while ClamAV starts or loads signatures | Like an outage. A warning in the log. Readiness `503`, but after an earlier pass from the last 10 minutes only if the next test is not answered either. The worker repeats it after about a second |
+| Not answered | A check had no result: no answer, an error, two checks in a row that took more than 2 seconds, or no end after 30 seconds. Also if ClamAV answers, but names no daily signatures. Normal while ClamAV starts or loads signatures | Like an outage. A warning in the log. Readiness `503`, but after an earlier pass from the last 10 minutes only if the next test is not answered either. Missing daily signatures show at once. The worker repeats the test after about a second. If it was a test before a promotion, that can take up to 50 seconds |
 | Failed | A check had a wrong result | Like an outage, and also an error in the log and the metric `filesentry.clamav.self_test` = `0`. Only a passed test ends this state |
 
 **What stops a file from becoming `Clean`:**

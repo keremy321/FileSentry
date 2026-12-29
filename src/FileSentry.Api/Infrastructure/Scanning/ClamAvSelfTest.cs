@@ -225,6 +225,19 @@ public sealed class ClamAvSelfTest(
         }
     }
 
+    // ClamAV answers, but says that it has no daily signatures. Counts like a missed test, but shows at once.
+    public void ReportMissingSignatures()
+    {
+        lock (_lock)
+        {
+            _period++;
+            _pass = null;
+            _shownPass = null;
+            _lastRunMissed = true;
+            _missedTimestamp = timeProvider.GetTimestamp();
+        }
+    }
+
     // Whether ClamAV was found to give wrong answers at this time or later, as far as this process knows. After the clock
     // was set back, this is also true if it is not certain.
     public bool HasFailedSince(DateTimeOffset time)
