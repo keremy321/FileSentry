@@ -9,7 +9,6 @@ public sealed class ScanSpaceGuard(
     ITemporarySpaceProbe probe,
     StoragePathProvider storagePaths,
     IOptions<ClamAvOptions> options,
-    TimeProvider timeProvider,
     RepeatedWarningFilter warningFilter,
     ILogger<ScanSpaceGuard> logger)
 {
@@ -92,7 +91,7 @@ public sealed class ScanSpaceGuard(
     // Dispose it after the scan.
     public ScanSpaceWatch Watch()
     {
-        var watch = new ScanSpaceWatch(() => probe.Read(DirectoryPath), timeProvider);
+        var watch = new ScanSpaceWatch(() => probe.Read(DirectoryPath));
         watch.Start();
         return watch;
     }

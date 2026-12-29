@@ -30,12 +30,13 @@ public sealed class ScanSpaceWatch : IDisposable
     private long _lastStarted;
     private bool _hadEnoughSpace = true;
 
-    // Measures once. Start repeats it.
-    internal ScanSpaceWatch(Func<TemporarySpace> read, TimeProvider timeProvider)
+    // Measures once. Start repeats it. Only tests of this class use another clock: how much can be written depends on
+    // the real time.
+    internal ScanSpaceWatch(Func<TemporarySpace> read, TimeProvider? timeProvider = null)
     {
         _read = read;
-        _timeProvider = timeProvider;
-        _lastStarted = timeProvider.GetTimestamp();
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _lastStarted = _timeProvider.GetTimestamp();
         // Nothing was sent to ClamAV before the first measurement, so there is no gap before it.
         _lastSpace = new TemporarySpace(long.MaxValue, long.MaxValue);
         Measure();
