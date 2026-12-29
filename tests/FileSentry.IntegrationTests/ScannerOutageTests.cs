@@ -66,7 +66,7 @@ public sealed class ScannerOutageTests(AuthenticationApiFactory factory) : IAsyn
             Assert.Empty(await _context.LoadAuditsAsync(waiting.Id));
         }
 
-        // A file that was already scanned needs no ClamAV.
+        // A file that was already scanned needs no new scan. But it waited until ClamAV passed its self-test.
         await AssertStateAsync(promoted.Id, FileRecordStatus.Clean, attempts: 1);
 
         // The four waiting files are the whole backlog, and a delete frees a place.

@@ -311,7 +311,8 @@ While ClamAV is stopped, restarts, or loads signatures without answering:
 - Files keep the status `PendingScan` and stay in quarantine. They use up no scan attempt, however long
   the outage is, and count for the quota and the limit of waiting files. Owners can delete them. Uploads
   are accepted until the limit is reached.
-- Files that were already scanned, but not yet moved to clean storage, wait too. They are not scanned again.
+- Files that were already scanned, but not yet moved to clean storage, wait too. They are not scanned again. After the outage they can
+  need up to a minute longer than other files.
 - Once ClamAV answers, the API continues by itself, normally within 15 seconds, and every waiting file
   gets its real result. Do not restart the API or upload the files again.
 
@@ -340,6 +341,19 @@ without a new scan. They would also be missing in the time that the log names.
    [Check files from older versions](upgrading.md#check-files-from-older-versions) shows how to scan stored files again.
 
 `ClamAV did not answer its self-test with a result` is only a warning. It is normal while ClamAV starts or loads signatures.
+
+### Self-tests in the log of ClamAV
+
+Each passed self-test writes nine lines with `FOUND` to the log of ClamAV. No upload is infected then. The API tests every 50 seconds while it
+is idle, so this makes about 15,000 lines per day. The limits of the Compose file keep this log at 100 MB. These are the names:
+
+- `Eicar-Test-Signature`
+- `Heuristics.Limits.Exceeded.MaxRecursion`
+- `Heuristics.Limits.Exceeded.` with `Cab`, `Chm`, `SevenZip`, `Egg`, or `Iso`, and then `.UNOFFICIAL`
+
+Ignore them if you watch this log, for example with another monitoring program. If you run your own ClamAV with `VirusEvent`, it also runs that command
+for each of these lines. Remove `VirusEvent`, or let the command ignore these names. An upload can cause the same names. The API logs and stores the
+results of all uploads, so use those instead.
 
 ### Metrics
 

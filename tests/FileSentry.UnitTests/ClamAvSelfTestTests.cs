@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 
 namespace FileSentry.UnitTests;
 
-// The real client talks to a fake clamd over TCP, with a clock that only the tests move. ClamAvSelfTestIntegrationTests
+// The real client talks to a fake clamd over TCP, with a clock that only the tests move. RealClamAvSelfTestTests
 // has the same with a real ClamAV.
 public sealed class ClamAvSelfTestTests : IAsyncLifetime
 {
@@ -234,7 +234,7 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
 
     // Nothing noticed the restart, because no connection failed.
     [Theory]
-    [InlineData(6)]
+    [InlineData(3)]
     [InlineData(40)]
     public async Task RestartWhileIdle_NeedsANewTestBeforeTheNextFile(int idleSeconds)
     {
@@ -255,7 +255,7 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         string version = _clamd.Version;
         _clamd.Answer = _ =>
         {
-            _time.Advance(TimeSpan.FromSeconds(3));
+            _time.Advance(ClamAvSelfTest.MaximumSilence / 2);
             _clamd.Version = null!;
             return "stream: OK";
         };
@@ -265,7 +265,7 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         _clamd.Version = version;
         _clamd.Answer = _ => "stream: OK";
         _clamd.SelfTestAnswer = _ => "stream: OK";
-        _time.Advance(TimeSpan.FromSeconds(3));
+        _time.Advance(ClamAvSelfTest.MaximumSilence / 2 + TimeSpan.FromMilliseconds(1));
 
         AssertUncounted(await ScanAsync("clean"));
         Assert.Single(_clamd.Scans);
@@ -319,10 +319,10 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
     public async Task Pass_IsRenewedEachMinute_WhileClamAvAnswers_AndAMissedTestIsNotRepeatedAtOnce()
     {
         await _selfTest.GetPassAsync(default);
-        for (int seconds = 0; seconds < 60; seconds += 5)
+        for (int seconds = 0; seconds < 60; seconds += 2)
         {
             _time.Advance(ClamAvSelfTest.MaximumSilence);
-            Assert.True(seconds % 2 == 0 ? await _scanner.PingAsync(default) : (await ScanAsync("clean")).ScannerVersion is not null);
+            Assert.True(seconds % 4 == 0 ? await _scanner.PingAsync(default) : (await ScanAsync("clean")).ScannerVersion is not null);
         }
 
         Assert.Equal(1, _clamd.SelfTests);
@@ -377,6 +377,9 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.True(_selfTest.HasFailedSince(_time.GetUtcNow()));
         _time.Advance(TimeSpan.FromHours(2));
         Assert.False(_selfTest.HasFailedSince(_time.GetUtcNow()));
+
+        // A scan of an earlier process, whose clock was ahead of this one.
+        Assert.True(_selfTest.HasFailedSince(_time.GetUtcNow().AddHours(1)));
     }
 
     // The failure then has an earlier time than the scan before it.
@@ -397,7 +400,7 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.True(_selfTest.HasFailedSince(scanStarted));
     }
 
-    // docs/architecture.md promises this. A real ClamAV shows the time in ClamAvSelfTestIntegrationTests.
+    // docs/architecture.md promises this. A real ClamAV shows the time in RealClamAvSelfTestTests.
     [Fact]
     public void Contents_AreSmall()
     {

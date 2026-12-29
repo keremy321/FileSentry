@@ -298,9 +298,13 @@ v1.2.1 and v1.2.2 each fix a security problem of the scan. The release notes of 
 
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
-If you run your own ClamAV, set the same values there and put the same two `filesentry` files into its signature directory. It must
-also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose your own
-`MaxScanSize` a little below 400 MB, and do not tell it to anybody.
+If you run your own ClamAV, set the same values there and put the same two `filesentry` files into its signature directory. Leave
+`MaxRecursion` at 17, the default of ClamAV. Your ClamAV must also have its official signatures, `main` and `daily`: with only our files it would
+start and find no malware. Choose your own `MaxScanSize` a little below 400 MB, and do not tell it to anybody.
+
+**Versions after v1.2.2 test ClamAV.** With an older Compose file, or with your own ClamAV without `AlertExceedsMax`, `DisableCache`, or the signatures of
+FileSentry, the API starts, but every file waits and none becomes `Clean`. The log then says what is wrong. The test does not notice every wrong setting. See [ClamAV failed its self-test](deployment.md#clamav-failed-its-self-test)
+and, for your own ClamAV, also [Self-tests in the log of ClamAV](deployment.md#self-tests-in-the-log-of-clamav).
 
 There should be no reason to go back to v1.2.1. Its program is the same except for the version number, and only its older Compose file brings the problem
 back. If you do it anyway, start it with the same volumes. Before you go back to v1.2.0, run the following commands, because it would delete files

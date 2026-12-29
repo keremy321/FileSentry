@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
@@ -127,6 +128,32 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
         Assert.False(File.Exists(_context.CleanPath(file.Id)));
     }
 
+    // The worker waits for the test before it locks the row of the file.
+    [Fact]
+    public async Task DeletionWhileTheTestBeforeAPromotionHangs_DoesNotWait()
+    {
+        _clamd.Start();
+        await using WebApplicationFactory<Program> host = CreateHost(timeoutSeconds: 20);
+        FileRecord file = await InsertScannedCleanAsync("clean", DateTimeOffset.UtcNow.AddHours(1));
+        var selfTest = host.Services.GetRequiredService<ClamAvSelfTest>();
+        await StorageMaintenanceTestContext.WaitUntilAsync(() => selfTest.HasValidPass, "ClamAV passed");
+        _clamd.Silent = true;
+        selfTest.ReportConnectionLost();
+        int connections = _clamd.Connections;
+        await MakeDueAsync(file);
+        await StorageMaintenanceTestContext.WaitUntilAsync(() => _clamd.Connections > connections, "the test began");
+
+        using HttpClient client = _context.CreateClient(host);
+        long started = Stopwatch.GetTimestamp();
+        using HttpResponseMessage response = await _context.SendAsync(
+            client, HttpMethod.Delete, $"/api/v1/files/{file.Id}", file.OwnerId);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.InRange(Stopwatch.GetElapsedTime(started), TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        Assert.False(selfTest.HasValidPass);
+        Assert.False(selfTest.IsMissed, "The test ended before the deletion.");
+    }
+
     // Without the self-test, the last check before Clean would silently be left out.
     [Fact]
     public async Task MissingSelfTest_PreventsTheStart()
@@ -174,6 +201,11 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
         selfTest.ReportConnectionLost();
         Assert.Null(await selfTest.GetPassAsync(default));
         _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
+        await MakeDueAsync(file);
+    }
+
+    private async Task MakeDueAsync(FileRecord file)
+    {
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
         dbContext.Attach(file);
@@ -181,11 +213,11 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
         await dbContext.SaveChangesAsync();
     }
 
-    private WebApplicationFactory<Program> CreateHost() => factory.WithWebHostBuilder(builder =>
+    private WebApplicationFactory<Program> CreateHost(int timeoutSeconds = 2) => factory.WithWebHostBuilder(builder =>
         builder.ConfigureAppConfiguration((_, target) => target.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ClamAV:Port"] = _clamd.Port.ToString(),
-            ["ClamAV:TimeoutSeconds"] = "2",
+            ["ClamAV:TimeoutSeconds"] = timeoutSeconds.ToString(),
             ["ScannerWorker:Enabled"] = "true",
             ["ScannerWorker:InitialRetryDelaySeconds"] = "1",
             ["ScannerWorker:MaximumRetryDelaySeconds"] = "2",

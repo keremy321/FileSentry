@@ -1,6 +1,8 @@
 using FileSentry.Api.Infrastructure.Health;
+using FileSentry.Api.Infrastructure.Storage;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace FileSentry.UnitTests;
 
@@ -8,10 +10,20 @@ public sealed class SharedReadinessTests
 {
     private readonly TimerClock _time = new();
     private readonly ControlledChecks _checks = new();
+    private readonly CollectingLogger _logger = new();
     private readonly SharedReadiness _readiness;
 
-    public SharedReadinessTests() =>
-        _readiness = new SharedReadiness(_checks, _time, NullLogger<SharedReadiness>.Instance);
+    public SharedReadinessTests()
+    {
+        var options = new HealthCheckServiceOptions();
+        foreach (HealthCheckRegistration registration in ControlledChecks.Registrations)
+        {
+            options.Registrations.Add(registration);
+        }
+
+        _readiness = new SharedReadiness(
+            _checks, Options.Create(options), _time, new RepeatedWarningFilter(_time), _logger);
+    }
 
     [Fact]
     public async Task ParallelCallers_ShareOneCheck_AndItsResultForOneSecond()
@@ -74,9 +86,39 @@ public sealed class SharedReadinessTests
         Assert.Equal(HealthStatus.Healthy, (await next).Status);
     }
 
-    // Ignores its cancellation, like a call that hangs in the operating system.
+    [Fact]
+    public async Task HangingCheck_IsNamedInTheLog_AndRepeatsAreNoErrors()
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            Task<HealthReport> caller = _readiness.CheckHealthAsync();
+            await _checks.WaitForStartAsync(attempt + 1);
+            _time.Advance(SharedReadiness.TimeLimit);
+            Assert.Equal(HealthStatus.Unhealthy, (await caller).Status);
+            _time.Advance(SharedReadiness.ResultLifetime);
+            Assert.Equal(HealthStatus.Unhealthy, (await _readiness.CheckHealthAsync()).Status);
+            _checks.End(HealthStatus.Healthy);
+            _time.Advance(SharedReadiness.ResultLifetime);
+        }
+
+        Assert.Equal(
+            [LogLevel.Error, .. Enumerable.Repeat(LogLevel.Debug, 5)],
+            _logger.Entries.Select(entry => entry.Level));
+        Assert.All(_logger.Entries, entry => Assert.Equal(
+            "/health/ready: These checks did not end within 5 seconds: clamav.", entry.Message));
+    }
+
+    // The check of PostgreSQL always succeeds at once. A test ends the one of ClamAV, which ignores its cancellation, like
+    // a call that hangs in the operating system.
     private sealed class ControlledChecks : HealthCheckService
     {
+        public static readonly HealthCheckRegistration[] Registrations =
+        [
+            Create("self", "live"),
+            Create("postgresql", SharedReadiness.Tag),
+            Create("clamav", SharedReadiness.Tag)
+        ];
+
         private readonly SemaphoreSlim _starts = new(0);
         private TaskCompletionSource<HealthReport> _running = new();
         private int _started;
@@ -92,7 +134,7 @@ public sealed class SharedReadinessTests
         public void End(HealthStatus status)
         {
             TaskCompletionSource<HealthReport> ended = Interlocked.Exchange(ref _running, new());
-            ended.SetResult(new HealthReport(new Dictionary<string, HealthReportEntry>(), status, TimeSpan.Zero));
+            ended.SetResult(CreateReport(status));
         }
 
         public override Task<HealthReport> CheckHealthAsync(
@@ -100,10 +142,40 @@ public sealed class SharedReadinessTests
             CancellationToken cancellationToken = default)
         {
             Assert.NotNull(predicate);
+            HealthCheckRegistration registration = Assert.Single(Registrations, check => predicate(check));
+            Assert.Contains(SharedReadiness.Tag, registration.Tags);
+            if (registration.Name != "clamav")
+            {
+                return Task.FromResult(CreateReport(HealthStatus.Healthy));
+            }
+
             Task<HealthReport> running = _running.Task;
             Interlocked.Increment(ref _started);
             _starts.Release();
             return running;
         }
+
+        private static HealthReport CreateReport(HealthStatus status) =>
+            new(new Dictionary<string, HealthReportEntry>(), status, TimeSpan.Zero);
+
+        private static HealthCheckRegistration Create(string name, string tag) =>
+            new(name, _ => throw new NotSupportedException(), failureStatus: null, [tag]);
+    }
+
+    private sealed class CollectingLogger : ILogger<SharedReadiness>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
     }
 }

@@ -22,7 +22,8 @@ public sealed class ClamAvSelfTest(
 
     // ClamAV needs longer than this to start, because it loads its signatures first. So if it answered a moment ago, it is
     // still the one that passed. After a longer silence it can have been restarted with other settings.
-    public static readonly TimeSpan MaximumSilence = TimeSpan.FromSeconds(5);
+    // RealClamAvSelfTestTests measures the start.
+    public static readonly TimeSpan MaximumSilence = TimeSpan.FromSeconds(2);
 
     // Without a pass, each caller would otherwise start the next test.
     public static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);

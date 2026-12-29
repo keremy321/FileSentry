@@ -225,7 +225,11 @@ public sealed class FileScanWorkflowService(
         long startedTimestamp = metrics?.GetTimestamp() ?? 0;
         bool persisted = await PersistScanResultAsync(job, result, cancellationToken);
         return persisted
-            && await FinalizeCompletedAttemptAsync(job.FileRecordId, startedTimestamp, cancellationToken)
+            && await FinalizeCompletedAttemptAsync(
+                    job.FileRecordId,
+                    result.Result == ScanAttemptResult.Clean,
+                    startedTimestamp,
+                    cancellationToken)
                 == FinalizationOutcome.Finalized;
     }
 
@@ -278,7 +282,7 @@ public sealed class FileScanWorkflowService(
         DateTimeOffset staleBefore = now.AddSeconds(-options.Value.StuckJobTimeoutSeconds);
         // Includes deferred promotions, once they are due again. Clean results come last, because
         // only they can be deferred for lack of space and end the loop below.
-        List<Guid> completedIds = await (
+        var completed = await (
                 from record in dbContext.FileRecords.AsNoTracking()
                 join attempt in dbContext.ScanAttempts.AsNoTracking()
                     on record.ActiveScanAttemptId equals (Guid?)attempt.Id
@@ -287,15 +291,15 @@ public sealed class FileScanWorkflowService(
                     && (record.NextScanAttemptAtUtc == null || record.NextScanAttemptAtUtc <= now)
                 orderby attempt.Result == ScanAttemptResult.Clean,
                     record.NextScanAttemptAtUtc ?? attempt.CompletedAtUtc
-                select record.Id)
+                select new { record.Id, IsClean = attempt.Result == ScanAttemptResult.Clean })
             .Take(RecoveryBatchSize)
             .ToListAsync(cancellationToken);
         int recovered = 0;
         int unreadableInARow = 0;
-        foreach (Guid fileRecordId in completedIds)
+        foreach (var file in completed)
         {
             FinalizationOutcome outcome = await FinalizeCompletedAttemptAsync(
-                fileRecordId, metrics?.GetTimestamp() ?? 0, cancellationToken);
+                file.Id, file.IsClean, metrics?.GetTimestamp() ?? 0, cancellationToken);
             if (outcome is FinalizationOutcome.Finalized or FinalizationOutcome.ScanRepeated)
             {
                 recovered++;
@@ -390,9 +394,15 @@ public sealed class FileScanWorkflowService(
 
     private async Task<FinalizationOutcome> FinalizeCompletedAttemptAsync(
         Guid fileRecordId,
+        bool isClean,
         long startedTimestamp,
         CancellationToken cancellationToken)
     {
+        // Again, because the scan can be long ago. Before the transaction, because ClamAV can hang, and the owner could not
+        // delete the file while its row is locked. The start of the API fails without a self-test, so it is missing only
+        // in tests of this class.
+        bool hasPassed = selfTest is null
+            || (isClean && await selfTest.GetPassAsync(cancellationToken) is not null);
         dbContext.ChangeTracker.Clear();
         await using IDbContextTransaction transaction =
             await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -419,7 +429,7 @@ public sealed class FileScanWorkflowService(
             case ScanAttemptResult.Clean:
                 long copyStarted = metrics?.GetTimestamp() ?? 0;
                 FinalizationOutcome outcome =
-                    await FinalizeCleanAsync(record, attempt, now, cancellationToken);
+                    await FinalizeCleanAsync(record, attempt, hasPassed, now, cancellationToken);
                 copyDuration = metrics?.GetElapsedTime(copyStarted);
                 if (outcome != FinalizationOutcome.Finalized)
                 {
@@ -481,6 +491,7 @@ public sealed class FileScanWorkflowService(
     private async Task<FinalizationOutcome> FinalizeCleanAsync(
         FileRecord record,
         ScanAttempt attempt,
+        bool hasPassed,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -490,9 +501,8 @@ public sealed class FileScanWorkflowService(
             return FinalizationOutcome.PromotionUnreadable;
         }
 
-        // Again, because the scan can be long ago. Every file that becomes Clean passes here. The start of the API fails
-        // without a self-test, so it is missing only in tests of this class.
-        bool isTrusted = selfTest is null || await selfTest.GetPassAsync(cancellationToken) is not null;
+        // Every file that becomes Clean passes here. Only the state in memory counts now, because the row is locked.
+        bool isTrusted = hasPassed && (selfTest is null || selfTest.HasValidPass);
         // Then ClamAV may have been wrong about this file already.
         bool needsNewScan = selfTest is not null
             && (_claim is { } claim && claim.AttemptId == attempt.Id

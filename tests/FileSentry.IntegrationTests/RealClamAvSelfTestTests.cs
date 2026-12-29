@@ -14,8 +14,8 @@ using Xunit.Abstractions;
 
 namespace FileSentry.IntegrationTests;
 
-// The delivered ClamAV with one thing broken at a time, and the complete API. Only its daily signatures are loaded, which
-// is faster and contains the EICAR signature.
+// The delivered ClamAV with one thing broken at a time, and the complete API. Mostly only its daily signatures are
+// loaded, which is faster and contains the EICAR signature.
 [Collection(ClamAvContainerCollection.Name)]
 public sealed class RealClamAvSelfTestTests(
     ClamAvContainerFixture signatures,
@@ -25,6 +25,8 @@ public sealed class RealClamAvSelfTestTests(
 {
     private const int ClamAvPort = 3310;
     private const string Settings = "/etc/clamav/clamd.conf";
+
+    private const string LoadAllSignatures = "ln -s /var/lib/clamav/main.c?d /tmp/signatures/";
 
     private readonly StorageMaintenanceTestContext _context = new(factory);
     private IContainer? _container;
@@ -124,17 +126,24 @@ public sealed class RealClamAvSelfTestTests(
         }
     }
 
-    // Nothing connects to ClamAV while it restarts, and the last test is recent.
+    // Nothing connects to ClamAV while it restarts, and the last test is recent. Only the time that ClamAV needs to start
+    // shows that a new test is necessary, so all signatures are loaded here, like in a deployment.
     [Fact]
     public async Task RestartWithAWrongSettingWhileIdle_NothingBecomesClean()
     {
+        await StopClamAvAsync();
+        await StartClamAvAsync(LoadAllSignatures);
         await using WebApplicationFactory<Program> host = CreateHost();
         var availability = host.Services.GetRequiredService<ClamAvAvailability>();
         FileRecord before = await _context.InsertWaitingAsync("harmless");
         await WaitForStatusAsync(before.Id, FileRecordStatus.Clean);
         ClamAvCheck? lastCheck = availability.LastCheck;
         await StopClamAvAsync();
+        long started = Stopwatch.GetTimestamp();
         await StartClamAvAsync($"sed -i 's/^AlertExceedsMax .*/AlertExceedsMax no/' {Settings}");
+        TimeSpan start = Stopwatch.GetElapsedTime(started);
+        output.WriteLine($"ClamAV started in {start.TotalSeconds:0.0} s");
+        Assert.True(start > 2 * ClamAvSelfTest.MaximumSilence, $"ClamAV started in {start.TotalSeconds:0.0} s.");
         Assert.Same(lastCheck, availability.LastCheck);
 
         FileRecord file = await _context.InsertWaitingAsync("harmless, after the restart");
@@ -142,11 +151,15 @@ public sealed class RealClamAvSelfTestTests(
         await AssertFailsAsync(host, "limits", file);
     }
 
-    // docs/architecture.md has the results. CI computers are slower, and other tests can run at the same time.
+    // docs/architecture.md has the results, and docs/deployment.md the names. With all signatures, like in a deployment. CI
+    // computers are slower, and other tests can run at the same time.
     [Fact]
     public async Task Cost_IsSmall()
     {
+        await StopClamAvAsync();
+        await StartClamAvAsync(LoadAllSignatures);
         ClamAvClient client = CreateClient();
+        var answers = new HashSet<string?>();
         var times = new List<double>();
         for (int round = 0; round < 20; round++)
         {
@@ -155,12 +168,14 @@ public sealed class RealClamAvSelfTestTests(
             {
                 string? answer = await client.ScanSmallContentAsync(check.Content, default);
                 Assert.True(check.IsExpected(answer), $"{check.Name}: {answer}");
+                answers.Add(answer);
             }
 
             times.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
 
         times.Sort();
+        output.WriteLine(string.Join(Environment.NewLine, answers));
         output.WriteLine(
             $"{ClamAvSelfTestCheck.All.Sum(check => check.Content.Length)} bytes, "
             + $"median {times[times.Count / 2]:0} ms, maximum {times[^1]:0} ms");
