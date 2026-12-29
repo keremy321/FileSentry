@@ -1,6 +1,12 @@
-# Current Task: v1.3.0
+# Current Task: v1.2.4, then v1.3.0
 
 ## Status
+
+**v1.2.4 comes first.** ClamAV can answer `OK` if it has no disk space for its temporary files. Issue #156 contains the fix. No v1.3.0 pull
+request is merged before v1.2.4 is released, because a release always contains everything on `main`.
+
+v1.2.3 was released on 2026-12-29 from commit `3950065`. It fixes a security problem: ClamAV did not check some content, and the file became `Clean`
+(advisory `GHSA-5qxw-gx4h-x23v`).
 
 v1.2.2 was released on 2026-12-29 from commit `878cefa`. It fixes a security problem: ClamAV remembered clean content by its MD5, so a
 different file with the same MD5 became `Clean` without a scan (advisory `GHSA-2m9j-gf7j-qc35`).
@@ -37,6 +43,15 @@ file does not repeat them.
   reliable scan is not possible. Content that is known to be opaque, such as an encrypted document, never gets `200`.
 - In Full, a failed self-test of ClamAV stops new `Clean` results until trust is restored (#134). A log warning alone is not enough.
 - 2 GB is a target for a complete server with Lite, not a guarantee (#143).
+
+## Decisions from v1.2.3 that still apply
+
+- The fix has two parts: rules and settings of ClamAV in the Compose file, and the stricter check of DOCX files in the image. A release needs both.
+- The rules depend on the list of types that ClamAV ignores, which is part of its signatures. `ci.yml` therefore also runs every
+  week, and `IncompleteScanTests` checks them.
+- Do not move to ClamAV 1.5 without a new test of all scan limits. The rules for web pages have no effect there.
+- The API repeats the check of a DOCX directly before the release of the file.
+- The published image had +3.2, +5.2, +5.5, +13.7, and +1.7 MiB for the memory of the API with small files, median +5.2 MiB, budget +10 MiB.
 
 ## Decisions from v1.2.2 that still apply
 
