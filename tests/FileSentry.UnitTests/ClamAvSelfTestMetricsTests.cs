@@ -32,8 +32,12 @@ public sealed class ClamAvSelfTestMetricsTests
         await selfTest.GetPassAsync(default);
         Assert.Equal([1], Observe());
 
+        // One test without an answer changes nothing.
         clamd.SelfTestAnswer = _ => null;
         clock.Advance(TimeSpan.FromMinutes(2));
+        await selfTest.GetPassAsync(default);
+        Assert.Equal([1], Observe());
+        clock.Advance(ClamAvSelfTest.RetryDelay);
         await selfTest.GetPassAsync(default);
         Assert.Empty(Observe());
 

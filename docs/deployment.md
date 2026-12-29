@@ -327,7 +327,8 @@ does not restart it then, so do it yourself with `docker compose restart clamav`
 ### ClamAV failed its self-test
 
 The API logs `ClamAV failed its self-test at the check ...`, and `/health/ready` returns `503`. ClamAV answers, but it would call files
-clean that it did not scan completely, or it finds nothing. No file becomes `Clean` until this is repaired. Files wait like during an outage.
+clean that it did not scan completely, or it finds nothing. Each file after a pause leads to a new test. Without uploads, the API tests every 5 minutes, so it
+can take that long until wrong settings show. No file becomes `Clean` until this is repaired. Files wait like during an outage.
 
 **Do not restart the API before ClamAV is repaired.** A restart forgets the failure. Files that were scanned shortly before it could then become `Clean`
 without a new scan. They would also be missing in the time that the log names.
@@ -348,8 +349,9 @@ one, or stop other work on the server.
 
 ### Self-tests in the log of ClamAV
 
-Each passed self-test writes nine lines with `FOUND` to the log of ClamAV. No upload is infected then. The API tests every 50 seconds while it
-is idle, so this makes about 15,000 lines per day. The limits of the Compose file keep this log at 100 MB. These are the names:
+Each passed self-test writes nine lines with `FOUND` to the log of ClamAV. No upload is infected then. The API tests every 5 minutes while it
+is idle, which makes about 2,600 lines per day. Files add more, normally at most nine lines for each scan and
+each move to clean storage. The limits of the Compose file keep this log at 100 MB. These are the names:
 
 - `Eicar-Test-Signature`
 - `Heuristics.Limits.Exceeded.MaxRecursion`

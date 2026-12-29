@@ -24,6 +24,19 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
         return false;
     }
 
+    // The answer does not count as a recent one of the ClamAV that passed, because it can have been restarted in the long
+    // time before. So the next file still needs its own test.
+    public async Task<bool> PingWhileIdleAsync(CancellationToken cancellationToken)
+    {
+        if (await client.PingAsync(cancellationToken))
+        {
+            return await selfTest.GetPassWhileIdleAsync(cancellationToken) is not null;
+        }
+
+        selfTest.ReportConnectionLost();
+        return false;
+    }
+
     public async Task<ClamAvScanResult> ScanAsync(Stream content, CancellationToken cancellationToken)
     {
         if (await selfTest.GetPassAsync(cancellationToken) is not { } pass)

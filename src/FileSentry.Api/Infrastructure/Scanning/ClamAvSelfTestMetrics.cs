@@ -16,5 +16,5 @@ public sealed class ClamAvSelfTestMetrics
 
     // No value while ClamAV is not known to be right or wrong, such as while it loads its signatures.
     private IEnumerable<Measurement<int>> Observe() =>
-        _selfTest.HasFailed ? [new(0)] : _selfTest.HasValidPass ? [new(1)] : [];
+        _selfTest.HasFailed ? [new(0)] : _selfTest.IsShownAsPassed ? [new(1)] : [];
 }

@@ -63,6 +63,27 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
             "the repair shows");
     }
 
+    // Nothing noticed the wrong setting before the file. The idle worker would test only every five minutes.
+    [Fact]
+    public async Task WrongClamAvFoundByAFileAfterAPause_IsNoticedBeforeTheClaim()
+    {
+        _clamd.Start();
+        await using WebApplicationFactory<Program> host = CreateHost();
+        var selfTest = host.Services.GetRequiredService<ClamAvSelfTest>();
+        await StorageMaintenanceTestContext.WaitUntilAsync(() => selfTest.HasValidPass, "ClamAV passed");
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        await Task.Delay(ClamAvSelfTest.MaximumSilence + TimeSpan.FromMilliseconds(100));
+        Assert.False(selfTest.HasFailed);
+
+        FileRecord file = await _context.InsertWaitingAsync("clean");
+        await StorageMaintenanceTestContext.WaitUntilAsync(() => _clamd.SelfTests >= 3, "the test was repeated");
+
+        Assert.Empty(_clamd.Scans);
+        Assert.Empty(await _context.LoadAuditsAsync(file.Id));
+        _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
+        await WaitForStatusAsync(file.Id, FileRecordStatus.Clean);
+    }
+
     // ClamAV was wrong at some time after the scan, so it can have been wrong about this file too.
     [Fact]
     public async Task FailedTestBetweenScanAndPromotion_TheFileIsScannedAgain()

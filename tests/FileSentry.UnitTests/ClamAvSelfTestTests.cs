@@ -342,6 +342,119 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.Equal(3, _clamd.SelfTests);
     }
 
+    // One test every five minutes, and readiness and the metric do not change in between.
+    [Fact]
+    public async Task IdleFor20Minutes_TestsFourTimes_AndStaysReady()
+    {
+        ClamAvAvailability worker = CreateAvailability();
+        Assert.True(await worker.CheckWhileIdleAsync(default));
+        Assert.Equal(1, _clamd.SelfTests);
+
+        await StayIdleAsync(worker, TimeSpan.FromMinutes(20), async () =>
+        {
+            Assert.True(_selfTest.IsShownAsPassed);
+            Assert.Equal(HealthStatus.Healthy, await CheckHealthAsync());
+        });
+
+        Assert.Equal(1 + 4, _clamd.SelfTests);
+        Assert.Equal(1 + 24, _clamd.Pings);
+    }
+
+    [Theory]
+    [InlineData(180)]
+    // Directly after a regular check, whose answer must not count for the file.
+    [InlineData(150)]
+    public async Task FileAfterIdleMinutes_NeedsItsOwnTest(int idleSeconds)
+    {
+        ClamAvAvailability worker = CreateAvailability();
+        Assert.True(await worker.CheckWhileIdleAsync(default));
+        await StayIdleAsync(worker, TimeSpan.FromSeconds(idleSeconds));
+        Assert.Equal(1, _clamd.SelfTests);
+
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+        Assert.Equal(2, _clamd.SelfTests);
+
+        // The same with a ClamAV that has wrong settings since then.
+        await StayIdleAsync(worker, TimeSpan.FromSeconds(idleSeconds));
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        AssertUncounted(await ScanAsync("clean"));
+        Assert.Single(_clamd.Scans);
+        Assert.False(await worker.CheckWhileIdleAsync(default));
+    }
+
+    // The worker makes this check when a file waits, so that nothing is claimed if ClamAV fails.
+    [Fact]
+    public async Task CheckBeforeAClaimAfterIdleMinutes_TestsAtOnce()
+    {
+        ClamAvAvailability worker = CreateAvailability();
+        Assert.True(await worker.CheckWhileIdleAsync(default));
+        await StayIdleAsync(worker, TimeSpan.FromMinutes(3));
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+
+        Assert.False(await worker.CheckAsync(default));
+        Assert.Equal(2, _clamd.SelfTests);
+    }
+
+    [Fact]
+    public async Task ReconnectWhileIdle_TestsAtOnce_AndAFailedTestIsRepeatedQuickly()
+    {
+        ClamAvAvailability worker = CreateAvailability();
+        Assert.True(await worker.CheckWhileIdleAsync(default));
+        await _clamd.StopAsync();
+        _time.Advance(worker.NextCheckIn);
+        Assert.False(await worker.CheckWhileIdleAsync(default));
+        Assert.False(_selfTest.IsShownAsPassed);
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        _clamd.Start();
+
+        for (int test = 2; test < 10; test++)
+        {
+            Assert.InRange(worker.NextCheckIn, TimeSpan.FromSeconds(1), ClamAvAvailability.MaximumRetryDelay);
+            _time.Advance(worker.NextCheckIn);
+            Assert.False(await worker.CheckWhileIdleAsync(default));
+            Assert.Equal(test, _clamd.SelfTests);
+            Assert.True(_selfTest.HasFailed);
+            Assert.Equal(HealthStatus.Unhealthy, await CheckHealthAsync());
+        }
+
+        _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
+        _time.Advance(worker.NextCheckIn);
+        Assert.True(await worker.CheckWhileIdleAsync(default));
+        Assert.Equal(HealthStatus.Healthy, await CheckHealthAsync());
+        Assert.True(_selfTest.IsShownAsPassed);
+    }
+
+    // The pass before it is five minutes old and still valid. But no file may use it.
+    [Fact]
+    public async Task OneMissedTestWhileIdle_ChangesNeitherReadinessNorTheMetric_ButASecondOneDoes()
+    {
+        ClamAvAvailability worker = CreateAvailability();
+        Assert.True(await worker.CheckWhileIdleAsync(default));
+        foreach (int missedTests in new[] { 1, 2 })
+        {
+            await StayIdleAsync(worker, TimeSpan.FromSeconds(250));
+            _clamd.SelfTestAnswer = _ => null;
+            for (int missed = 1; missed <= missedTests; missed++)
+            {
+                _time.Advance(worker.NextCheckIn);
+                Assert.False(await worker.CheckWhileIdleAsync(default));
+                Assert.False(_selfTest.HasValidPass);
+                Assert.Equal(missed == 1, _selfTest.IsShownAsPassed);
+                Assert.Equal(missed == 1 ? HealthStatus.Healthy : HealthStatus.Unhealthy, await CheckHealthAsync());
+                Assert.InRange(worker.NextCheckIn, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+            }
+
+            AssertUncounted(await ScanAsync("clean"));
+            _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
+            _time.Advance(worker.NextCheckIn);
+            Assert.True(await worker.CheckWhileIdleAsync(default));
+            Assert.True(_selfTest.IsShownAsPassed);
+            Assert.Equal(HealthStatus.Healthy, await CheckHealthAsync());
+        }
+
+        Assert.Empty(_clamd.Scans);
+    }
+
     [Fact]
     public async Task ParallelCallers_ShareOneTest_AndNoneCanCancelIt()
     {
@@ -419,6 +532,30 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.Equal(ScanAttemptResult.Failed, result.Result);
         Assert.Equal(ScanFailureCode.ScannerUnavailable, result.FailureCode);
         Assert.False(result.CountsAsAttempt);
+    }
+
+    private ClamAvAvailability CreateAvailability() => new(
+        _scanner,
+        _time,
+        new RepeatedWarningFilter(_time),
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<ClamAvAvailability>.Instance);
+
+    // Like the worker without files.
+    private async Task StayIdleAsync(ClamAvAvailability worker, TimeSpan duration, Func<Task>? afterEachSecond = null)
+    {
+        for (int second = 0; second < duration.TotalSeconds; second++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            if (worker.NextCheckIn == TimeSpan.Zero)
+            {
+                Assert.True(await worker.CheckWhileIdleAsync(default));
+            }
+
+            if (afterEachSecond is not null)
+            {
+                await afterEachSecond();
+            }
+        }
     }
 
     private async Task<ClamAvScanResult> ScanAsync(string content) =>

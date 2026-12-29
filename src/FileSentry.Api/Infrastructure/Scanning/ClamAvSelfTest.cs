@@ -20,6 +20,10 @@ public sealed class ClamAvSelfTest(
     // Much earlier than necessary, while files are scanned one after the other.
     public static readonly TimeSpan RenewAfter = TimeSpan.FromMinutes(1);
 
+    // While no file waits, a test only shows wrong settings early in the log, in readiness, and in the metric. A little less
+    // than five minutes, because the worker checks every 50 seconds. MaximumAge leaves time to repeat a missed test.
+    public static readonly TimeSpan RenewWhileIdleAfter = TimeSpan.FromSeconds(290);
+
     // ClamAV needs longer than this to start, because it loads its signatures first. So if it answered a moment ago, it is
     // still the one that passed. After a longer silence it can have been restarted with other settings.
     // RealClamAvSelfTestTests measures the start.
@@ -43,6 +47,9 @@ public sealed class ClamAvSelfTest(
     private long _period;
     private long? _missedTimestamp;
     private bool _lastRunMissed;
+
+    // The last pass for readiness and the metric. It outlasts one test without an answer, but never decides about a file.
+    private ClamAvSelfTestPass? _shownPass;
     private ClamAvSelfTestCheck? _failedCheck;
     private DateTimeOffset? _lastPassedAtUtc;
     private long? _failedTimestamp;
@@ -63,15 +70,28 @@ public sealed class ClamAvSelfTest(
         }
     }
 
-    // True if the last test ended without a pass, until one passes. False before the first one, and after a
-    // connection was lost, because that alone says nothing about ClamAV.
+    // For the metric: like HasValidPass, but one test without an answer changes nothing.
+    public bool IsShownAsPassed
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return IsValid(_shownPass, MaximumAge);
+            }
+        }
+    }
+
+    // For readiness: true after a wrong answer, or after two tests in a row without an answer, until one passes. One is
+    // enough without an earlier pass. False before the first test, and after a connection was lost, because that alone says
+    // nothing about ClamAV.
     public bool IsMissed
     {
         get
         {
             lock (_lock)
             {
-                return _lastRunMissed;
+                return _lastRunMissed && !IsValid(_shownPass, MaximumAge);
             }
         }
     }
@@ -103,13 +123,20 @@ public sealed class ClamAvSelfTest(
 
     // Before a scan or a promotion. Null if ClamAV must not decide about a file now. Tests first if the last pass or the
     // last answer is not recent.
-    public async Task<ClamAvSelfTestPass?> GetPassAsync(CancellationToken cancellationToken)
+    public Task<ClamAvSelfTestPass?> GetPassAsync(CancellationToken cancellationToken) =>
+        GetPassAsync(isIdle: false, cancellationToken);
+
+    // For the regular check while no file waits. The pass must not decide about a file.
+    public Task<ClamAvSelfTestPass?> GetPassWhileIdleAsync(CancellationToken cancellationToken) =>
+        GetPassAsync(isIdle: true, cancellationToken);
+
+    private async Task<ClamAvSelfTestPass?> GetPassAsync(bool isIdle, CancellationToken cancellationToken)
     {
         Task<ClamAvSelfTestPass?> run;
         lock (_lock)
         {
             ObserveClock();
-            if (IsValid(_pass, RenewAfter) && HasAnsweredRecently)
+            if (isIdle ? IsValid(_pass, RenewWhileIdleAfter) : IsValid(_pass, RenewAfter) && HasAnsweredRecently)
             {
                 return _pass;
             }
@@ -193,6 +220,7 @@ public sealed class ClamAvSelfTest(
         {
             _period++;
             _pass = null;
+            _shownPass = null;
             _missedTimestamp = null;
         }
     }
@@ -310,11 +338,17 @@ public sealed class ClamAvSelfTest(
                 // After a connection was lost during the test, its parts can come from different ClamAVs.
                 pass = period == _period ? new ClamAvSelfTestPass(number, period, started, version) : null;
                 _pass = pass;
+                _shownPass = pass;
             }
             else
             {
                 _period++;
                 _pass = null;
+                if (isWrong || _lastRunMissed)
+                {
+                    _shownPass = null;
+                }
+
                 _lastRunMissed = true;
                 _missedTimestamp = timeProvider.GetTimestamp();
                 if (isWrong)

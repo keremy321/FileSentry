@@ -406,7 +406,7 @@ harmless contents with known answers. No file becomes `Clean` without a passed t
 | `cache` | The same 10 archives inside 10 more are reported | `DisableCache` is off. ClamAV then skips the part that it knows and does not reach its limit |
 | `cab`, `chm`, `7z`, `egg`, `iso` | The first bytes of such an archive, or a very small one, are reported | The signatures of FileSentry are missing |
 
-**When it runs.** The worker tests before a scan, before a promotion, and at its regular check of ClamAV, unless both of these are true:
+**When it runs.** The worker tests before it claims a file, before a scan, and before a promotion, unless both of these are true:
 
 - the last pass is at most one minute old;
 - ClamAV answered at most 2 seconds ago. A `PING`, a scan with a version after it, and a passed test count, from the time of the request. ClamAV loads its
@@ -414,8 +414,13 @@ harmless contents with known answers. No file becomes `Clean` without a passed t
   shorter, so the limit has a wide margin. A restart in between therefore leads to a new test. The same limit applies until the connection of the scan is made, and between two checks of one test.
 
 So small files that follow each other share a test. The first file after a pause of more than 2 seconds needs a new one, and a scan that takes longer than
-2 seconds leads to one before the promotion of its file. An idle worker tests every 50 seconds. After a lost
-connection it tests again before the next file. Nothing else starts a test, and any number of callers share one that is running. After a missed test, the worker tries again with the delays of an outage,
+2 seconds leads to one before the promotion of its file.
+
+While no file waits, the worker still sends a `PING` every 50 seconds, but it tests only every 5 minutes. These tests protect no file. They only show wrong
+settings in the log, in readiness, and in the metric, so without uploads that can take up to 5 minutes. The answer to such a `PING` does not count for the
+2 seconds above. At the start, and at the first answered `PING` after an outage, the worker tests at once.
+
+Nothing else starts a test, and any number of callers share one that is running. After a missed test, the worker tries again with the delays of an outage,
 at most 15 seconds.
 
 **States.** They are in memory, so each process has its own, and a new process starts without a pass.
@@ -424,7 +429,7 @@ at most 15 seconds.
 |---|---|---|
 | No pass | Start, a lost connection, more than 2 seconds without an answer, or a pass older than one minute | A test must pass first. Until then no file is claimed or promoted. A running scan may use a pass of up to 10 minutes |
 | Passed | All checks passed, on a connection that was not lost in between | Files are scanned and can become `Clean` |
-| Not answered | A check had no result: no answer, an error, two checks in a row that took more than 2 seconds, or no end after 30 seconds. Normal while ClamAV starts or loads signatures | Like an outage. A warning in the log, readiness `503` |
+| Not answered | A check had no result: no answer, an error, two checks in a row that took more than 2 seconds, or no end after 30 seconds. Normal while ClamAV starts or loads signatures | Like an outage. A warning in the log. Readiness `503`, but after an earlier pass from the last 10 minutes only if the next test is not answered either. The worker repeats it after about a second |
 | Failed | A check had a wrong result | Like an outage, and also an error in the log and the metric `filesentry.clamav.self_test` = `0`. Only a passed test ends this state |
 
 **What stops a file from becoming `Clean`:**

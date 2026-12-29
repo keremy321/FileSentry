@@ -167,14 +167,15 @@ public sealed class FileScanProcessor(
             return true;
         }
 
-        if (availability.NextCheckIn > TimeSpan.Zero
-            && (availability.LastCheck is not { IsAvailable: true }
-                || !await workflow.HasClaimableFileAsync(cancellationToken)))
+        if (availability.NextCheckIn == TimeSpan.Zero)
         {
-            return false;
+            // If a file waits, the scan still tests ClamAV before it sends anything.
+            return await availability.CheckWhileIdleAsync(cancellationToken);
         }
 
-        return await availability.CheckAsync(cancellationToken);
+        return availability.LastCheck is { IsAvailable: true }
+            && await workflow.HasClaimableFileAsync(cancellationToken)
+            && await availability.CheckAsync(cancellationToken);
     }
 
     // An unreadable or unsafe file is retried within the bounded scan attempts, because the cause
