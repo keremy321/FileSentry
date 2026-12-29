@@ -2,7 +2,10 @@
 
 ## Status
 
-v1.2.1 was released on 2026-12-27 from commit `eccc198`. It fixes a security problem: ClamAV scanned some files only
+v1.2.2 was released on 2026-12-29 from commit `878cefa`. It fixes a security problem: ClamAV remembered clean content by its MD5, so a
+different file with the same MD5 became `Clean` without a scan (advisory `GHSA-2m9j-gf7j-qc35`).
+
+v1.2.1 was released on 2026-12-27 from commit `eccc198`. It fixes another security problem: ClamAV scanned some files only
 in part, and they became `Clean` (advisory `GHSA-6r9v-h536-8vh9`). v1.2.0 was released from `22f5710`; issue #90 records its checks.
 
 **Work on v1.3.0 has started.** The owner approved its plan on 2026-12-26. The issues #118 and #133 to #144 contain the work. Issue #144 has
@@ -29,11 +32,17 @@ file does not repeat them.
 ## Decisions for v1.3.0
 
 - Lite is an optional mode of the same image. Full is the default and keeps its behavior and its security guarantees. The exceptions
-  for Lite, which #136 adds to `AGENTS.md`, apply only to code that runs in Lite. Until #136 is merged, there are none.
+  for Lite in `AGENTS.md` apply only to code that runs in Lite.
 - Lite answers `200` only for a conclusively clean scan of exactly the bytes that the caller sent, `422` for detected malware, and `503` if a
   reliable scan is not possible. Content that is known to be opaque, such as an encrypted document, never gets `200`.
 - In Full, a failed self-test of ClamAV stops new `Clean` results until trust is restored (#134). A log warning alone is not enough.
 - 2 GB is a target for a complete server with Lite, not a guarantee (#143).
+
+## Decisions from v1.2.2 that still apply
+
+- `DisableCache` stays on for ClamAV 1.4. Without it, ClamAV skips content that has the MD5 and size of clean content. The slower scan of DOCX files
+  is accepted.
+- The tests wait until ClamAV answers with `clamdcheck.sh`. The port check of Testcontainers can report ready too early.
 
 ## Decisions from v1.2.1 that still apply
 
@@ -63,7 +72,8 @@ file does not repeat them.
   +6.4, and -0.8%. Earlier runs reached +31%, because scans now run during the uploads.
 - Single benchmark runs vary by several percent, also on GitHub machines. A value close to its budget needs at
   least three complete runs. The median of all runs counts, including the ones that broke a budget. The image of v1.2.1 had +36.7, -11.7, -4.0,
-  +18.0, +31.0, and +23.7% for 4 large uploads at once, median +20.9%.
+  +18.0, +31.0, and +23.7% for 4 large uploads at once, median +20.9%. The image of v1.2.2 had +31.0, +18.5, -3.3, +14.4, and +25.4%,
+  median +18.5%.
 - `docs/metrics.md` is the contract for all metrics. A new metric needs an entry there and in
   `MetricAllowList`.
 - `AddStorageIdentity` of #82 is the only EF Core migration of v1.2.0.
