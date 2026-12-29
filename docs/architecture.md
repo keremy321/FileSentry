@@ -278,18 +278,64 @@ only in part. Compose therefore changes this:
   the same time. A DOCX needs about twice as long, because ClamAV reads its parts twice and the cache let it skip the second time. This
   doubles again with each Office file inside another one. Content that is repeated within a file is now also scanned each time.
 - Own signatures in `filesentry.cdb` and `filesentry.ldb`, which the container writes next to the signatures of ClamAV when it starts.
-  They report CAB, CHM, 7z, EGG, and ISO files inside an upload under the same `Heuristics.Limits.Exceeded` name. ClamAV can cut these
+  They report CAB, CHM, 7z, EGG, ISO, and UDF files inside an upload under a `Heuristics.Limits.Exceeded` name. ClamAV can cut these
   without a report, and the settings do not prevent that. With its cache, it even remembers a cut archive as harmless. The first file covers
   archives that ClamAV opens, the second one also archives that it cannot open or does not reach. If ClamAV finds something in the
   archive, that result wins. One more signature reports PDF files with more than 65,000 objects written directly in the file, because ClamAV reads at most
   65,536. Objects inside compressed object streams count towards that limit too, but the signature does not see them.
+- Rules in `filesentry.ftm` for types that ClamAV does not scan. The official signatures contain a list of such types, for example some audio
+  files, databases, and logs. ClamAV looks only at the first bytes. It then neither searches nor unpacks the content, also inside a document, and
+  answers `OK`. Our rules come after the official ones, and the last one that matches wins, so ClamAV scans this content as text or data. The
+  list can change with every update. A CI run every week compares it with our rules. Until our rules know a new type, ClamAV can skip such content.
+- One signature in `filesentry.ndb` for a kind of image. ClamAV also applies its rule for this image during the search, and then skips a part of the
+  content, for example of a PNG file. No other rule can prevent that, so content with this image near its start is reported. ClamAV
+  would even skip the content completely before that, if it does not recognize another type. 129 rules in `filesentry.ftm`, one for
+  each position, prevent this.
+- One signature in `filesentry.ldb` for content that looks like two types. ClamAV recognizes most types by the first bytes, but some, such as TAR,
+  by bytes further back, and it reads a file only as one type. So it could take an upload for a TAR file and never unpack it. A test tries all
+  rules of the installed signatures in pairs.
+- Two signatures in `filesentry.ldb` for ZIP files with parts that ClamAV ignores, such as encrypted ones, and for a ZIP file behind an
+  image if ClamAV does not know the size of its parts. They also cover a ZIP file inside a document. A ZIP file that was made on purpose
+  can still have parts that ClamAV reads differently. For the DOCX itself, the API has its own, stricter check (see below).
+- The settings do not include `GenerateMetadataJson`, and it must stay off: with it, ClamAV 1.4 can forget an error and answer `OK`.
+- One setting in `filesentry.cfg`: ClamAV also searches the original text of a web page. By default it searches only a simplified form,
+  without the signatures for hashes, and it does not look for other files in the page, so it also missed an ISO file there. This file replaces what
+  ClamAV sends for the same part of its settings. If ClamAV ever switches off one of its document parsers with a signature update, for example
+  because of a fault, that does not work here. The line applies only to ClamAV 1.4. One test fails if it no longer has an effect, and
+  another one if ClamAV sends a line of its own for this version. A DOCX with a very large web page needs up to three times as long. A
+  page of simple text exceeds the scan timeout from about 175 MB. A page with many tags did so from about 30 MB already before. The file
+  then ends as `ScanFailed`, and ClamAV can still work on it for a while.
 - These files alone are enough for ClamAV to start, and it would then call everything harmless. A download that the server refuses with
   `429` ends without an error, so the start script checks that the official `main` and `daily` signatures exist. Otherwise the container
-  ends, and Docker starts it again. The API has its own check: if ClamAV answers that it has no daily
-  signatures, the scan worker treats it like a ClamAV that does not answer, and an `OK` is no result. Files then wait without using up an
-  attempt. This is also the only protection for another ClamAV installation, and it has three gaps. Readiness stays `200`. The API cannot
-  see that only the `main` signatures are missing, because ClamAV names just the version of the daily ones. And if ClamAV does not answer
-  the question for its version, or refuses it, an `OK` still counts, and the API only logs a warning.
+  ends, and Docker starts it again. It also ends if it cannot write one of our files, because ClamAV would skip content again without it.
+  The API has its own check: if ClamAV answers that it has no daily signatures, the scan worker treats it like a ClamAV that does not
+  answer, and an `OK` is no result. Files then wait without using up an attempt. This is also the only protection for another ClamAV
+  installation, and it has three gaps. Readiness stays `200`. The API cannot see that only the `main` signatures are missing, because ClamAV
+  names just the version of the daily ones. And if ClamAV does not answer the question for its version, or refuses it, an `OK` still counts,
+  and the API only logs a warning.
+
+**DOCX files.** A DOCX is a ZIP file, and a ZIP file describes every part twice: in front of its data, and in a list at the end. Not all
+programs use the same description, so if they differ, ClamAV can scan something else than what a user opens. `ZipStructure` therefore accepts a
+DOCX only if all of this is true:
+
+- The name, the flags, the method of compression, both sizes, and the checksum of a part are the same in both descriptions. A program can also
+  write the sizes and the checksum after the data. Then they are the same there, and only then they can be missing in front of the data.
+- Only the common compression is used, or none, and nothing is encrypted. The list does not use the larger fields of ZIP64. In front of the
+  data they are allowed only if the sizes also follow after it.
+- The parts follow each other without a gap, up to the list. The list has the stated size and number of parts, and ends directly in front
+  of the end record, without the mark of a second end record. Only the comment of the file follows after that.
+- Every part can be unpacked and then has the stated size. Its compressed data has a proper end, and no byte follows after it. The only
+  exception is an empty part that has no data at all, because some programs write it that way.
+- There are at most 2,048 parts, and their names have at most 1,024 bytes.
+- All parts together have less than 400 MB of unpacked content. ClamAV never scans that much, because its own limit is a little lower.
+
+It does not compare extra fields, comments, times, versions, and attributes. It also does not check whether the checksum fits the content.
+That is no gap in the scan: a wrong checksum does not change the bytes, so ClamAV scans what a user gets.
+
+It reads the file as a stream. Every other file is `INVALID_DOCX`. This check was added in v1.2.3. So the API repeats it directly before it
+releases a file, because an older version can have accepted a file that still waits. Such a file ends as `ScanFailed` with the reason
+`ScannerSizeLimit`, without a retry. An error of the disk is not an answer: the release then waits. The command `--check-documents` uses the
+same check for the stored files, see [Check files from older versions](upgrading.md#check-files-from-older-versions). It only reads.
 
 `MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
 script text. With 400 MB, a large script took about three times as long, more than the scan timeout.
