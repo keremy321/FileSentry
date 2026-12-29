@@ -384,7 +384,8 @@ or a wait, has therefore passed the check. The exception is a result that v1.2.3
 
 The start script of the container deletes what a crash left in the volume: only files with the two kinds of names that ClamAV uses, and only when the
 service starts, not for a command such as `clamscan`. Every container holds a shared lock on the directory until it ends, also one with `clamscan`. A start
-deletes files only if it gets the exclusive lock, so never while another container uses them. The API does not watch such a command. So the script itself stops `clamscan` as soon as less than 1 GiB or 20,000 inodes are free.
+deletes files only if it gets the exclusive lock, so never while another container uses them. The API does not watch such a command. So the script itself checks ten
+times per second, and stops `clamscan` as soon as less than 1 GiB or 20,000 inodes are free, or if it cannot create, write, and delete a small file.
 
 ## Durable state model
 

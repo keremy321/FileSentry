@@ -122,6 +122,34 @@ public sealed class ClamAvTemporaryFilesTests
         Assert.DoesNotContain("SCAN SUMMARY", output, StringComparison.Ordinal);
     }
 
+    // For example because the volume became read-only while clamscan loads its signatures. The free space is then still enough.
+    // Without special rights, a test cannot make a volume read-only, so a file takes the place of the directory.
+    [Fact]
+    public async Task ScanCommand_IsStopped_WhenTheDirectoryCannotBeWrittenAnymore()
+    {
+        await using IContainer container = WithOwnInit(
+            "trap 'exit 143' TERM; touch /tmp/started; sleep 20 & wait; echo SCAN SUMMARY", "clamscan").Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await container.StartAsync(timeout.Token);
+        while ((await container.ExecAsync(["test", "-f", "/tmp/started"], timeout.Token)).ExitCode != 0)
+        {
+            await Task.Delay(100, timeout.Token);
+        }
+
+        // Until now, the script has no reason to stop it.
+        await Task.Delay(1000, timeout.Token);
+        ExecResult change = await container.ExecAsync(
+            ["sh", "-c", $"mv {TemporaryDirectory} /tmp/moved && touch {TemporaryDirectory}"], timeout.Token);
+        Assert.True(change.ExitCode == 0, change.Stderr);
+
+        long exitCode = await container.GetExitCodeAsync(timeout.Token);
+
+        (string output, string errors) = await container.GetLogsAsync(ct: timeout.Token);
+        Assert.Equal(143, exitCode);
+        Assert.Contains("STOPPED: ", errors, StringComparison.Ordinal);
+        Assert.DoesNotContain("SCAN SUMMARY", output, StringComparison.Ordinal);
+    }
+
     // Harmless, and 200 MiB when it is unpacked.
     private static byte[] CreateLargeArchive()
     {

@@ -104,7 +104,7 @@ services:
     # scan everything. So they are in a volume of their own, whose free space the API watches during every scan. A crash can
     # leave files there, which the next start deletes. Every container holds a lock on the volume until it ends, so a start
     # deletes nothing while another one, for example with "clamscan", uses it. The API does not watch such a command, so the
-    # script stops it if less than 1 GiB is free. Otherwise an incomplete check could look like a successful one.
+    # script stops it if less than 1 GiB is free, or if it cannot write a small file there. Otherwise an incomplete check could look like a successful one.
     entrypoint:
       - /bin/sh
       - -ec
@@ -183,8 +183,9 @@ services:
           export TMPDIR="$$temp"
           (
             while space="$$(stat -f -c '%a %S %c %d' "$$temp")" && set -- $$space && [ "$$(($$1 * $$2))" -ge 1073741824 ] \
-              && { [ "$$3" -eq 0 ] || [ "$$4" -ge 20000 ]; }; do sleep 0.1; done
-            echo 'STOPPED: too little disk space for the temporary files of ClamAV. This check is not complete.' >&2
+              && { [ "$$3" -eq 0 ] || [ "$$4" -ge 20000 ]; } \
+              && echo test > "$$temp/clamav-watch.tmp" && rm -f "$$temp/clamav-watch.tmp"; do sleep 0.1; done
+            echo 'STOPPED: too little disk space for the temporary files of ClamAV, or they cannot be written. This check is not complete.' >&2
             while kill $$$$; do sleep 1; done
           ) &
         fi

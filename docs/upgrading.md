@@ -387,8 +387,9 @@ docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro 
   see everything.
 
 Without a summary, the scan was interrupted, and its result says nothing about the other files. If the output has the line `STOPPED: too little disk space for
-the temporary files of ClamAV`, less than 1 GiB or 20,000 inodes were free, before or during the check. The container then stops the command, because
-ClamAV itself does not report every such problem. Make at least 2 GB of space, and run it again. Another reason can be too little memory.
+the temporary files of ClamAV`, less than 1 GiB or 20,000 inodes were free, before or during the check, or the container could not write a small test file there, for example because the
+volume became read-only. The container then stops the command, because ClamAV itself does not report every such problem. Make at least 2 GB of space, or
+repair the disk, and run it again. Another reason can be too little memory.
 
 The command lists only files with a problem:
 

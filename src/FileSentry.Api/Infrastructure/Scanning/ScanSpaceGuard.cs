@@ -46,11 +46,19 @@ public sealed class ScanSpaceGuard(
                 "ClamAV:TemporaryDirectory must be the absolute path of the directory in which ClamAV stores its temporary files. The API cannot find it or cannot read its free space.");
         }
 
-        if (space is not null)
+        if (space is not null && isSet)
         {
             logger.LogInformation(
                 "The free space for the temporary files of ClamAV is measured in {Directory}. Free are {AvailableBytes} bytes and {AvailableFiles} files (inodes). ClamAV must use the same disk.",
                 DirectoryPath,
+                space.Value.AvailableBytes,
+                space.Value.AvailableFiles);
+        }
+        else if (space is not null)
+        {
+            // The log must not contain the paths of the storage.
+            logger.LogInformation(
+                "The free space for the temporary files of ClamAV is measured on the disk of the quarantine. Free are {AvailableBytes} bytes and {AvailableFiles} files (inodes). ClamAV must use the same disk.",
                 space.Value.AvailableBytes,
                 space.Value.AvailableFiles);
         }

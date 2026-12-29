@@ -309,7 +309,11 @@ public sealed class ScanSpaceTests : IDisposable
 
         Assert.Equal(2, _logger.Entries.Count);
         Assert.StartsWith("ClamAV:TemporaryDirectory is not set.", _logger.Entries[0].Message, StringComparison.Ordinal);
-        Assert.Contains("quarantine. Free are ", _logger.Entries[1].Message, StringComparison.Ordinal);
+        Assert.Contains(
+            $"measured on the disk of the quarantine. Free are {Plenty.AvailableBytes} bytes and {Plenty.AvailableFiles} files",
+            _logger.Entries[1].Message,
+            StringComparison.Ordinal);
+        Assert.All(_logger.Entries, entry => Assert.DoesNotContain(_probe.LastDirectory!, entry.Message, StringComparison.Ordinal));
         Assert.All(_logger.Entries, entry => Assert.Equal(LogLevel.Information, entry.Level));
         Assert.EndsWith("quarantine", _probe.LastDirectory, StringComparison.Ordinal);
     }
