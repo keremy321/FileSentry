@@ -394,12 +394,24 @@ released without a scan. For 3 GB, see [servers with less memory](#servers-with-
 - 1 GiB that always stays free (`FILESENTRY_MINIMUM_FREE_BYTES`), and 30 MiB more so that an upload is
   accepted;
 - 20 MiB for each upload in progress;
-- 2 GB for the temporary files of ClamAV, which unpacks documents in its container;
+- 2 GB for the temporary files of ClamAV, which unpacks documents in its container. **Do not use this space for anything else,** see below;
 - about 5 GB for the container images, signatures, logs, and a small database, and 3 GB for every
   [million files](#large-installations);
 - backups, if you keep them on the same disk for a short time.
 
 Example: with a limit of 50 GiB for all files, use a disk with at least 60 GiB.
+
+**If the disk was full during a scan, a PDF can be `Clean` although ClamAV did not scan all of it.** ClamAV can answer `OK` if it has no space
+for the unpacked content of a PDF, also of one inside another document. The free space that FileSentry reserves makes this unlikely, but other
+programs can use it up while files wait for their scan. FileSentry cannot see this from the answer. ClamAV writes a line to its log:
+
+```bash
+docker compose logs clamav | grep --fixed-strings 'cli_writen: write error'
+```
+
+If it prints something, make space on the disk. Then scan the stored files again with the first check of the
+[upgrade guide](upgrading.md#check-files-from-older-versions). It needs the free space too, so it must not print such a line itself. Old lines
+disappear when the log is rotated or the container is created again, so an empty result proves nothing for the time before.
 
 **Waiting files.** `FILESENTRY_MAXIMUM_WAITING_FILES` limits how many files wait for a scan, 1,000 by
 default. A higher limit accepts a larger burst of uploads, but its last file waits longer for a result. The
