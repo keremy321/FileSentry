@@ -764,7 +764,8 @@ EICAR test value is assembled inside tests rather than committed as a standalone
 sample.
 
 `scripts/test-stack-failures.sh` breaks a complete stack in a disposable Compose project while files are uploaded,
-scanned, and released: a full disk, also the one for the temporary files of ClamAV, PostgreSQL and ClamAV stopped for longer than all retries, a reload of the
+scanned, and released: a full disk, for the storage and for the temporary files of ClamAV,
+PostgreSQL and ClamAV stopped for longer than all retries, a reload of the
 signatures, a full scan backlog, an API that is killed, read-only clean storage, and a collector that is stopped, slow,
 or answers garbage. After each failure it downloads every accepted file and compares the SHA-256, checks that nothing
 else can be downloaded, and requires that storage maintenance reports nothing unexplained and that the metrics showed

@@ -57,12 +57,14 @@ public sealed class ScanSpaceTests : IDisposable
         Assert.False(watch.HadEnoughSpace());
     }
 
-    [Fact]
-    public void SpaceAtTheEnd_IsMeasuredAfterTheAnswer()
+    [Theory]
+    [InlineData(0, 10_000_000)]
+    [InlineData(100 * Gibibyte, 0)]
+    public void SpaceAtTheEnd_IsMeasuredAfterTheAnswer(long bytes, long files)
     {
         using ScanSpaceWatch watch = CreateWatch();
         MeasureAfter(watch, ScanSpaceWatch.Interval);
-        _probe.Space = new TemporarySpace(0, 10_000_000);
+        _probe.Space = new TemporarySpace(bytes, files);
 
         Assert.False(watch.HadEnoughSpace());
     }
