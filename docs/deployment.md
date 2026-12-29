@@ -394,12 +394,28 @@ released without a scan. For 3 GB, see [servers with less memory](#servers-with-
 - 1 GiB that always stays free (`FILESENTRY_MINIMUM_FREE_BYTES`), and 30 MiB more so that an upload is
   accepted;
 - 20 MiB for each upload in progress;
-- 2 GB for the temporary files of ClamAV, which unpacks documents in its container;
+- 2 GB for the temporary files of ClamAV, which unpacks documents in its container. **Do not use this space for anything else,** see below;
 - about 5 GB for the container images, signatures, logs, and a small database, and 3 GB for every
   [million files](#large-installations);
 - backups, if you keep them on the same disk for a short time.
 
 Example: with a limit of 50 GiB for all files, use a disk with at least 60 GiB.
+
+**If the disk was full during a scan, a file can be `Clean` although ClamAV did not scan all of it.** ClamAV can answer `OK` if it has no space
+for its temporary files. We know this for the content of a PDF and for web pages, also inside another document. FileSentry cannot see this from
+the answer. By default it accepts no uploads with less than 1 GiB of free space, but other programs can use up the space while files wait for
+their scan. If everything is on one disk, set `FILESENTRY_MINIMUM_FREE_BYTES=3221225472` (3 GiB), so that FileSentry itself leaves the space for
+ClamAV free. ClamAV writes such an error to its log:
+
+```bash
+docker compose logs clamav | grep --fixed-strings 'cli_writen: write error' | tail -n 3
+```
+
+If it prints something, **or if you know that the disk was full,** make space on the disk. Files that were scanned in that time can still wait for
+their release, and are not scanned again. So wait until the query in the [upgrade guide](upgrading.md#check-files-from-older-versions) prints
+0, then scan the stored files with the first check there. It needs the free space too, so it must not print such a line itself. An empty result
+proves nothing: Docker may not be able to write the line to a full disk, and old lines disappear when the log is rotated or the container is
+created again.
 
 **Waiting files.** `FILESENTRY_MAXIMUM_WAITING_FILES` limits how many files wait for a scan, 1,000 by
 default. A higher limit accepts a larger burst of uploads, but its last file waits longer for a result. The

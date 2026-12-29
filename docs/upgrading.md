@@ -352,6 +352,7 @@ docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro 
 - `Known viruses` is in the millions. Otherwise the signatures of ClamAV are missing.
 - `Scanned files` is not 0. Otherwise the volume name is wrong, or no file is stored.
 - There is no line `Total errors`. Otherwise some files were not checked.
+- There is no line with `write error` above the summary. Otherwise the disk was full, and ClamAV did not see everything. It needs up to 2 GB of free space.
 
 Without a summary, the scan was interrupted, for example because of too little memory. Run it again.
 
