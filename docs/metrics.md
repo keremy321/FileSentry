@@ -107,6 +107,7 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
 | `filesentry.scan.step.duration` | Histogram, `s` | `filesentry.scan.step` | 4 | Which step is slow? |
 | `filesentry.scan.time_to_result` | Histogram, `s` | - | 1 | How long do users wait for a result? |
 | `filesentry.promotion.deferrals` | Counter, `{deferral}` | `filesentry.promotion.reason` | 7 | Why do clean files wait? |
+| `filesentry.scan.space.shortages` | Counter, `{shortage}` | `filesentry.scan.shortage` | 2 | Does ClamAV have enough space for its temporary files? |
 | `filesentry.scanner.available` | Gauge, `{state}` | - | 1 | Does ClamAV answer the worker (`1`), or do files wait for it (`0`)? |
 | `filesentry.worker.stalled` | Gauge, `{state}` | `filesentry.worker` | 2 | Is a worker stuck (`1`)? |
 | `filesentry.worker.progress.age` | Gauge, `s` | `filesentry.worker` | 2 | When did a worker last make progress? |
@@ -142,6 +143,14 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
     [Storage identity](architecture.md#storage-identity). Before that, the worker starts no promotion, so
     a lasting problem does not count again and again;
   - `other`: any other reason.
+- `filesentry.scan.shortage`, new in v1.2.4: what a shortage of
+  [space for the temporary files of ClamAV](deployment.md#space-for-the-temporary-files-of-clamav) caused. Space that cannot be
+  measured counts like a shortage.
+  - `waiting`: files waited, and no scan started. It counts at every look of the worker, normally every 10 seconds, until there
+    is enough space again. Nothing counts if no file waits;
+  - `during_scan`: a scan failed, and the space was too low while ClamAV worked, or was not measured often enough. The attempt also
+    counts in `filesentry.scan.attempts` as `failed`, normally with `scanner_error`, or for example with `scanner_unavailable` if the
+    connection was lost.
 - `filesentry.scanner.available` is the result of the last check by the worker. An answer directly after a scan counts as a
   check. The worker also checks while it is idle, at least once a minute. The value is missing before the first check, if
   the last check is older than two minutes, or if the scanner is disabled. It is also missing during a single step of more than

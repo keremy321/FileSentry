@@ -561,12 +561,7 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
     [Fact]
     public async Task ScanCommandOfTheUpgradeGuide_ReportsAnExistingFile()
     {
-        string[] command = ClamAvContainerFixture.ReadRepositoryFile("docs", "upgrading.md")
-            .Select(line => line.Trim())
-            .SkipWhile(line => !line.StartsWith("clamscan ", StringComparison.Ordinal))
-            .TakeWhile(line => line != "```")
-            .SelectMany(line => line.TrimEnd('\\').Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            .ToArray();
+        string[] command = ReadScanCommandOfTheUpgradeGuide();
         Assert.Equal("/scan", command[^1]);
 
         await using IContainer container = ClamAvContainerFixture.CreateContainer(withSignatures: true, command)
@@ -586,6 +581,16 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         Assert.Contains("/scan/two-types: Heuristics.Limits.Exceeded.TwoTypes", output, StringComparison.Ordinal);
         // The guide tells the reader to check this number.
         Assert.Matches(@"Known viruses: \d{7,}", output);
+    }
+
+    public static string[] ReadScanCommandOfTheUpgradeGuide()
+    {
+        return ClamAvContainerFixture.ReadRepositoryFile("docs", "upgrading.md")
+            .Select(line => line.Trim())
+            .SkipWhile(line => !line.StartsWith("clamscan ", StringComparison.Ordinal))
+            .TakeWhile(line => line != "```")
+            .SelectMany(line => line.TrimEnd('\\').Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .ToArray();
     }
 
     // Our own signatures are enough for ClamAV to start, and it would then call every file harmless. The download

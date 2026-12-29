@@ -181,7 +181,9 @@ causes no alert.
    [Storage is not verified](#storage-is-not-verified).
 2. Without one, compare `filesentry_backlog_files` over the last hours. If it falls, a burst of uploads is being worked off. If it
    grows, more files arrive than ClamAV can scan.
-3. If only a few files wait, look for errors in `docker compose logs --tail 100 api`.
+3. If `sum(increase(filesentry_scan_space_shortages_total{filesentry_scan_shortage="waiting"}[15m]))` is above 0, ClamAV has too little disk space for
+   its temporary files. [What to do](deployment.md#health-checks-and-monitoring) is described there under "Too little space for ClamAV".
+4. If only a few files wait, look for errors in `docker compose logs --tail 100 api`.
 
 ### FileSentryBacklogNearLimit
 
@@ -213,9 +215,12 @@ with a service key also gets `Invalid service credential.` during that time, eve
 
 1. `sum by (error_type) (filesentry_scan_attempts_total{filesentry_scan_outcome="failed"})` shows the reasons, and
    `docker compose logs --since 2h api` the single files.
-2. `scanner_unavailable` and `timeout`: ClamAV is overloaded or has too little memory. `storage_error` and `file_missing`: check the disk
+2. For `scanner_error`, `scanner_unavailable`, `timeout`, and other errors of ClamAV, first look at `filesentry_scan_space_shortages_total` with
+   `during_scan`. If it increased too, the disk space for the temporary files of ClamAV was too low during the scan, or could not be measured often enough.
+   [What to do](deployment.md#health-checks-and-monitoring) is described there under "Too little space for ClamAV".
+3. Otherwise, the reason says where to look. `scanner_error`: `docker compose logs clamav`. `scanner_unavailable` and `timeout`: ClamAV is overloaded or has too little memory. `storage_error` and `file_missing`: check the disk
    and the last maintenance report. `scanner_size_limit`: the files themselves exceed a limit of ClamAV, for example because they become larger than 400 MB when they are unpacked, they contain a CAB, CHM, 7z, EGG, or ISO file, or they are PDF files with more than 65,000 objects.
-3. Repair the cause before the files are uploaded again.
+4. Repair the cause before the files are uploaded again.
 
 ### FileSentrySignaturesOld
 

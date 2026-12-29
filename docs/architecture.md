@@ -298,7 +298,8 @@ only in part. Compose therefore changes this:
   image if ClamAV does not know the size of its parts. They also cover a ZIP file inside a document. A ZIP file that was made on purpose
   can still have parts that ClamAV reads differently. For the DOCX itself, the API has its own, stricter check (see below).
 - The settings do not include `GenerateMetadataJson`, and it must stay off: with it, ClamAV 1.4 can forget an error and answer `OK`.
-  Without it, this still happens if there is no disk space for the content of a PDF or for a web page, see [Sizing](deployment.md#sizing).
+  Without it, this still happens if there is no disk space for the content of a PDF or for a web page. The API therefore measures the space,
+  see [Disk space for ClamAV](#disk-space-for-clamav).
 - One setting in `filesentry.cfg`: ClamAV also searches the original text of a web page. By default it searches only a simplified form,
   without the signatures for hashes, and it does not look for other files in the page, so it also missed an ISO file there. This file replaces what
   ClamAV sends for the same part of its settings. If ClamAV ever switches off one of its document parsers with a signature update, for example
@@ -344,6 +345,47 @@ script text. With 400 MB, a large script took about three times as long, more th
 The number of files in an archive (10,000) and the depth (17) keep the values of ClamAV and are reported too. The API
 cannot see these settings, so another ClamAV needs the same ones and the same signatures. `IncompleteScanTests` reads them from the
 Compose file and checks them with a real ClamAV. The [threat model](threat-model.md) lists what remains.
+
+### Disk space for ClamAV
+
+ClamAV writes what it unpacks into temporary files. If that fails, some of its parsers skip the content and ClamAV answers `OK`. This happens
+without free bytes, and also without free inodes. The answer does not show it, so the API measures the space where ClamAV writes. The volume
+`clamav-temp` is mounted into both containers. The API can read its free space, but the directory belongs to ClamAV and nobody else can open it.
+
+`ScanSpaceGuard` decides **before a scan.** With less than 512 MiB or 20,000 inodes, or if they cannot be measured, the worker claims nothing. The files
+keep their status and get no attempt, as [during an outage](#waiting-for-clamav). This is the only place where a file is claimed, so it also covers
+a retry and a file whose scan was interrupted by a crash.
+
+`ScanSpaceWatch` measures **during a scan**: before the first byte is sent, every 50 milliseconds on its own thread, and after the answer. An `OK`
+becomes `ScannerError` if one of these is true:
+
+- A measurement found less than 256 MiB or 5,000 inodes, or failed.
+- The time between two measurements was too long for what the first one found: `free < 256 MiB + time × 2 GiB/s`, and the same for inodes with
+  5,000 and 100,000 per second. Deleting files takes almost no time, so the second measurement alone can hide a disk that was full in between. But to
+  fill it, somebody must first write as much as was free. The time counts from the start of one measurement to the end of the next one.
+
+| Free space at a measurement | Longest time until the next one |
+|---|---|
+| 358 MiB | 50 ms, the planned interval |
+| 512 MiB, the least for a start | 125 ms |
+| 1 GiB, where uploads stop by default | 375 ms |
+| 10 GiB | 4.9 s |
+
+So a process that was paused or got no CPU time rejects the answer, and the file is scanned again. 2 GiB per second is an assumption and not a limit
+of the hardware. ClamAV wrote at most 0.6 GiB and created 160 files per second in our tests, in memory. The rest is for scans that ClamAV
+still works on after the API gave them up, and for other programs. The [deployment guide](deployment.md#space-for-the-temporary-files-of-clamav)
+names what the API cannot see.
+
+If a scan fails in another way that counts as an attempt, such as a lost connection, the result stays as it is. The space is checked then too, for the
+warning and the metric. A rejected answer counts as an attempt, because the file itself can be the reason. Otherwise one file could block all others forever. `Infected` stays
+`Infected`: what ClamAV found is there. The answer is checked before it is stored. A stored `Clean` result, from which a promotion continues after a crash
+or a wait, has therefore passed the check. The exception is a result that v1.2.3 or older stored, because nothing marks it. The
+[upgrade guide](upgrading.md#check-files-from-older-versions) covers it.
+
+The start script of the container deletes what a crash left in the volume: only files with the two kinds of names that ClamAV uses, and only when the
+service starts, not for a command such as `clamscan`. Every container holds a shared lock on the directory until it ends, also one with `clamscan`. A start
+deletes files only if it gets the exclusive lock, so never while another container uses them. The API does not watch such a command. So the script itself checks ten
+times per second, and stops `clamscan` as soon as less than 1 GiB or 20,000 inodes are free, or if it cannot create, write, and delete a small file.
 
 ## Durable state model
 

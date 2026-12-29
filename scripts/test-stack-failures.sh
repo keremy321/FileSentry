@@ -5,7 +5,7 @@
 # else may be downloaded, storage maintenance may find nothing that this test cannot explain, and the metrics
 # must have shown the failure and its end.
 #
-# The storage volumes are small and in memory, so that a full disk is really full. The metrics go to
+# The storage volumes and the one of ClamAV are small and in memory, so that a full disk is really full. The metrics go to
 # Prometheus every second, through a small server that can also answer slowly or with garbage.
 #
 # Usage: scripts/test-stack-failures.sh [scenario...]
@@ -16,7 +16,7 @@
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/stack-test.sh"
 
-all_scenarios=(checks full-disk-uploads full-disk-promotions postgresql-stopped clamav-stopped signature-reload
+all_scenarios=(checks full-disk-uploads full-disk-promotions full-disk-scans postgresql-stopped clamav-stopped signature-reload
   full-backlog killed-during-uploads killed-during-scan killed-during-promotion read-only-storage collector)
 scenarios=("$@")
 if (($# == 0)); then scenarios=("${all_scenarios[@]}"); fi
@@ -46,7 +46,8 @@ sender=bob
 
 # --- Uploads -------------------------------------------------------------------------------------------
 
-# Usage: send <kind> [curl arguments]. The kinds are small, big (8 MB), slow (a long scan), and infected.
+# Usage: send <kind> [curl arguments]. The kinds are small, big (8 MB), slow (a long scan), infected, and two that ClamAV
+# must unpack into temporary files: pdf, and page, a web page inside a DOCX.
 send() {
   local kind="$1" file extension=png content=good result status seconds answer
   shift
@@ -55,6 +56,8 @@ send() {
     small) { printf '\x89PNG\r\n\x1a\n'; head --bytes=100000 /dev/urandom; } > "$file" ;;
     big) { printf '\x89PNG\r\n\x1a\n'; head --bytes=$((8 * 1024 * 1024)) /dev/urandom; } > "$file" ;;
     slow) extension=docx && create_docx "$file" 3 ;;
+    pdf) extension=pdf && create_unpacked_pdf "$file" ;;
+    page) extension=docx && create_docx "$file" 0 && add_web_page "$file" ;;
     infected)
       extension=pdf content=infected
       create_infected_pdf "$file"
@@ -69,6 +72,26 @@ send() {
   answer="$(jq --raw-output '.fileId // .code // "-"' "$file.answer" 2> /dev/null || true)"
   printf '%s\t%s\t%s\t%s\t%s\n' "$content" "$(sha256_of "$file")" "$status" "${answer:--}" "$seconds" >> "$uploads"
   rm --force "$file" "$file.answer"
+}
+
+# Usage: create_unpacked_pdf <file>. It has a stream of 60 MB, compressed.
+create_unpacked_pdf() {
+  python3 -I - "$1" << 'PYTHON'
+import os, sys, zlib
+stream = zlib.compress((os.urandom(1000).hex() + "\n").encode() * 30000)
+with open(sys.argv[1], "wb") as file:
+    file.write(b"%PDF-1.4\n1 0 obj\n<< /Length " + str(len(stream)).encode() + b" /Filter /FlateDecode >>\nstream\n")
+    file.write(stream + b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")
+PYTHON
+}
+
+# Usage: add_web_page <DOCX file>. ClamAV writes more copies of this page with 40 MB, for example without its comments.
+add_web_page() {
+  python3 -I - "$1" << 'PYTHON'
+import os, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a", zipfile.ZIP_DEFLATED) as file:
+    file.writestr("word/page.html", "<html><body>" + ("<p>" + os.urandom(1000).hex() + "</p>\n") * 20000 + "</body></html>")
+PYTHON
 }
 
 # Usage: count_uploads <pattern for the status>
@@ -179,23 +202,26 @@ promotions_wait() {
 }
 
 # Usage: watch_storage <pattern> <command>. As soon as a file under /storage matches the pattern, this stops the
-# process of the API at that point and runs the command. It can then continue ($api) or be killed. The output goes
+# process of the API at that point and runs the command. It can then continue ($process) or be killed. The output goes
 # to $work_dir/watcher.
-watch_storage() {
-  local keeper api
+watch_storage() { watch_process api dotnet "$@"; }
+
+# Usage: watch_process <service> <name of the process> <pattern> <command>. The same for another process.
+watch_process() {
+  local keeper container
   keeper="$("${compose[@]}" ps --quiet keeper)"
-  api="$("${compose[@]}" ps --quiet api)"
+  container="$("${compose[@]}" ps --quiet "$1")"
   : > "$work_dir/watcher"
   # shellcheck disable=SC2016
   docker run --rm --name "$project-watcher" --label "com.docker.compose.project=$project" --user root --network none \
-    --pid "container:$api" --volumes-from "$keeper" --entrypoint timeout "$tools_image" 90 sh -c '
-      for process in /proc/[0-9]*; do
-        read -r name < "$process/comm" && [ "$name" = dotnet ] && api="${process#/proc/}"
+    --pid "container:$container" --volumes-from "$keeper" --entrypoint timeout "$tools_image" 90 sh -c '
+      for directory in /proc/[0-9]*; do
+        read -r name < "$directory/comm" && [ "$name" = '"$2"' ] && process="${directory#/proc/}"
       done 2> /dev/null
-      echo "watching process ${api:?}"
-      until set -- /storage/'"$1"' && [ -e "$1" ]; do :; done
-      kill -STOP "$api"
-      '"$2" > "$work_dir/watcher" 2>&1 &
+      echo "watching process ${process:?}"
+      until set -- /storage/'"$3"' && [ -e "$1" ]; do :; done
+      kill -STOP "$process"
+      '"$4" > "$work_dir/watcher" 2>&1 &
   watcher_pid=$!
   wait_for 30 "The watcher did not start." watcher_says 'watching process'
 }
@@ -206,7 +232,7 @@ watcher_says() { grep --quiet "$1" "$work_dir/watcher"; }
 wait_for_watcher() {
   wait "$watcher_pid" || true
   watcher_pid=""
-  watcher_says "$1" || fail "The API was not stopped at the right moment: $(< "$work_dir/watcher")"
+  watcher_says "$1" || fail "The process was not stopped at the right moment: $(< "$work_dir/watcher")"
 }
 
 # --- Metrics -------------------------------------------------------------------------------------------
@@ -504,7 +530,7 @@ run_full_disk_promotions() {
     dd if=/dev/zero of=/storage/clean/ballast bs=1M 2>&1 | grep "No space left"
     truncate --size=-'"$space"' /storage/clean/ballast
     echo "copied $(stat --format %s "$1") bytes"
-    kill -CONT "$api"'
+    kill -CONT "$process"'
   "${compose[@]}" unpause clamav > /dev/null 2>&1
   begin_outage
   wait_for_watcher 'No space left'
@@ -528,6 +554,89 @@ run_full_disk_promotions() {
   wait_for 120 "Files still wait for a result." nothing_waits
   has_attempts '= 1' || fail "The full disk used a scan attempt."
   check_everything
+}
+
+# Usage: scan_shortages <waiting|during_scan>
+scan_shortages() { printf 'sum(filesentry_scan_space_shortages_total{filesentry_scan_shortage="%s"})' "$1"; }
+
+# Usage: is_logged <service> <since> <text>
+is_logged() { "${compose[@]}" logs --no-color --since "$2" "$1" 2>&1 | grep --fixed-strings "$3" > /dev/null; }
+
+# The last attempt of this file ended as an error of ClamAV, and another one is planned.
+scan_was_rejected() {
+  [[ "$(sql "SELECT f.\"ScanAttemptCount\", a.\"Result\", a.\"FailureCode\", f.\"NextScanAttemptAtUtc\" IS NOT NULL
+    FROM \"FileRecords\" AS f JOIN \"ScanAttempts\" AS a ON a.\"FileRecordId\" = f.\"Id\"
+    WHERE f.\"Id\" = '$1'")" == '1|Failed|ScannerError|t' ]]
+}
+
+# The disk for the temporary files of ClamAV, which can answer "OK" if it could not write them.
+run_full_disk_scans() {
+  local since kind id expected
+  log "Filling the disk for the temporary files of ClamAV before the scans."
+  since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+  fill scan
+  check_full scan
+  for kind in small infected pdf page; do send "$kind"; done
+  begin_outage
+  wait_for_metric 30 "$(scan_shortages waiting) >= 1"
+  is_logged api "$since" 'Files wait in quarantine, because the disk space' || fail "The API did not log why the files wait."
+  check_waiting_files
+  check_download alice report.pdf
+  last_long_enough
+  [[ "$(sql "SELECT count(*) FROM \"FileRecords\" WHERE \"Status\" = 'PendingScan' AND \"ScanAttemptCount\" = 0")" == 4 ]] \
+    || fail "The full disk used a scan attempt."
+  api_is_ready || fail "The full disk for ClamAV stopped the API."
+  empty scan
+  wait_for 120 "Files still wait for a result." nothing_waits
+  has_attempts '= 1' || fail "The files were not scanned once."
+  check_everything
+
+  log "Using up the files (inodes) on the same disk."
+  in_storage 'mkdir /storage/scan/many && cd /storage/scan/many && seq 5000 | xargs touch'
+  remount scan nr_inodes=22000 || fail "The number of files could not be limited."
+  since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+  "${compose[@]}" restart api > /dev/null 2>&1
+  wait_for 60 "The API is not ready again." api_is_ready
+  # The API must read the same as the system does. There are 22,000 files in total, so only the free ones are too few.
+  # shellcheck disable=SC2016
+  expected="$("${compose[@]}" exec -T clamav sh -c 'set -- $(stat -f -c "%a %S %d" /var/lib/clamav-temp)
+    echo "measured in /var/lib/clamav-temp. Free are $(($1 * $2)) bytes and $3 files"')"
+  is_logged api "$since" "$expected" || fail "The API did not log: $expected."
+  send small
+  wait_for_metric 30 "$(scan_shortages waiting) >= 1"
+  check_waiting_files
+  in_storage 'rm -r /storage/scan/many'
+  wait_for 120 "Files still wait for a result." nothing_waits
+  has_attempts '= 1' || fail "The file was not scanned once."
+  remount scan nr_inodes=500000
+  check_everything
+
+  # The web page is a part of a DOCX, and ClamAV has already unpacked it when it writes the first file for it.
+  for kind in pdf page; do
+    log "Filling the disk while ClamAV scans: $kind."
+    since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+    # shellcheck disable=SC2016
+    watch_process clamav clamd "scan/*-scantemp.*$([[ "$kind" == pdf ]] || echo /html-tmp.\*)" '
+      dd if=/dev/zero of=/storage/scan/ballast bs=1M 2>&1 | grep "No space left"
+      kill -CONT "$process"'
+    send "$kind"
+    id="$(cut --fields=4 "$uploads" | tail --lines=1)"
+    wait_for_watcher 'No space left'
+    wait_for 60 "The answer of ClamAV was not rejected." scan_was_rejected "$id"
+    # ClamAV noticed the full disk, but its answer was "OK".
+    is_logged clamav "$since" 'write error' || fail "ClamAV had enough space."
+    ! is_logged clamav "$since" ' ERROR' || fail "ClamAV reported the full disk itself, so this shows nothing about the API."
+    is_logged api "$since" 'A scan failed, and the disk space' || fail "The API did not log why the scan failed."
+    check_waiting_files
+    wait_for_metric 20 "$(scan_shortages during_scan) == 1"
+    # The next attempt waits for the space.
+    wait_for_metric 60 "$(scan_shortages waiting) >= 1"
+    has_attempts '= 1' || fail "The full disk used another scan attempt."
+    empty scan
+    wait_for 120 "Files still wait for a result." nothing_waits
+    has_attempts '= 2' || fail "The file was not scanned again."
+    check_everything
+  done
 }
 
 # --- Stopped containers ---------------------------------------------------------------------------------
@@ -700,7 +809,7 @@ run_killed_during_uploads() {
   start_slow_uploads 4
   wait_for_metric 10 'filesentry_upload_active == 4'
   # shellcheck disable=SC2016
-  watch_storage 'quarantine/*.quarantine' 'ls /storage/temp /storage/quarantine; echo killed; kill -KILL "$api"'
+  watch_storage 'quarantine/*.quarantine' 'ls /storage/temp /storage/quarantine; echo killed; kill -KILL "$process"'
   send small
   wait_for_watcher killed
   wait_for 60 "The uploads did not end." uploads_ended 5
@@ -738,7 +847,7 @@ run_killed_during_promotion() {
   "${compose[@]}" pause clamav > /dev/null 2>&1
   for kind in big small infected big; do send "$kind"; done
   # shellcheck disable=SC2016
-  watch_storage 'clean/*.promoting' 'ls -l /storage/quarantine /storage/clean; echo killed; kill -KILL "$api"'
+  watch_storage 'clean/*.promoting' 'ls -l /storage/quarantine /storage/clean; echo killed; kill -KILL "$process"'
   log "Killing the API during a promotion."
   "${compose[@]}" unpause clamav > /dev/null 2>&1
   wait_for_watcher killed
@@ -753,14 +862,14 @@ run_killed_during_promotion() {
 
 # --- Read-only storage -----------------------------------------------------------------------------------
 
-# Usage: remount_clean <ro|rw>. Without the current options, because with rootless Docker they contain user IDs of the
-# host. Fails while a file is open for writing.
-remount_clean() { in_storage "mount --options-mode ignore --types tmpfs --options remount,$1 tmpfs /storage/clean"; }
+# Usage: remount <area> <option>. Without the current options, because with rootless Docker they contain user IDs of the
+# host. With "ro" it fails while a file is open for writing.
+remount() { in_storage "mount --options-mode ignore --types tmpfs --options remount,$2 tmpfs /storage/$1"; }
 
 run_read_only_storage() {
   local deferrals='filesentry_promotion_deferrals_total{filesentry_promotion_reason="not_writable"}'
   log "Making clean storage read-only."
-  wait_for 10 "Clean storage could not be made read-only." remount_clean ro
+  wait_for 10 "Clean storage could not be made read-only." remount clean ro
   ! in_storage 'touch /storage/clean/test' 2> /dev/null || fail "Clean storage is still writable."
   begin_outage
   for kind in big small infected small; do send "$kind"; done
@@ -771,7 +880,7 @@ run_read_only_storage() {
   last_long_enough
   promotions_wait 3 || fail "The clean files do not wait anymore."
 
-  remount_clean rw || fail "Clean storage could not be made writable again."
+  remount clean rw || fail "Clean storage could not be made writable again."
   wait_for 120 "Files still wait for a result." nothing_waits
   has_attempts '= 1' || fail "Read-only storage used a scan attempt."
   wait_for_metric 20 'sum(filesentry_scan_files_total{filesentry_file_status="clean"}) == 3'
@@ -899,6 +1008,7 @@ services:
       - filesentry-temp:/storage/temp
       - filesentry-quarantine:/storage/quarantine
       - filesentry-clean:/storage/clean
+      - clamav-temp:/storage/scan
   collector:
     image: $(awk '/image: clamav/ { print $2 }' "$checkout/deploy/docker-compose.yml")
     entrypoint: ["nc", "-lk", "-p", "4318", "-e", "/collector/serve.sh"]
@@ -917,6 +1027,8 @@ volumes:
     driver_opts: { type: tmpfs, device: tmpfs, o: "size=256m,mode=0700,uid=1654,gid=1654" }
   filesentry-quarantine: *small
   filesentry-clean: *small
+  clamav-temp:
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=1g,mode=0700,uid=100,gid=101" }
 YAML
 compose+=(--file "$work_dir/failures.override.yml")
 

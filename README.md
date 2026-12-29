@@ -135,8 +135,8 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm migr
 ```
 
 The API process does not migrate opportunistically. Temp, quarantine, clean,
-PostgreSQL, and ClamAV signature data use separate named volumes. Upload storage is
-mounted only into the API/migration containers, never into ClamAV.
+PostgreSQL, ClamAV signature data, and the temporary files of ClamAV use separate named volumes.
+Upload storage is mounted only into the API/migration containers, never into ClamAV.
 
 ### 4. Stop the stack
 
@@ -272,6 +272,11 @@ content may have been sent, everything counts as an attempt: a lost connection, 
 answer. So a file that crashes ClamAV ends as `ScanFailed` after three attempts, and the others are
 scanned. Files that already ended as `ScanFailed` are not scanned again. See
 [During a ClamAV outage](docs/deployment.md#during-a-clamav-outage).
+
+With too little disk space for its temporary files, ClamAV can answer `OK` without a complete scan. So the API
+measures this space: with too little, files wait in the same way, and an answer counts only if there was enough
+during the whole scan. See
+[Space for the temporary files of ClamAV](docs/deployment.md#space-for-the-temporary-files-of-clamav).
 
 ### Storage quotas
 
@@ -759,12 +764,13 @@ EICAR test value is assembled inside tests rather than committed as a standalone
 sample.
 
 `scripts/test-stack-failures.sh` breaks a complete stack in a disposable Compose project while files are uploaded,
-scanned, and released: a full disk, PostgreSQL and ClamAV stopped for longer than all retries, a reload of the
+scanned, and released: a full disk, for the storage and for the temporary files of ClamAV,
+PostgreSQL and ClamAV stopped for longer than all retries, a reload of the
 signatures, a full scan backlog, an API that is killed, read-only clean storage, and a collector that is stopped, slow,
 or answers garbage. After each failure it downloads every accepted file and compares the SHA-256, checks that nothing
 else can be downloaded, and requires that storage maintenance reports nothing unexplained and that the metrics showed
 the failure and its end. It starts with a proof that these checks notice a problem. The script needs Bash, Docker,
-curl, jq, and Python 3, and takes about 20 minutes. It accepts the names of single scenarios.
+curl, jq, and Python 3, and takes about 25 minutes. It accepts the names of single scenarios.
 
 ## Continuous integration
 
