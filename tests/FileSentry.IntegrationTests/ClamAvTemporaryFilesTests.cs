@@ -4,6 +4,7 @@ using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Volumes;
 
 namespace FileSentry.IntegrationTests;
 
@@ -39,24 +40,46 @@ public sealed class ClamAvTemporaryFilesTests
             await RunAndListFilesAsync(container));
     }
 
-    [Fact]
-    public async Task SecondService_DoesNotDeleteTheFilesOfTheFirst()
+    // The second container can also be "clamscan". Each one has a file with its own name while it runs.
+    [Theory]
+    [InlineData]
+    [InlineData("clamscan")]
+    public async Task Restart_DoesNotDeleteTheFilesOfAnotherContainer(params string[] secondCommand)
     {
-        const string runningScan = $"{TemporaryDirectory}/clamav-running.tmp";
-        await using IContainer container = WithOwnInit(
-            $"[ ! -f {runningScan} ] || exit 0; touch {runningScan}; exec sleep 120").Build();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
-        await container.StartAsync(timeout.Token);
-        while ((await container.ExecAsync(["test", "-f", runningScan], timeout.Token)).ExitCode != 0)
+        const string script = $"trap 'exit 0' TERM; touch {TemporaryDirectory}/clamav-$HOSTNAME.tmp; sleep 300 & wait";
+        await using IVolume volume = new VolumeBuilder().Build();
+        await using IContainer first = WithOwnInit(script).WithVolumeMount(volume, TemporaryDirectory).WithHostname("first").Build();
+        await using IContainer second = WithOwnInit(script, secondCommand)
+            .WithVolumeMount(volume, TemporaryDirectory).WithHostname("second").Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        await first.StartAsync(timeout.Token);
+        await WaitForFileAsync(first, "first");
+        await second.StartAsync(timeout.Token);
+        await WaitForFileAsync(second, "second");
+
+        await first.StopAsync(timeout.Token);
+        await second.ExecAsync(["rm", $"{TemporaryDirectory}/clamav-first.tmp"], timeout.Token);
+        await first.StartAsync(timeout.Token);
+        await WaitForFileAsync(first, "first");
+        Assert.True(await HasFileAsync(first, "second"));
+
+        // Alone again, it deletes what the other one left behind.
+        await second.StopAsync(timeout.Token);
+        await first.StopAsync(timeout.Token);
+        await first.StartAsync(timeout.Token);
+        await WaitForFileAsync(first, "first");
+        Assert.False(await HasFileAsync(first, "second"));
+
+        async Task WaitForFileAsync(IContainer container, string name)
         {
-            await Task.Delay(100, timeout.Token);
+            while (!await HasFileAsync(container, name))
+            {
+                await Task.Delay(100, timeout.Token);
+            }
         }
 
-        ExecResult second = await container.ExecAsync(
-            ClamAvContainerFixture.ReadEntrypointOfDefaultDeployment(), timeout.Token);
-
-        Assert.True(second.ExitCode == 0, second.Stderr);
-        Assert.Equal(0, (await container.ExecAsync(["test", "-f", runningScan], timeout.Token)).ExitCode);
+        async Task<bool> HasFileAsync(IContainer container, string name) =>
+            (await container.ExecAsync(["test", "-f", $"{TemporaryDirectory}/clamav-{name}.tmp"], timeout.Token)).ExitCode == 0;
     }
 
     [Fact]

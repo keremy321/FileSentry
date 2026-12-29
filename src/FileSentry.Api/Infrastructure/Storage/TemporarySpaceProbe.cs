@@ -37,7 +37,12 @@ public sealed class TemporarySpaceProbe : ITemporarySpaceProbe
             throw new IOException("The free space could not be read.", error);
         }
 
-        // The values for a process without special rights, like ClamAV.
+        return Parse(buffer);
+    }
+
+    // The values for a process without special rights, like ClamAV.
+    internal static TemporarySpace Parse(byte[] buffer)
+    {
         UInt128 bytes = (UInt128)BitConverter.ToUInt64(buffer, FragmentSizeOffset)
             * BitConverter.ToUInt64(buffer, AvailableBlocksOffset);
         ulong files = BitConverter.ToUInt64(buffer, FilesOffset) == 0

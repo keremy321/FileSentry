@@ -53,13 +53,18 @@ public sealed class ClamAvClient(
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        // Infected stays infected: what ClamAV found is there, also if it did not see everything.
+        // Infected stays infected: what ClamAV found is there, also if it did not see everything. Other failures stay as
+        // they are, because too little space can have many effects, such as a lost connection.
+        bool isClean = result.Result == ScanAttemptResult.Clean;
         if (spaceWatch is not null
-            && (result.Result == ScanAttemptResult.Clean || result.FailureCode == ScanFailureCode.ScannerError)
+            && (isClean || result is { Result: ScanAttemptResult.Failed, IsRetryable: true, CountsAsAttempt: true })
             && !spaceWatch.HadEnoughSpace())
         {
             // The file itself can be the cause, so this counts as an attempt. Otherwise it could block the others forever.
-            result = ClamAvScanResult.Failed(ScanFailureCode.ScannerError, isRetryable: true) with { LackedSpace = true };
+            ClamAvScanResult failure = isClean
+                ? ClamAvScanResult.Failed(ScanFailureCode.ScannerError, isRetryable: true)
+                : result;
+            result = failure with { LackedSpace = true };
         }
 
         if (result.Result == ScanAttemptResult.Failed)

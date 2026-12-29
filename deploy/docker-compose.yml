@@ -102,9 +102,9 @@ services:
     # in the same way as the image does it, and ends if they are missing. Docker then starts the container again.
     # ClamAV unpacks documents into temporary files. If there is no space for them, it can answer "OK" although it did not
     # scan everything. So they are in a volume of their own, whose free space the API watches during every scan. A crash can
-    # leave files there, which the next start deletes. Only the service does this, and only if no other one uses the volume,
-    # because a command such as "clamscan" runs next to it. The API does not watch that command, so the script stops it if less
-    # than 1 GiB is free. Otherwise an incomplete check could look like a successful one.
+    # leave files there, which the next start deletes. Every container holds a lock on the volume until it ends, so a start
+    # deletes nothing while another one, for example with "clamscan", uses it. The API does not watch such a command, so the
+    # script stops it if less than 1 GiB is free. Otherwise an incomplete check could look like a successful one.
     entrypoint:
       - /bin/sh
       - -ec
@@ -115,6 +115,7 @@ services:
         if [ $$# -eq 0 ] && flock -n 9; then
           find "$$temp" -mindepth 1 -maxdepth 1 '(' -name 'clamav-*.tmp' -o -name '*-scantemp.*' ')' -exec rm -rf '{}' +
         fi
+        flock -s 9 || true # without locks, nothing is ever deleted
         has_signatures() {
           for name in main daily; do
             [ -s "/var/lib/clamav/$$name.cvd" ] || [ -s "/var/lib/clamav/$$name.cld" ] || return 1

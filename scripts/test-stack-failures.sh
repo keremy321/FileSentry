@@ -571,7 +571,7 @@ scan_was_rejected() {
 
 # The disk for the temporary files of ClamAV, which can answer "OK" if it could not write them.
 run_full_disk_scans() {
-  local since kind id
+  local since kind id expected
   log "Filling the disk for the temporary files of ClamAV before the scans."
   since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
   fill scan
@@ -591,6 +591,26 @@ run_full_disk_scans() {
   has_attempts '= 1' || fail "The files were not scanned once."
   check_everything
 
+  log "Using up the files (inodes) on the same disk."
+  in_storage 'mkdir /storage/scan/many && cd /storage/scan/many && seq 5000 | xargs touch'
+  remount scan nr_inodes=22000 || fail "The number of files could not be limited."
+  since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+  "${compose[@]}" restart api > /dev/null 2>&1
+  wait_for 60 "The API is not ready again." api_is_ready
+  # The API must read the same as the system does. There are 22,000 files in total, so only the free ones are too few.
+  # shellcheck disable=SC2016
+  expected="$("${compose[@]}" exec -T clamav sh -c 'set -- $(stat -f -c "%a %S %d" /var/lib/clamav-temp)
+    echo "measured in /var/lib/clamav-temp. Free are $(($1 * $2)) bytes and $3 files"')"
+  is_logged api "$since" "$expected" || fail "The API did not log: $expected."
+  send small
+  wait_for_metric 30 "$(scan_shortages waiting) >= 1"
+  check_waiting_files
+  in_storage 'rm -r /storage/scan/many'
+  wait_for 120 "Files still wait for a result." nothing_waits
+  has_attempts '= 1' || fail "The file was not scanned once."
+  remount scan nr_inodes=500000
+  check_everything
+
   # The web page is a part of a DOCX, and ClamAV has already unpacked it when it writes the first file for it.
   for kind in pdf page; do
     log "Filling the disk while ClamAV scans: $kind."
@@ -606,7 +626,7 @@ run_full_disk_scans() {
     # ClamAV noticed the full disk, but its answer was "OK".
     is_logged clamav "$since" 'write error' || fail "ClamAV had enough space."
     ! is_logged clamav "$since" ' ERROR' || fail "ClamAV reported the full disk itself, so this shows nothing about the API."
-    is_logged api "$since" 'A scan failed, because the disk space' || fail "The API did not log why the scan failed."
+    is_logged api "$since" 'A scan failed, and the disk space' || fail "The API did not log why the scan failed."
     check_waiting_files
     wait_for_metric 20 "$(scan_shortages during_scan) == 1"
     # The next attempt waits for the space.
@@ -842,14 +862,14 @@ run_killed_during_promotion() {
 
 # --- Read-only storage -----------------------------------------------------------------------------------
 
-# Usage: remount_clean <ro|rw>. Without the current options, because with rootless Docker they contain user IDs of the
-# host. Fails while a file is open for writing.
-remount_clean() { in_storage "mount --options-mode ignore --types tmpfs --options remount,$1 tmpfs /storage/clean"; }
+# Usage: remount <area> <option>. Without the current options, because with rootless Docker they contain user IDs of the
+# host. With "ro" it fails while a file is open for writing.
+remount() { in_storage "mount --options-mode ignore --types tmpfs --options remount,$2 tmpfs /storage/$1"; }
 
 run_read_only_storage() {
   local deferrals='filesentry_promotion_deferrals_total{filesentry_promotion_reason="not_writable"}'
   log "Making clean storage read-only."
-  wait_for 10 "Clean storage could not be made read-only." remount_clean ro
+  wait_for 10 "Clean storage could not be made read-only." remount clean ro
   ! in_storage 'touch /storage/clean/test' 2> /dev/null || fail "Clean storage is still writable."
   begin_outage
   for kind in big small infected small; do send "$kind"; done
@@ -860,7 +880,7 @@ run_read_only_storage() {
   last_long_enough
   promotions_wait 3 || fail "The clean files do not wait anymore."
 
-  remount_clean rw || fail "Clean storage could not be made writable again."
+  remount clean rw || fail "Clean storage could not be made writable again."
   wait_for 120 "Files still wait for a result." nothing_waits
   has_attempts '= 1' || fail "Read-only storage used a scan attempt."
   wait_for_metric 20 'sum(filesentry_scan_files_total{filesentry_file_status="clean"}) == 3'

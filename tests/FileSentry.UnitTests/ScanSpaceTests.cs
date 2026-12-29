@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -119,13 +120,32 @@ public sealed class ScanSpaceTests : IDisposable
         Assert.False(watch.HadEnoughSpace());
     }
 
+    // What the first measurement found can already be old when it ends.
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void FailedMeasurement_RejectsTheAnswer(int failedRead)
+    [InlineData(75, true)]
+    [InlineData(76, false)]
+    public void GapBeginsWithTheStartOfAMeasurement(int gapMilliseconds, bool isEnough)
+    {
+        _probe.Space = new TemporarySpace(512 * Mebibyte, long.MaxValue);
+        _probe.BeforeRead = () => _clock.Advance(TimeSpan.FromMilliseconds(50));
+        using ScanSpaceWatch watch = CreateWatch();
+        _probe.BeforeRead = null;
+        MeasureAfter(watch, TimeSpan.FromMilliseconds(gapMilliseconds));
+
+        Assert.Equal(isEnough, watch.HadEnoughSpace());
+    }
+
+    // Any exception, because one that is not caught would end the process.
+    [Theory]
+    [InlineData(1, typeof(IOException))]
+    [InlineData(2, typeof(IOException))]
+    [InlineData(3, typeof(IOException))]
+    [InlineData(2, typeof(UnauthorizedAccessException))]
+    [InlineData(2, typeof(InvalidOperationException))]
+    public void FailedMeasurement_RejectsTheAnswer(int failedRead, Type exception)
     {
         _probe.FailedRead = failedRead;
+        _probe.FailureOfRead = (Exception)Activator.CreateInstance(exception)!;
         using ScanSpaceWatch watch = CreateWatch();
         MeasureAfter(watch, ScanSpaceWatch.Interval);
 
@@ -183,6 +203,41 @@ public sealed class ScanSpaceTests : IDisposable
 
         Assert.Equal(ScanAttemptResult.Failed, result.Result);
         Assert.True(result.LackedSpace);
+    }
+
+    // For example if the disk of ClamAV is already full while it receives the file.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LostConnection_StaysWhatItIs_ButReportsTheSpace(bool hasSpace)
+    {
+        ClamAvScanResult result = await ScanAsync(null, () =>
+        {
+            if (!hasSpace)
+            {
+                _probe.Space = new TemporarySpace(0, 10_000_000);
+            }
+        });
+
+        Assert.Equal(ScanFailureCode.ScannerUnavailable, result.FailureCode);
+        Assert.True(result.CountsAsAttempt);
+        Assert.Equal(!hasSpace, result.LackedSpace);
+    }
+
+    [Fact]
+    public async Task ClamAvThatWasNotReached_IsNoShortage()
+    {
+        _probe.Space = default;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+
+        ClamAvScanResult result = await new ClamAvClient(CreateOptions("", port), CreateGuard(port: port))
+            .ScanAsync(new MemoryStream([1]), default);
+
+        Assert.False(result.CountsAsAttempt);
+        Assert.False(result.LackedSpace);
     }
 
     // ------------------------------------------------------------------ before a scan
@@ -252,21 +307,27 @@ public sealed class ScanSpaceTests : IDisposable
         guard.CheckAtStartup();
         guard.HasSpaceToStart();
 
-        (LogLevel level, string message) = Assert.Single(_logger.Entries);
-        Assert.Equal(LogLevel.Information, level);
-        Assert.StartsWith("ClamAV:TemporaryDirectory is not set.", message, StringComparison.Ordinal);
-        Assert.DoesNotContain(_root, message, StringComparison.Ordinal);
+        Assert.Equal(2, _logger.Entries.Count);
+        Assert.StartsWith("ClamAV:TemporaryDirectory is not set.", _logger.Entries[0].Message, StringComparison.Ordinal);
+        Assert.Contains("quarantine. Free are ", _logger.Entries[1].Message, StringComparison.Ordinal);
+        Assert.All(_logger.Entries, entry => Assert.Equal(LogLevel.Information, entry.Level));
         Assert.EndsWith("quarantine", _probe.LastDirectory, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Setting_IsTheMeasuredDirectory()
+    public void Setting_IsTheMeasuredDirectory_AndTheLogShowsIt()
     {
         ScanSpaceGuard guard = CreateGuard(_root);
         guard.CheckAtStartup();
 
         Assert.Equal(_root, _probe.LastDirectory);
-        Assert.Empty(_logger.Entries);
+        (LogLevel level, string message) = Assert.Single(_logger.Entries);
+        Assert.Equal(LogLevel.Information, level);
+        // An operator can only see here that it is the wrong disk.
+        Assert.Contains(
+            $"measured in {_root}. Free are {Plenty.AvailableBytes} bytes and {Plenty.AvailableFiles} files",
+            message,
+            StringComparison.Ordinal);
     }
 
     [Theory]
@@ -292,16 +353,52 @@ public sealed class ScanSpaceTests : IDisposable
     }
 
     [Fact]
-    public void RealProbe_ReadsTheFilesystem_AndFailsWithoutTheDirectory()
+    public void Probe_FailsWithoutTheDirectory()
     {
         var probe = new TemporarySpaceProbe();
-        TemporarySpace space = probe.Read(_root);
 
-        // Other programs use the same disk, so the two values are only similar.
-        long expected = new DriveInfo(_root).AvailableFreeSpace;
-        Assert.InRange(space.AvailableBytes, expected - Gibibyte, expected + Gibibyte);
-        Assert.True(space.AvailableFiles > 0);
+        Assert.True(probe.Read(_root).AvailableBytes > 0);
         Assert.Throws<IOException>(() => probe.Read(Path.Combine(_root, "missing")));
+    }
+
+    // The structure as Linux returns it, with another number in each field.
+    [Theory]
+    [InlineData(700, 4096 * 400L, 900)]
+    [InlineData(0, 4096 * 400L, long.MaxValue)] // for example Btrfs, which has no limit
+    public void Probe_TakesTheRightFields(long files, long expectedBytes, long expectedFiles)
+    {
+        long[] fields = [512, 4096, 200, 300, 400, files, 800, 900, 1000, 1100, 1200];
+        byte[] buffer = new byte[256];
+        Buffer.BlockCopy(fields, 0, buffer, 0, fields.Length * sizeof(long));
+
+        Assert.Equal(new TemporarySpace(expectedBytes, expectedFiles), TemporarySpaceProbe.Parse(buffer));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("/dev/shm")]
+    [InlineData("/proc")] // has no limit for files, and no space
+    public async Task Probe_ReadsTheSameAsStat(string? directory)
+    {
+        directory ??= _root;
+        TemporarySpace space = new TemporarySpaceProbe().Read(directory);
+
+        using Process stat = Process.Start(new ProcessStartInfo("stat", ["-f", "-c", "%a %S %c %d", directory])
+        {
+            RedirectStandardOutput = true
+        })!;
+        long[] expected = [.. (await stat.StandardOutput.ReadToEndAsync()).Split(' ').Select(long.Parse)];
+        await stat.WaitForExitAsync();
+        // Other programs use the same disks, so the values are only similar.
+        Assert.InRange(space.AvailableBytes - (expected[0] * expected[1]), -Gibibyte / 4, Gibibyte / 4);
+        if (expected[2] == 0)
+        {
+            Assert.Equal(long.MaxValue, space.AvailableFiles);
+        }
+        else
+        {
+            Assert.InRange(space.AvailableFiles - expected[3], -20_000, 20_000);
+        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -331,8 +428,8 @@ public sealed class ScanSpaceTests : IDisposable
             TemporaryDirectory = temporaryDirectory
         });
 
-    // Runs onContent after ClamAV has the complete file and before it answers.
-    private async Task<ClamAvScanResult> ScanAsync(string answer, Action onContent)
+    // Runs onContent after ClamAV has the complete file and before it answers. Without an answer, it closes the connection.
+    private async Task<ClamAvScanResult> ScanAsync(string? answer, Action onContent)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -345,6 +442,12 @@ public sealed class ScanSpaceTests : IDisposable
                 byte[] request = new byte["zINSTREAM\0".Length + 4 + 1 + 4];
                 await stream.ReadExactlyAsync(request);
                 onContent();
+                if (answer is null)
+                {
+                    scan.LingerState = new LingerOption(true, 0); // a reset, like after a crash
+                    return;
+                }
+
                 await stream.WriteAsync(Encoding.ASCII.GetBytes($"stream: {answer}\0"));
             }
 
@@ -397,6 +500,8 @@ public sealed class ScanSpaceTests : IDisposable
 
         public int FailedRead { get; set; }
 
+        public Exception FailureOfRead { get; set; } = new IOException();
+
         public Action? BeforeRead { get; set; }
 
         public int Reads { get; private set; }
@@ -411,7 +516,7 @@ public sealed class ScanSpaceTests : IDisposable
             BeforeRead?.Invoke();
             if (++Reads == FailedRead || Failure is not null)
             {
-                throw Failure ?? new IOException();
+                throw Failure ?? FailureOfRead;
             }
 
             TemporarySpace space = Space;

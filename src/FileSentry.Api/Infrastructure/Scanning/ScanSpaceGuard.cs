@@ -23,47 +23,43 @@ public sealed class ScanSpaceGuard(
         ? storagePaths.QuarantineRootPath
         : options.Value.TemporaryDirectory;
 
-    // Stops the start of the API if the configured directory cannot be measured.
+    // Stops the start of the API if the configured directory cannot be measured. It cannot know whether ClamAV really uses
+    // that disk, so the log shows what is measured.
     public void CheckAtStartup()
     {
-        if (string.IsNullOrEmpty(options.Value.TemporaryDirectory))
+        bool isSet = !string.IsNullOrEmpty(options.Value.TemporaryDirectory);
+        if (!isSet)
         {
             logger.LogInformation(
                 "ClamAV:TemporaryDirectory is not set. The free space for the temporary files of ClamAV is measured on the disk of the quarantine. This protects a scan only if ClamAV uses the same disk.");
-            return;
         }
 
-        bool isUsable = Path.IsPathFullyQualified(DirectoryPath) && Directory.Exists(DirectoryPath);
-        try
+        TemporarySpace? space = null;
+        if (!isSet || (Path.IsPathFullyQualified(DirectoryPath) && Directory.Exists(DirectoryPath)))
         {
-            isUsable = isUsable && probe.Read(DirectoryPath).AvailableBytes >= 0;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            isUsable = false;
+            space = TryRead();
         }
 
-        if (!isUsable)
+        if (space is null && isSet)
         {
             throw new InvalidOperationException(
                 "ClamAV:TemporaryDirectory must be the absolute path of the directory in which ClamAV stores its temporary files. The API cannot find it or cannot read its free space.");
+        }
+
+        if (space is not null)
+        {
+            logger.LogInformation(
+                "The free space for the temporary files of ClamAV is measured in {Directory}. Free are {AvailableBytes} bytes and {AvailableFiles} files (inodes). ClamAV must use the same disk.",
+                DirectoryPath,
+                space.Value.AvailableBytes,
+                space.Value.AvailableFiles);
         }
     }
 
     // Call it before a scan. Without enough space no scan should start.
     public bool HasSpaceToStart()
     {
-        bool hasSpace;
-        try
-        {
-            TemporarySpace space = probe.Read(DirectoryPath);
-            hasSpace = space.AvailableBytes >= MinimumBytesToStart && space.AvailableFiles >= MinimumFilesToStart;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            hasSpace = false;
-        }
-
+        bool hasSpace = TryRead() is { AvailableBytes: >= MinimumBytesToStart, AvailableFiles: >= MinimumFilesToStart };
         if (hasSpace && _waitWasLogged)
         {
             _waitWasLogged = false;
@@ -86,7 +82,7 @@ public sealed class ScanSpaceGuard(
 
     public void WarnAboutScan() => logger.Log(
         warningFilter.GetLevel("scan-space-during-scan", LogLevel.Warning, LogLevel.Debug),
-        "A scan failed, because the disk space for the temporary files of ClamAV became too low during the scan, or could not be measured often enough. ClamAV may not have scanned the complete file.");
+        "A scan failed, and the disk space for the temporary files of ClamAV was too low during the scan, or could not be measured often enough. ClamAV may not have scanned the complete file.");
 
     // Dispose it after the scan.
     public ScanSpaceWatch Watch()
@@ -94,5 +90,17 @@ public sealed class ScanSpaceGuard(
         var watch = new ScanSpaceWatch(() => probe.Read(DirectoryPath));
         watch.Start();
         return watch;
+    }
+
+    private TemporarySpace? TryRead()
+    {
+        try
+        {
+            return probe.Read(DirectoryPath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 }
