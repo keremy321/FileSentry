@@ -1,8 +1,8 @@
 # Upgrading
 
-If you run v1.2.0, v1.2.1, or v1.2.2, go to [Upgrade from v1.2.x](#upgrade-from-v12x), and with v1.1.0 to
+If you run v1.2.0, v1.2.1, v1.2.2, or v1.2.3, go to [Upgrade from v1.2.x](#upgrade-from-v12x), and with v1.1.0 to
 [Upgrade from v1.1.0](#upgrade-from-v110). Everything before these sections is for v1.0.0. After an upgrade from any version
-before v1.2.3, also [check the existing files](#check-files-from-older-versions).
+before v1.2.4, also [check the existing files](#check-files-from-older-versions).
 
 This guide moves a v1.0.0 installation to the current version. The database stays in its
 volume and is migrated. The files are copied once, by hand, from the host into Docker volumes.
@@ -173,7 +173,7 @@ because they still contain user files, also ones that users have deleted since.
 ## Roll back
 
 Rolling back means restoring the backup from step 2. **Everything that changed after the upgrade is
-lost**, including new accounts and files. The security problems that v1.2.1, v1.2.2, and v1.2.3 fix are then back too.
+lost**, including new accounts and files. The security problems that v1.2.1 to v1.2.4 fix are then back too.
 
 Do not start v1.0.0 on the upgraded database instead. It starts without an error, but it cannot undo
 the newer migrations, and its `data/` directory no longer matches: files that were uploaded or
@@ -260,23 +260,28 @@ To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as
 `FILESENTRY_IMAGE` back to v1.1.0 if you use a published image. **Everything that changed after the
 upgrade is lost.** v1.1.0 does not know the markers of the newer version and does not check the volumes. If it finds
 one, it reports it as `UnexpectedEntry` and never removes it. Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
-is not supported. The security problems that v1.2.1, v1.2.2, and v1.2.3 fix are then back too.
+is not supported. The security problems that v1.2.1 to v1.2.4 fix are then back too.
 
 ## Upgrade from v1.2.x
 
-v1.2.1, v1.2.2, and v1.2.3 each fix a security problem of the scan. The release notes of [v1.2.1](release-notes/v1.2.1.md),
-[v1.2.2](release-notes/v1.2.2.md), and [v1.2.3](release-notes/v1.2.3.md) describe them. These steps are the same for v1.2.0, v1.2.1, and
-v1.2.2. The database does not change, and the volumes stay as they are.
+v1.2.1, v1.2.2, v1.2.3, and v1.2.4 each fix a security problem of the scan. The release notes of [v1.2.1](release-notes/v1.2.1.md),
+[v1.2.2](release-notes/v1.2.2.md), [v1.2.3](release-notes/v1.2.3.md), and [v1.2.4](release-notes/v1.2.4.md) describe them. These steps are the
+same for v1.2.0, v1.2.1, v1.2.2, and v1.2.3. The database does not change, and the existing volumes stay as they are. Compose creates one new volume,
+`clamav-temp`, for the temporary files of ClamAV. It needs no backup.
 
-**The new Compose file and the new image are both necessary.** The Compose file contains the settings and rules of ClamAV. The image contains the
-stricter check of DOCX files.
+**The new Compose file and the new image are both necessary.** The Compose file contains the settings and rules of ClamAV and the new volume. The image
+contains the stricter check of DOCX files and the check of the free disk space. This is what each part of v1.2.4 does alone, if you come from v1.2.3:
+
+- **Only the new image:** the API measures the disk of the quarantine and says in its log that `ClamAV:TemporaryDirectory is not set`. This protects you only
+  if ClamAV writes to the same disk. That is so in a normal installation in which Docker keeps everything on one disk.
+- **Only the new Compose file:** it only moves the temporary files. A full disk can still lead to a wrong `Clean`.
 
 1. Make a [backup](backup-restore.md#back-up).
-2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.3.
+2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.4.
 
    ```bash
    git fetch --tags
-   git checkout v1.2.3
+   git checkout v1.2.4
    ```
 
 3. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell.
@@ -299,15 +304,23 @@ stricter check of DOCX files.
    docker compose exec clamav sh -c 'grep -c "" /var/lib/clamav/filesentry.*'
    ```
 
+   Then check that ClamAV and the API use the new volume. The first command must print `TemporaryDirectory /var/lib/clamav-temp`, and the second one 0:
+
+   ```bash
+   docker compose exec clamav grep '^TemporaryDirectory' /etc/clamav/clamd.conf
+   docker compose logs api | grep -c 'ClamAV:TemporaryDirectory is not set'
+   ```
+
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
 If you run your own ClamAV, set the same values there and put these five files from `/var/lib/clamav` of our container into its signature
 directory. Use ClamAV 1.4: `filesentry.cfg` has no effect in other versions, and ClamAV then still searches web pages only in a simplified
 form. ClamAV must also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose
-your own `MaxScanSize` a little below 400 MB, and do not tell it to anybody.
+your own `MaxScanSize` a little below 400 MB, and do not tell it to anybody. Also give the API access to the `TemporaryDirectory` of your ClamAV, see
+[Space for the temporary files of ClamAV](deployment.md#space-for-the-temporary-files-of-clamav).
 
-There should be no reason to go back to v1.2.1 or v1.2.2, because their problems are then back. If you do it anyway, start it with the
-same volumes. Before you go back to v1.2.0, run the following commands, because it would delete files as infected that these signatures
+There should be no reason to go back to v1.2.1, v1.2.2, or v1.2.3, because their problems are then back. If you do it anyway, start it with the
+same volumes. An older version does not use `clamav-temp`, and the volume can stay. Before you go back to v1.2.0, run the following commands, because it would delete files as infected that these signatures
 report. Then start v1.2.0 with the same volumes. With an older version, its problems are back too, so
 [check the files](#check-files-from-older-versions) again that became `Clean` in that time.
 
@@ -318,9 +331,20 @@ docker compose exec clamav sh -c 'rm /var/lib/clamav/filesentry.*'
 
 ### Check files from older versions
 
-Files that became `Clean` before v1.2.3 are not checked again by themselves. **Do this also if you did it for v1.2.1 or v1.2.2,** because
-the check of v1.2.1 could miss a file with the same MD5 as a harmless one, and both skipped content that v1.2.3 finds. There are two
-checks, one with ClamAV and one with FileSentry itself. **Run both:** each finds files that the other one misses. They change nothing. They need
+Files that became `Clean` with an older version are not checked again by themselves. Which files need a check:
+
+- **Files from before v1.2.3: always. Do this also if you did it for v1.2.1 or v1.2.2,** because the check of v1.2.1 could miss a file with the
+  same MD5 as a harmless one, and both skipped content that v1.2.3 finds.
+- **Files that v1.2.3 scanned, or that you checked with its guide: if the disk was almost full at any time since then, or if you do not know.** ClamAV can
+  then have answered `OK` without a complete scan. The first check is enough for them. This command prints lines if ClamAV had such an error. No lines
+  prove nothing, because the log is often shorter than that time, and Docker may not be able to write to a full disk. Run it before the
+  upgrade, because the log ends when the container is replaced:
+
+  ```bash
+  docker compose logs clamav | grep --fixed-strings 'write error' | tail -n 3
+  ```
+
+There are two checks, one with ClamAV and one with FileSentry itself. **Run both:** each finds files that the other one misses. They change nothing. They need
 the new version, so do this after the upgrade.
 
 The API checks the structure of a waiting file again before it releases it. But it does not scan a file again whose scan had already finished
@@ -352,9 +376,11 @@ docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro 
 - `Known viruses` is in the millions. Otherwise the signatures of ClamAV are missing.
 - `Scanned files` is not 0. Otherwise the volume name is wrong, or no file is stored.
 - There is no line `Total errors`. Otherwise some files were not checked.
-- There is no line with `write error` above the summary. Otherwise the disk was full, and ClamAV did not see everything. It needs up to 2 GB of free space.
+- There is no line with `write error` above the summary. Otherwise the disk was full, and ClamAV did not see everything.
 
-Without a summary, the scan was interrupted, for example because of too little memory. Run it again.
+Without a summary, the scan was interrupted, and its result says nothing about the other files. If the output has the line `STOPPED: too little disk space for
+the temporary files of ClamAV`, less than 1 GiB or 20,000 inodes were free, before or during the check. The container then stops the command, because
+ClamAV itself does not report every such problem. Make at least 2 GB of space, and run it again. Another reason can be too little memory.
 
 The command lists only files with a problem:
 
@@ -380,7 +406,7 @@ The command lists every file that would be rejected now as `not a valid document
 program wrote it, or it has 400 MB or more of unpacked content. Treat it like a file that ClamAV cannot scan completely. A name with
 `quarantine/` in front is not released, and the API does not release it later either.
 
-Both checks have the same [remaining limits](release-notes/v1.2.3.md#the-fix) as the check of new files, so an empty list is no proof that
+Both checks have the same [remaining limits](release-notes/v1.2.4.md#the-fix) as the check of new files, so an empty list is no proof that
 all files are safe. They also cannot see files that their owners have deleted, although somebody may have downloaded them before.
 
 **3. Find the owner and the downloads.** The first 32 characters of the listed name, without `clean/`, are the ID of the file. The second
