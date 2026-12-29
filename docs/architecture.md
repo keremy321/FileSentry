@@ -298,7 +298,7 @@ only in part. Compose therefore changes this:
   image if ClamAV does not know the size of its parts. They also cover a ZIP file inside a document. A ZIP file that was made on purpose
   can still have parts that ClamAV reads differently. For the DOCX itself, the API has its own, stricter check (see below).
 - The settings do not include `GenerateMetadataJson`, and it must stay off: with it, ClamAV 1.4 can forget an error and answer `OK`.
-  Without it, this still happens if there is no disk space for the content of a PDF, see [Sizing](deployment.md#sizing).
+  Without it, this still happens if there is no disk space for the content of a PDF or for a web page, see [Sizing](deployment.md#sizing).
 - One setting in `filesentry.cfg`: ClamAV also searches the original text of a web page. By default it searches only a simplified form,
   without the signatures for hashes, and it does not look for other files in the page, so it also missed an ISO file there. This file replaces what
   ClamAV sends for the same part of its settings. If ClamAV ever switches off one of its document parsers with a signature update, for example
