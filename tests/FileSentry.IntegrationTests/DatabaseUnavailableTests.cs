@@ -488,7 +488,15 @@ public sealed class DatabaseUnavailableTests(AuthenticationApiFactory factory) :
     private static string StopDatabase(WebApplicationFactory<Program> host, string address = "127.0.0.1", int port = 1)
     {
         string working = host.Services.GetRequiredService<IOptions<PostgreSqlOptions>>().Value.ConnectionString;
-        ConnectTo(host, new NpgsqlConnectionStringBuilder(working) { Host = address, Port = port, Timeout = 1 }.ToString());
+        // Without encryption, because Npgsql can open a second connection for another kind of it when the first one times out.
+        ConnectTo(host, new NpgsqlConnectionStringBuilder(working)
+        {
+            Host = address,
+            Port = port,
+            Timeout = 1,
+            GssEncryptionMode = GssEncryptionMode.Disable,
+            SslMode = SslMode.Disable
+        }.ToString());
         return working;
     }
 
