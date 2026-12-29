@@ -770,7 +770,7 @@ signatures, a full scan backlog, an API that is killed, read-only clean storage,
 or answers garbage. After each failure it downloads every accepted file and compares the SHA-256, checks that nothing
 else can be downloaded, and requires that storage maintenance reports nothing unexplained and that the metrics showed
 the failure and its end. It starts with a proof that these checks notice a problem. The script needs Bash, Docker,
-curl, jq, and Python 3, and takes about 20 minutes. It accepts the names of single scenarios.
+curl, jq, and Python 3, and takes about 25 minutes. It accepts the names of single scenarios.
 
 ## Continuous integration
 
