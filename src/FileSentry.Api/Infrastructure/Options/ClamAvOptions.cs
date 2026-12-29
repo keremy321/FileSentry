@@ -18,4 +18,8 @@ public sealed class ClamAvOptions
 
     // Age of the virus signatures that is logged as a warning. 0 turns the warning off.
     public int SignatureWarningDays { get; set; } = 7;
+
+    // Where ClamAV stores its temporary files, as this process sees it. Only its free space is read. Empty means that
+    // the disk of the quarantine is measured instead.
+    public string TemporaryDirectory { get; set; } = string.Empty;
 }

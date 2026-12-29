@@ -13,6 +13,9 @@ public sealed record ClamAvScanResult(
     // ClamAV has no signatures.
     public bool CountsAsAttempt { get; init; } = true;
 
+    // True if the scan failed and there was too little space for the temporary files of ClamAV at any time during it.
+    public bool LackedSpace { get; init; }
+
     public static ClamAvScanResult Clean() => new(ScanAttemptResult.Clean);
 
     public static ClamAvScanResult Infected(string detectionName) => new(

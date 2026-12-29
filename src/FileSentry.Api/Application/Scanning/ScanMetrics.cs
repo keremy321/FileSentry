@@ -19,6 +19,7 @@ public sealed class ScanMetrics
     private const string StatusAttribute = "filesentry.file.status";
     private const string StepAttribute = "filesentry.scan.step";
     private const string ReasonAttribute = "filesentry.promotion.reason";
+    private const string ShortageAttribute = "filesentry.scan.shortage";
     private const string WorkerAttribute = "filesentry.worker";
 
     private readonly ClamAvAvailability _availability;
@@ -31,6 +32,7 @@ public sealed class ScanMetrics
     private readonly Histogram<double> _stepDuration;
     private readonly Histogram<double> _timeToResult;
     private readonly Counter<long> _deferrals;
+    private readonly Counter<long> _spaceShortages;
 
     public ScanMetrics(
         FileSentryMeter meter,
@@ -65,6 +67,7 @@ public sealed class ScanMetrics
                     [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900, 3600, 14400, 86400, 604800]
             });
         _deferrals = meter.Meter.CreateCounter<long>("filesentry.promotion.deferrals", "{deferral}");
+        _spaceShortages = meter.Meter.CreateCounter<long>("filesentry.scan.space.shortages", "{shortage}");
         _ = meter.Meter.CreateObservableGauge("filesentry.scanner.available", ObserveAvailable, "{state}");
         _ = meter.Meter.CreateObservableGauge("filesentry.worker.stalled", ObserveStalled, "{state}");
         _ = meter.Meter.CreateObservableGauge("filesentry.worker.progress.age", ObserveProgressAge, "s");
@@ -121,6 +124,10 @@ public sealed class ScanMetrics
     // Call it after the new time of the promotion was committed.
     public void RecordDeferral(PromotionDeferral reason) => Try(() =>
         _deferrals.Add(1, new KeyValuePair<string, object?>(ReasonAttribute, GetName(reason))));
+
+    // ClamAV had too little space for its temporary files: before a scan, so that files wait, or during one.
+    public void RecordSpaceShortage(bool duringScan) => Try(() => _spaceShortages.Add(
+        1, new KeyValuePair<string, object?>(ShortageAttribute, duringScan ? "during_scan" : "waiting")));
 
     private void RecordStep(string step, TimeSpan duration) =>
         _stepDuration.Record(duration.TotalSeconds, new KeyValuePair<string, object?>(StepAttribute, step));

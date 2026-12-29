@@ -428,10 +428,12 @@ builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
 builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IStorageSpaceProbe, StorageSpaceProbe>();
+builder.Services.AddSingleton<ITemporarySpaceProbe, TemporarySpaceProbe>();
 builder.Services.AddSingleton<RepeatedWarningFilter>();
 builder.Services.AddSingleton<StorageCapacityGuard>();
 builder.Services.AddSingleton<UnchargedStorageMeasurement>();
 builder.Services.AddSingleton<ScanBacklogGuard>();
+builder.Services.AddSingleton<ScanSpaceGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
 builder.Services.AddSingleton<ScanWakeUpSignal>();
@@ -540,6 +542,7 @@ await using (AsyncServiceScope scope = app.Services.CreateAsyncScope())
     await scope.ServiceProvider.GetRequiredService<StorageIdentityStartup>().RunAsync(CancellationToken.None);
 }
 
+app.Services.GetRequiredService<ScanSpaceGuard>().CheckAtStartup();
 StorageLayoutCheck.Run(app.Services.GetRequiredService<StoragePathProvider>(), app.Logger);
 app.Services.GetRequiredService<StorageCapacityGuard>().WarnIfSpaceIsInsufficientAtStartup();
 if (exportsMetrics)

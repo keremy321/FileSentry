@@ -28,6 +28,7 @@ x-filesentry-environment: &filesentry-environment
   ServiceAuthentication__ApiKey: ${FILESENTRY_SERVICE_API_KEY}
   ClamAV__Host: clamav
   ClamAV__Port: 3310
+  ClamAV__TemporaryDirectory: /var/lib/clamav-temp
   Storage__RootPath: /var/lib/filesentry
   StorageQuota__DefaultOwnerQuotaBytes: ${FILESENTRY_DEFAULT_OWNER_QUOTA_BYTES:-1073741824}
   StorageCapacity__MinimumFreeBytes: ${FILESENTRY_MINIMUM_FREE_BYTES:-1073741824}
@@ -99,10 +100,20 @@ services:
     # Our signatures are enough for ClamAV to start, and a failed download does not always end with an error.
     # Without its official signatures, ClamAV would then call every file harmless. So the script loads them first,
     # in the same way as the image does it, and ends if they are missing. Docker then starts the container again.
+    # ClamAV unpacks documents into temporary files. If there is no space for them, it can answer "OK" although it did not
+    # scan everything. So they are in a volume of their own, whose free space the API watches during every scan. A crash can
+    # leave files there, which the next start deletes. Only the service does this, and only if no other one uses the volume,
+    # because a command such as "clamscan" runs next to it.
     entrypoint:
       - /bin/sh
       - -ec
       - |
+        temp=/var/lib/clamav-temp
+        install -d -o clamav -g clamav -m 700 "$$temp"
+        exec 9< "$$temp"
+        if [ $$# -eq 0 ] && flock -n 9; then
+          find "$$temp" -mindepth 1 -maxdepth 1 '(' -name 'clamav-*.tmp' -o -name '*-scantemp.*' ')' -exec rm -rf '{}' +
+        fi
         has_signatures() {
           for name in main daily; do
             [ -s "/var/lib/clamav/$$name.cvd" ] || [ -s "/var/lib/clamav/$$name.cld" ] || return 1
@@ -161,14 +172,16 @@ services:
         # All parts of the document parser stay on except one: 0x10 skips the search in the original text of web pages. The
         # numbers at the end are the versions of ClamAV 1.4, because another version can have more parts.
         echo 'DOCUMENT:0x7ef:210:219' > /var/lib/clamav/filesentry.cfg
-        # A restarted container still has the line of the last start, and ClamAV would use that one.
-        sed -i '/^MaxScanSize /d' /etc/clamav/clamd.conf
+        # A restarted container still has the lines of the last start, and ClamAV would use those.
+        sed -i -e '/^MaxScanSize /d' -e '/^TemporaryDirectory /d' /etc/clamav/clamd.conf
+        echo "TemporaryDirectory $$temp" >> /etc/clamav/clamd.conf
         random="$$(od -An -N3 -tu4 /dev/urandom)"
         export CLAMD_CONF_MaxScanSize="$$((400 * 1024 * 1024 - 1 - random % (1024 * 1024)))"
         exec /init "$$@"
       - clamav # the name of the script; a command comes after it
     volumes:
       - clamav-signatures:/var/lib/clamav
+      - clamav-temp:/var/lib/clamav-temp
     restart: unless-stopped
     logging: *logging
 
@@ -205,12 +218,15 @@ services:
       - filesentry-temp:/var/lib/filesentry/temp
       - filesentry-quarantine:/var/lib/filesentry/quarantine
       - filesentry-clean:/var/lib/filesentry/clean
+      # Only to read the free space. The API cannot open the directory.
+      - clamav-temp:/var/lib/clamav-temp:ro
     restart: unless-stopped
     logging: *logging
 
 volumes:
   postgres-data:
   clamav-signatures:
+  clamav-temp:
   filesentry-temp:
   filesentry-quarantine:
   filesentry-clean:
