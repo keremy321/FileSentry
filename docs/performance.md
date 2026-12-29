@@ -310,8 +310,8 @@ At the end, each side scans one backlog of 1,000 files of 100 KB.
   Every 0.2 seconds there is a sample.
 - **The peak during a reload is the highest sample** of the sum of all containers. `memory.peak` is not used: it
   includes the file cache and cannot be reset on current kernels.
-- **The files have random content** and a PNG header. They are new in every round, because ClamAV remembers
-  files it has seen. Both sides get the same files.
+- **The files have random content** and a PNG header. They are new in every round, because ClamAV before
+  v1.2.2 remembered files it had seen. Both sides get the same files.
 - **The signatures are downloaded once and copied,** so both sides use the same version. The run fails if one side
   changes it in the middle.
 - **The run also fails** if a scan fails or is repeated, if a container stops, or if one runs out of memory.
@@ -411,7 +411,8 @@ during the whole time, among them documents that become 100 MB when ClamAV unpac
 These are GitHub machines: [the default](https://github.com/keremy321/FileSentry/actions/runs/51754209487) and
 [the profile](https://github.com/keremy321/FileSentry/actions/runs/52169029449). Memory is measured as [in the
 benchmark](#how-it-is-measured), so the file cache is not included, except in the row that says so. All files were
-scanned at the first attempt.
+scanned at the first attempt. These values are from before v1.2.2. Since then the
+documents in this test need about twice as long to scan, so the longest time to a result can be higher.
 
 - "Daily update" downloads and loads the daily file. "Complete update" does it with all files. A reload by hand is
   `clamdscan --reload`.
@@ -422,7 +423,7 @@ scanned at the first attempt.
 - Real daily updates often download only the changes. The test uses the complete daily file, because the ClamAV
   servers allow only few downloads. ClamAV loads the same signatures in both cases. The memory that `freshclam` needs
   to apply the changes was not measured.
-- Until v1.2.1 the profile still tested new signatures with `freshclam`, and the stack needed up to 1,792 MiB.
+- Until v1.2.2 the profile still tested new signatures with `freshclam`, and the stack needed up to 1,792 MiB.
 
 Each memory setting alone, one full run of the benchmark
 [on GitHub machines](https://github.com/keremy321/FileSentry/actions/runs/51749281700), the same version on both sides:

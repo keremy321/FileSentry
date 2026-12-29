@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
@@ -17,6 +19,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
 {
     private const int ClamAvPort = 3310;
     private const string SignatureDirectory = "/var/lib/clamav";
+    public const string CollisionSignatureName = "FileSentry.Test.Collision";
 
     // Other containers of the tests use the signatures too, so they are downloaded only once.
     private static readonly IVolume Signatures = new VolumeBuilder().Build();
@@ -29,6 +32,11 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
         .WithEnvironment(ReadLimitsOfDefaultDeployment())
         .WithEntrypoint(ReadEntrypointOfDefaultDeployment())
         .WithVolumeMount(Signatures, SignatureDirectory)
+        // Finds only the second of the two harmless contents with the same MD5.
+        .WithResourceMapping(
+            Encoding.ASCII.GetBytes($"{Convert.ToHexStringLower(SHA256.HashData(IncompleteScanTests.SecondOfTheSameMd5))}:"
+                + $"{IncompleteScanTests.SecondOfTheSameMd5.Length}:{CollisionSignatureName}:73\n"),
+            FilePath.Of($"{SignatureDirectory}/collision-test.hsb"))
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
         .WithWaitStrategy(Wait.ForUnixContainer()
