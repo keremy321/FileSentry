@@ -423,6 +423,7 @@ builder.Services
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddSingleton<SharedDatabaseCheck>();
 builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
 builder.Services.AddSingleton<StorageQuotaPolicy>();
@@ -576,6 +577,7 @@ app.Use((context, next) =>
 app.UseHttpsRedirection();
 
 app.UseRouting();
+app.UseMiddleware<DatabaseUnavailableMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
 if (exportsMetrics)

@@ -199,7 +199,10 @@ causes no alert.
 ### FileSentryBacklogUnknown
 
 **Critical.** For more than 5 minutes, the API could not count the waiting files. Usually PostgreSQL does not answer, and then uploads
-and downloads fail too. The three alerts above cannot fire during that time.
+and downloads fail too. The three alerts above cannot fire during that time. `FileSentryUploadsFail` does not see uploads with the
+service key then: they get `503 DATABASE_UNAVAILABLE`, and only [`http.server.request.duration`](metrics.md#uploads-and-storage-space) shows them.
+The log has an error entry with `ErrorCode=DATABASE_UNAVAILABLE` at most every 10 minutes. Other entries are not limited: each request
+with a service key also gets `Invalid service credential.` during that time, even with the right key.
 
 1. `docker compose ps postgresql` and `docker compose logs --tail 50 postgresql`. A full disk is a common cause.
 2. If PostgreSQL works, look for `The backlog for the metrics could not be read` in the log of the API. It names the error.

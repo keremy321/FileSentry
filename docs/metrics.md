@@ -89,6 +89,10 @@ Issue [#75](https://github.com/keremy321/FileSentry/issues/75). The backlog limi
 - Uploads are rejected somewhat above `filesentry.storage.free.minimum`, because running work, the new upload, and one
   promotion must fit as well. The outcome `storage_capacity_exceeded` shows the real rejections.
 - Each upload request that passed authentication counts exactly once, also if it is rejected before its body is read.
+- Uploads with the service key are **not** counted here while PostgreSQL does not answer, because the key cannot be checked. They get
+  `503 DATABASE_UNAVAILABLE`. `http.server.request.duration` shows them, with the method `POST`, the route `api/v1/files`, and the status
+  code `503`. Uploads that are rejected because of the backlog or the storage identity have the same status code there, but they are
+  also counted here.
 
 ## Scanning and workers
 
