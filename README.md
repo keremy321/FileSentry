@@ -20,7 +20,8 @@ storage, a durable background scanner, Docker Compose, and GitHub Actions.
   ingestion.
 - Only `.pdf`, `.png`, `.jpg`, `.jpeg`, and `.docx` are accepted. Server-side
   signatures must match the extension, and DOCX must be a valid Word Open XML
-  package rather than an arbitrary ZIP.
+  package rather than an arbitrary ZIP, and pass a check of its structure, see
+  [Architecture](docs/architecture.md#clamav).
 - Internal storage names are generated. Client filenames are sanitized display
   metadata and never become filesystem paths.
 - Files remain outside the web root in temporary, quarantine, or clean storage.
@@ -776,7 +777,7 @@ workflow uses `pull_request_target` or repository secrets.
 
 | Workflow | What it enforces |
 |---|---|
-| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. The job `Clean install` follows the documented installation on an empty Compose project, with a real scan. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
+| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. The job `Clean install` follows the documented installation on an empty Compose project, with a real scan. All of this also runs every week, because the tests check the current signatures of ClamAV. A new type rule of ClamAV can make them fail without a change in this repository. Pull requests then wait until the Compose file is updated. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
 | `security.yml` | Gitleaks over full history including merge diffs (any finding fails, and a scan that covers no commits fails); Trivy configuration scan (any misconfiguration fails, and the Dockerfile must be covered); Trivy API-image scan (fixable HIGH/CRITICAL vulnerabilities or any embedded secret fails, and OS and application dependency coverage is required). Runs weekly as well. |
 | `codeql.yml` | CodeQL C# `security-extended` analysis built with the pinned SDK, on pushes, pull requests, and weekly. |
 | `release-candidate.yml` | A dry run of the container release for pull requests that change the release files: tests of the release scripts, one image build, scan, SBOM, and a publication to a local registry. The owner can also start it by hand to publish a release candidate. |

@@ -687,6 +687,7 @@ public sealed class StorageQuotaTests(AuthenticationApiFactory factory)
             scope.ServiceProvider.GetRequiredService<StorageIdentityGate>(),
             scope.ServiceProvider.GetRequiredService<StorageCapacityGuard>(),
             scope.ServiceProvider.GetRequiredService<AuditEventWriter>(),
+            scope.ServiceProvider.GetRequiredService<FileFormatValidator>(),
             Options.Create(new ScannerWorkerOptions
             {
                 Enabled = false,

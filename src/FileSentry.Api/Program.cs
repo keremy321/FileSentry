@@ -453,6 +453,7 @@ builder.Services.AddSingleton<StorageIdentityGate>();
 builder.Services.AddScoped<StorageIdentityReader>();
 builder.Services.AddScoped<StorageIdentityStartup>();
 builder.Services.AddScoped<StorageAcceptCommand>();
+builder.Services.AddSingleton<DocumentCheckCommand>();
 builder.Services.AddSingleton<StorageUseLock>();
 builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
@@ -523,6 +524,13 @@ if (acceptArgument >= 0)
     await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
     Environment.ExitCode = await scope.ServiceProvider.GetRequiredService<StorageAcceptCommand>()
         .RunAsync(args.ElementAtOrDefault(acceptArgument + 1), Console.Out, CancellationToken.None);
+    return;
+}
+
+if (args.Contains(DocumentCheckCommand.CommandArgument, StringComparer.Ordinal))
+{
+    Environment.ExitCode = await app.Services.GetRequiredService<DocumentCheckCommand>()
+        .RunAsync(Console.Out, CancellationToken.None);
     return;
 }
 

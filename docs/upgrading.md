@@ -1,8 +1,8 @@
 # Upgrading
 
-If you run v1.2.0 or v1.2.1, go to [Upgrade from v1.2.0 or v1.2.1](#upgrade-from-v120-or-v121), and with v1.1.0 to
+If you run v1.2.0, v1.2.1, or v1.2.2, go to [Upgrade from v1.2.x](#upgrade-from-v12x), and with v1.1.0 to
 [Upgrade from v1.1.0](#upgrade-from-v110). Everything before these sections is for v1.0.0. After an upgrade from any version
-before v1.2.2, also [check the existing files](#check-files-from-older-versions).
+before v1.2.3, also [check the existing files](#check-files-from-older-versions).
 
 This guide moves a v1.0.0 installation to the current version. The database stays in its
 volume and is migrated. The files are copied once, by hand, from the host into Docker volumes.
@@ -162,7 +162,7 @@ was found, the files are not in the volumes. Nothing was changed. Check step 4, 
    until you can explain every finding. The
    [backup and restore guide](backup-restore.md#5-review-the-maintenance-report) describes them.
 4. Run the commands from the [preparation](backup-restore.md#preparation) first, if you have not done so in this shell.
-   Then check the settings of ClamAV with step 4 of [Upgrade from v1.2.0 or v1.2.1](#upgrade-from-v120-or-v121), and
+   Then check the settings of ClamAV with step 4 of [Upgrade from v1.2.x](#upgrade-from-v12x), and
    [check the files that are already `Clean`](#check-files-from-older-versions).
 
 From now on, back up as described in the [backup and restore guide](backup-restore.md).
@@ -173,18 +173,18 @@ because they still contain user files, also ones that users have deleted since.
 ## Roll back
 
 Rolling back means restoring the backup from step 2. **Everything that changed after the upgrade is
-lost**, including new accounts and files. The security problems that v1.2.1 and v1.2.2 fix are then back too.
+lost**, including new accounts and files. The security problems that v1.2.1, v1.2.2, and v1.2.3 fix are then back too.
 
 Do not start v1.0.0 on the upgraded database instead. It starts without an error, but it cannot undo
 the newer migrations, and its `data/` directory no longer matches: files that were uploaded or
 scanned after the upgrade exist only in the new volumes, and downloading them fails.
 
-Stop the new version and check out v1.0.0 again. ClamAV keeps its volume, so remove the two files with our own signatures
+Stop the new version and check out v1.0.0 again. ClamAV keeps its volume, so remove the files with our own signatures
 first. v1.0.0 would delete files as infected that these signatures report:
 
 ```bash
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml stop api
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec clamav sh -c 'rm /var/lib/clamav/filesentry.*'
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml down
 git checkout v1.0.0
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up --detach --wait
@@ -260,21 +260,23 @@ To roll back, restore the backup from step 2 with v1.1.0, into empty volumes, as
 `FILESENTRY_IMAGE` back to v1.1.0 if you use a published image. **Everything that changed after the
 upgrade is lost.** v1.1.0 does not know the markers of the newer version and does not check the volumes. If it finds
 one, it reports it as `UnexpectedEntry` and never removes it. Do not start v1.1.0 on the upgraded database: it cannot undo newer migrations, and this
-is not supported. The security problems that v1.2.1 and v1.2.2 fix are then back too.
+is not supported. The security problems that v1.2.1, v1.2.2, and v1.2.3 fix are then back too.
 
-## Upgrade from v1.2.0 or v1.2.1
+## Upgrade from v1.2.x
 
-v1.2.1 and v1.2.2 each fix a security problem of the scan. The release notes of [v1.2.1](release-notes/v1.2.1.md) and
-[v1.2.2](release-notes/v1.2.2.md) describe them. The database does not change, and the volumes stay as they are.
+v1.2.1, v1.2.2, and v1.2.3 each fix a security problem of the scan. The release notes of [v1.2.1](release-notes/v1.2.1.md),
+[v1.2.2](release-notes/v1.2.2.md), and [v1.2.3](release-notes/v1.2.3.md) describe them. These steps are the same for v1.2.0, v1.2.1, and
+v1.2.2. The database does not change, and the volumes stay as they are.
 
-**The new Compose file is necessary.** It contains the settings of ClamAV that fix the problems. A new image alone does not help.
+**The new Compose file and the new image are both necessary.** The Compose file contains the settings and rules of ClamAV. The image contains the
+stricter check of DOCX files.
 
 1. Make a [backup](backup-restore.md#back-up).
-2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.2.
+2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.3.
 
    ```bash
    git fetch --tags
-   git checkout v1.2.2
+   git checkout v1.2.3
    ```
 
 3. Start it. Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell.
@@ -288,40 +290,56 @@ v1.2.1 and v1.2.2 each fix a security problem of the scan. The release notes of 
    ```
 
 4. Check that ClamAV uses the settings and the signatures. This must print five lines, then a size between
-   418,381,824 and 419,430,399 bytes, and then nine lines:
+   418,381,824 and 419,430,399 bytes, and then the number of lines in each of our five files: 4 in `filesentry.cdb`,
+   1 in `.cfg`, 139 in `.ftm`, 10 in `.ldb`, and 1 in `.ndb`:
 
    ```bash
-   docker compose exec clamav grep -E '^(AlertExceedsMax yes|DisableCache yes|(MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
+   docker compose exec clamav grep -E '^((AlertExceedsMax|DisableCache) yes|(MaxFileSize|PCREMaxFileSize|MaxHTMLNormalize) 400M)$' /etc/clamav/clamd.conf | sort --unique
    docker compose exec clamav grep '^MaxScanSize' /etc/clamav/clamd.conf
-   docker compose exec clamav cat /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
+   docker compose exec clamav sh -c 'grep -c "" /var/lib/clamav/filesentry.*'
    ```
 
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
-If you run your own ClamAV, set the same values there and put the same two `filesentry` files into its signature directory. It must
-also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose your own
-`MaxScanSize` a little below 400 MB, and do not tell it to anybody.
+If you run your own ClamAV, set the same values there and put these five files from `/var/lib/clamav` of our container into its signature
+directory. Use ClamAV 1.4: `filesentry.cfg` has no effect in other versions, and ClamAV then still searches web pages only in a simplified
+form. ClamAV must also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose
+your own `MaxScanSize` a little below 400 MB, and do not tell it to anybody.
 
-There should be no reason to go back to v1.2.1. Its program is the same except for the version number, and only its older Compose file brings the problem
-back. If you do it anyway, start it with the same volumes. Before you go back to v1.2.0, run the following commands, because it would delete files
-as infected that these signatures report. Then start v1.2.0 with the same volumes. With an older version, its problems are back too, so
+There should be no reason to go back to v1.2.1 or v1.2.2, because their problems are then back. If you do it anyway, start it with the
+same volumes. Before you go back to v1.2.0, run the following commands, because it would delete files as infected that these signatures
+report. Then start v1.2.0 with the same volumes. With an older version, its problems are back too, so
 [check the files](#check-files-from-older-versions) again that became `Clean` in that time.
 
 ```bash
 docker compose stop api
-docker compose exec clamav rm /var/lib/clamav/filesentry.cdb /var/lib/clamav/filesentry.ldb
+docker compose exec clamav sh -c 'rm /var/lib/clamav/filesentry.*'
 ```
 
 ### Check files from older versions
 
-Files that became `Clean` before v1.2.2 are not scanned again by themselves. **Do this check also if you did it for v1.2.1,** because
-the old command could miss a file with the same MD5 as a harmless one. The check below scans them once and changes nothing.
-Users can download them until you have finished it. If strangers can upload files, keep the API stopped until then: run
-`docker compose stop api` before the check, and `docker compose up --detach` after it.
+Files that became `Clean` before v1.2.3 are not checked again by themselves. **Do this also if you did it for v1.2.1 or v1.2.2,** because
+the check of v1.2.1 could miss a file with the same MD5 as a harmless one, and both skipped content that v1.2.3 finds. There are two
+checks, one with ClamAV and one with FileSentry itself. **Run both:** each finds files that the other one misses. They change nothing. They need
+the new version, so do this after the upgrade.
 
-**1. Scan the files.** Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell. If your
-project has another name than `filesentry`, replace the first `filesentry` in the volume name with it, here and in step 3. The scan needs
-about 1 GB of memory in addition to the running services. ClamAV loads its signatures again soon afterwards.
+The API checks the structure of a waiting file again before it releases it. But it does not scan a file again whose scan had already finished
+before the upgrade, and which still waits for its release, for example because the disk was full. So start with the checks when this prints 0:
+
+```bash
+docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \
+  "SELECT COUNT(*) FROM \"FileRecords\" WHERE \"Status\" = 'Scanning';"
+```
+
+If it prints another number, repeat it a few minutes later. If it does not change, look for the reason in the log of the API.
+
+Users can download the files until you have finished. If strangers can upload files, stop the API until then: run
+`docker compose stop api` before the checks, and `docker compose up --detach` after them.
+
+**1. Scan the files with ClamAV.** Run the commands from the [preparation](backup-restore.md#preparation) first, if this is a new shell. If your
+project has another name than `filesentry`, replace the first `filesentry` in the volume name with it, here and in step 4. The scan needs
+about 1 GB of memory in addition to the running services. Loading takes about half a minute. A normal DOCX then takes up to about a second, so
+many thousands of files can take hours. The ClamAV service loads its signatures again soon afterwards.
 
 ```bash
 docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro clamav \
@@ -339,15 +357,33 @@ Without a summary, the scan was interrupted, for example because of too little m
 
 The command lists only files with a problem:
 
-- `Heuristics.Limits.Exceeded...`: ClamAV cannot scan the file completely. It can be harmless, but nobody knows. A new upload of it
-  would end as `ScanFailed`.
+- `Heuristics.Limits.Exceeded...`: ClamAV cannot scan the file completely, or it would skip a part of it. It can be harmless, but nobody
+  knows. A new upload of it would end as `ScanFailed`.
 - Any other name is a detection. Treat the file as malware.
 
-The check has the same [remaining limits](release-notes/v1.2.1.md#the-fix) as the scan of new files, so an empty list is no proof that
-all files are safe. It also cannot see files that their owners have deleted, although somebody may have downloaded them before.
+**2. Check the documents with FileSentry.** ClamAV cannot see every DOCX that was prepared to hide something from it. This command checks the
+files with the rules for new uploads. It takes a few seconds for a thousand normal files:
 
-**2. Find the owner and the downloads.** The first 32 characters of the listed name are the ID of the file. The second query shows whether and
-when it was downloaded:
+```bash
+docker compose run --rm --no-deps migrate --check-documents
+```
+
+If the command prints log messages and does not end, the image is still the old one. Press Ctrl+C, repeat steps 2 and 3 of the upgrade, and run
+it again.
+
+The last lines must show the number of checked files, and 0 `Files that could not be checked`. `Checked files` is 0 if no file is stored, or if
+Compose uses another project name. `not readable` says nothing about the file itself: look for a problem of the disk or the permissions, and run
+the command again.
+
+The command lists every file that would be rejected now as `not a valid document`. Such a file was damaged or changed on purpose, an unusual
+program wrote it, or it has 400 MB or more of unpacked content. Treat it like a file that ClamAV cannot scan completely. A name with
+`quarantine/` in front is not released, and the API does not release it later either.
+
+Both checks have the same [remaining limits](release-notes/v1.2.3.md#the-fix) as the check of new files, so an empty list is no proof that
+all files are safe. They also cannot see files that their owners have deleted, although somebody may have downloaded them before.
+
+**3. Find the owner and the downloads.** The first 32 characters of the listed name, without `clean/`, are the ID of the file. The second
+query shows whether and when it was downloaded:
 
 ```bash
 docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<< \
@@ -357,16 +393,16 @@ docker compose exec -T postgresql sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"
 
 If it was downloaded, warn the people who have a copy. FileSentry cannot take it back. Check the computers on which a detected file was opened.
 
-**3. Block the file.** Its owner can delete it as usual. If you do not want to wait for that, remove its content. **This cannot be undone:**
+**4. Block the file.** Its owner can delete it as usual. If you do not want to wait for that, remove its content. **This cannot be undone:**
 
 ```bash
-docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan clamav rm /scan/<listed name>
+docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan clamav rm /scan/<listed name without clean/>
 ```
 
 A download then fails with `FILE_CONTENT_UNAVAILABLE`. The entry stays in the list of the owner, and maintenance reports it as `MissingBytes`,
 until the owner deletes it.
 
-**4. Remember the backups.** Backups from before the check still contain the file. After you restore one of them, repeat the check.
+**5. Remember the backups.** Backups from before the check still contain the file. After you restore one of them, repeat the check.
 
 ## How this is tested
 

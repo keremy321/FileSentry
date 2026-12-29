@@ -5,6 +5,9 @@ on:
     branches:
       - main
   pull_request:
+  schedule:
+    # Weekly, because the tests also check the rules in the current signatures of ClamAV.
+    - cron: "17 3 * * 4"
   workflow_dispatch:
 
 # Deny everything by default; each job requests only what it needs.

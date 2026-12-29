@@ -280,7 +280,9 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
   automatically. If the API was not started yet, run `docker compose up --detach` again as soon as ClamAV is healthy. If ClamAV
   restarts again and again with `Failed to start clamd`, and a line with `cli_loaddbdir: error` above it names a file such as
   `main.cvd`, that file is damaged. Delete the file with that name, and ClamAV downloads it again: `docker compose stop clamav`, then
-  `docker compose run --rm --no-deps --entrypoint rm clamav /var/lib/clamav/main.cvd`, then `docker compose start clamav`.
+  `docker compose run --rm --no-deps --entrypoint rm clamav /var/lib/clamav/main.cvd`, then `docker compose start clamav`. If
+  ClamAV restarts again and again without any message about the reason, check with `df -h` whether the disk is full, because the start then ends
+  as soon as a file cannot be written.
 
   This prints the version and date:
 

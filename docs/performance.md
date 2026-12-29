@@ -410,7 +410,8 @@ the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759
 failed: it had no `IdleTimeout` yet, and the script had a mistake that is corrected. Memory is measured as
 [in the benchmark](#how-it-is-measured), so the file cache is not included. All files were scanned at the first attempt.
 These values are from before v1.2.2. Since then the documents in this test need about twice as long to scan, so the longest time to a
-result can be higher.
+result can be higher. The memory of ClamAV did not change with v1.2.3: 950 MiB after the start and at most 981 MiB during the scans of a
+comparison, with the settings of v1.2.2 and of v1.2.3.
 
 - "Reload" loads the same signatures again. "Daily update" downloads, tests, and loads the daily file. "Complete
   update" does it with all files.
