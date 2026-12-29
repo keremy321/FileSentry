@@ -342,6 +342,10 @@ without a new scan. They would also be missing in the time that the log names.
 
 `ClamAV did not answer its self-test with a result` is only a warning. It is normal while ClamAV starts or loads signatures.
 
+`ClamAV answers too slowly for the self-test` means that ClamAV works, but two checks in a row took more than 2 seconds. One such warning is harmless,
+because the API tests again. If ClamAV stays that slow, files wait without an end. Give the `clamav` service more processor time: raise its `cpus` limit if you set
+one, or stop other work on the server.
+
 ### Self-tests in the log of ClamAV
 
 Each passed self-test writes nine lines with `FOUND` to the log of ClamAV. No upload is infected then. The API tests every 50 seconds while it

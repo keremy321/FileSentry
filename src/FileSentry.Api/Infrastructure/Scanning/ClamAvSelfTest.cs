@@ -241,6 +241,7 @@ public sealed class ClamAvSelfTest(
         string? version = null;
         ClamAvSelfTestCheck? missedCheck = null;
         string? answer = null;
+        bool isTooSlow = false;
         long lastRequested = started;
         using var timeLimit = new CancellationTokenSource(TimeLimit, timeProvider);
         try
@@ -265,7 +266,8 @@ public sealed class ClamAvSelfTest(
 
                 if (timeProvider.GetElapsedTime(previous) > MaximumSilence)
                 {
-                    // The checks before this one can be from before a restart.
+                    // The checks before this one can be from before a restart. A ClamAV that is always so slow never passes.
+                    isTooSlow = true;
                     answer = null;
                     break;
                 }
@@ -324,13 +326,14 @@ public sealed class ClamAvSelfTest(
             }
         }
 
-        Log(missedCheck, isWrong, hadFailed, lastPassedAtUtc, now);
+        Log(missedCheck, isWrong, isTooSlow, hadFailed, lastPassedAtUtc, now);
         return pass;
     }
 
     private void Log(
         ClamAvSelfTestCheck? missedCheck,
         bool isWrong,
+        bool isTooSlow,
         bool hadFailed,
         DateTimeOffset? lastPassedAtUtc,
         DateTimeOffset now)
@@ -358,6 +361,14 @@ public sealed class ClamAvSelfTest(
                 missedCheck.Name,
                 missedCheck.Problem,
                 period);
+        }
+        else if (isTooSlow)
+        {
+            logger.Log(
+                warningFilter.GetLevel("clamav-self-test-slow", LogLevel.Warning, LogLevel.Debug),
+                "ClamAV answers too slowly for the self-test at the check {Check}. Two checks in a row may take at most {Seconds} seconds. Files wait in quarantine until ClamAV is faster. Give it more processor time.",
+                missedCheck.Name,
+                MaximumSilence.TotalSeconds);
         }
         else
         {

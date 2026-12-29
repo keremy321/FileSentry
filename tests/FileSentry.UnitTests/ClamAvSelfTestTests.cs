@@ -297,6 +297,12 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.Null(await _selfTest.GetPassAsync(default));
         Assert.True(_selfTest.IsMissed);
         Assert.False(_selfTest.HasFailed);
+        // Not the text for a ClamAV that does not answer.
+        Assert.Equal(
+            (LogLevel.Warning,
+                "ClamAV answers too slowly for the self-test at the check cab. Two checks in a row may take at most 2 seconds. "
+                + "Files wait in quarantine until ClamAV is faster. Give it more processor time."),
+            Assert.Single(_logger.Entries));
     }
 
     // The time counts from the start of the scan, because ClamAV can have answered at any moment after it.

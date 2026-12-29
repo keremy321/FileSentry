@@ -46,7 +46,7 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
         }
         else if (result.ScannerVersion is not null)
         {
-            // Without a version, the connection after the scan was lost. The scan is complete, so this file is not affected.
+            // Without a version, ClamAV may not have been asked at all, for example if the file could not be read.
             selfTest.ReportAnswered(pass, requested);
         }
 
