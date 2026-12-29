@@ -5,8 +5,10 @@ using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Scanning;
 using FileSentry.Api.Persistence;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FileSentry.IntegrationTests;
 
@@ -66,22 +68,10 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
     {
         _clamd.Start();
         await using WebApplicationFactory<Program> host = CreateHost();
-        var selfTest = host.Services.GetRequiredService<ClamAvSelfTest>();
-        await StorageMaintenanceTestContext.WaitUntilAsync(() => selfTest.HasValidPass, "ClamAV passed");
         // The scanner said OK, and the promotion waits until later.
         FileRecord file = await InsertScannedCleanAsync("infected", DateTimeOffset.UtcNow.AddHours(1));
-        _clamd.SelfTestAnswer = _ => "stream: OK";
-        selfTest.ReportConnectionLost();
-        Assert.Null(await selfTest.GetPassAsync(default));
-        _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
 
-        await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
-        {
-            var dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
-            dbContext.Attach(file);
-            file.NextScanAttemptAtUtc = null;
-            await dbContext.SaveChangesAsync();
-        }
+        await FailOnceAndMakeDueAsync(host, file);
 
         await WaitForStatusAsync(file.Id, FileRecordStatus.Infected);
 
@@ -92,6 +82,66 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
             [AuditEventType.ScanFailed, AuditEventType.ScanStarted, AuditEventType.MalwareDetected],
             audits.Select(audit => audit.EventType));
         Assert.Equal(ScanFailureCode.ScannerUnavailable, audits[0].FailureCode);
+    }
+
+    // An interrupted promotion removed the original, but the record was not committed. The file cannot be scanned again.
+    [Fact]
+    public async Task FailedTestAfterTheOriginalWasRemoved_NeverEndsWithClean()
+    {
+        _clamd.Start();
+        await using WebApplicationFactory<Program> host = CreateHost();
+        FileRecord file = await InsertScannedCleanAsync("infected", DateTimeOffset.UtcNow.AddHours(1));
+        File.Move(_context.QuarantinePath(file.Id), _context.CleanPath(file.Id));
+
+        await FailOnceAndMakeDueAsync(host, file);
+
+        await WaitForStatusAsync(file.Id, FileRecordStatus.ScanFailed);
+        FileRecord failed = (await _context.LoadRecordAsync(file.Id))!;
+        Assert.Equal(ScanFailureCode.ScannerUnavailable, failed.LastScanFailureCode);
+        Assert.Null(failed.NextScanAttemptAtUtc);
+        Assert.Empty(_clamd.Scans);
+    }
+
+    // The original could come back, so the file waits instead of using the copy in clean storage.
+    [Fact]
+    public async Task FailedTestWhileTheOriginalCannotBeUsed_TheFileWaits()
+    {
+        _clamd.Start();
+        await using WebApplicationFactory<Program> host = CreateHost();
+        FileRecord file = await InsertScannedCleanAsync("infected", DateTimeOffset.UtcNow.AddHours(1));
+        string quarantinePath = _context.QuarantinePath(file.Id);
+        File.Move(quarantinePath, _context.CleanPath(file.Id));
+        await File.WriteAllTextAsync(quarantinePath, "other size");
+
+        await FailOnceAndMakeDueAsync(host, file);
+
+        // The time of the next try shows that the worker looked at the file.
+        FileRecord waiting = file;
+        await StorageMaintenanceTestContext.WaitUntilAsync(
+            () => (waiting = _context.LoadRecordAsync(file.Id).GetAwaiter().GetResult()!).NextScanAttemptAtUtc is not null,
+            "the promotion is deferred");
+        Assert.Equal(FileRecordStatus.Scanning, waiting.Status);
+        await File.WriteAllTextAsync(quarantinePath, "infected");
+        await WaitForStatusAsync(file.Id, FileRecordStatus.Infected);
+        Assert.Equal(["infected"], _clamd.Scans);
+        Assert.False(File.Exists(_context.CleanPath(file.Id)));
+    }
+
+    // Without the self-test, the last check before Clean would silently be left out.
+    [Fact]
+    public async Task MissingSelfTest_PreventsTheStart()
+    {
+        await using WebApplicationFactory<Program> host = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<ClamAvSelfTest>();
+                services.RemoveAll<IClamAvClient>();
+                services.AddSingleton<IClamAvClient>(provider => provider.GetRequiredService<ClamAvClient>());
+            }));
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() => _ = host.Services);
+
+        Assert.Contains(nameof(ClamAvSelfTest), exception.Message, StringComparison.Ordinal);
     }
 
     // For example after a restart of the API. Its first check of ClamAV has to pass.
@@ -113,6 +163,22 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
 
         Assert.Empty(_clamd.Scans);
         Assert.Equal(1, await _context.CountScanAttemptsAsync(file.Id));
+    }
+
+    // ClamAV gives wrong answers and is repaired, both after the scan of the file. Then its promotion is due.
+    private async Task FailOnceAndMakeDueAsync(WebApplicationFactory<Program> host, FileRecord file)
+    {
+        var selfTest = host.Services.GetRequiredService<ClamAvSelfTest>();
+        await StorageMaintenanceTestContext.WaitUntilAsync(() => selfTest.HasValidPass, "ClamAV passed");
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        selfTest.ReportConnectionLost();
+        Assert.Null(await selfTest.GetPassAsync(default));
+        _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<FileSentryDbContext>();
+        dbContext.Attach(file);
+        file.NextScanAttemptAtUtc = null;
+        await dbContext.SaveChangesAsync();
     }
 
     private WebApplicationFactory<Program> CreateHost() => factory.WithWebHostBuilder(builder =>

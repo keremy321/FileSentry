@@ -17,8 +17,12 @@ public sealed class ClamAvSelfTest(
     // A Clean result needs a pass that is not older than this.
     public static readonly TimeSpan MaximumAge = TimeSpan.FromMinutes(10);
 
-    // Much earlier than necessary, because ClamAV can be restarted with other settings without a failed connection.
+    // Much earlier than necessary, while files are scanned one after the other.
     public static readonly TimeSpan RenewAfter = TimeSpan.FromMinutes(1);
+
+    // ClamAV needs longer than this to start, because it loads its signatures first. So if it answered a moment ago, it is
+    // still the one that passed. After a longer silence it can have been restarted with other settings.
+    public static readonly TimeSpan MaximumSilence = TimeSpan.FromSeconds(5);
 
     // Without a pass, each caller would otherwise start the next test.
     public static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
@@ -31,6 +35,9 @@ public sealed class ClamAvSelfTest(
     private ClamAvSelfTestPass? _pass;
     private long _runs;
 
+    // When the last request was sent that ClamAV answered.
+    private long _answeredTimestamp;
+
     // Grows whenever earlier passes stop counting: after a test without a pass and after a lost connection.
     private long _period;
     private long? _missedTimestamp;
@@ -38,6 +45,10 @@ public sealed class ClamAvSelfTest(
     private ClamAvSelfTestCheck? _failedCheck;
     private DateTimeOffset? _lastPassedAtUtc;
     private long? _failedTimestamp;
+    private long _failures;
+
+    // The largest difference between the clock and the timestamps so far. It falls only if the clock is set back.
+    private TimeSpan? _largestClockOffset;
 
     // True if a Clean result could be stored now.
     public bool HasValidPass
@@ -77,13 +88,27 @@ public sealed class ClamAvSelfTest(
         }
     }
 
-    // Before a scan. Null if ClamAV must not decide about a file now. Tests first if the last pass is not recent.
+    // How many tests had a wrong answer.
+    public long Failures
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _failures;
+            }
+        }
+    }
+
+    // Before a scan or a promotion. Null if ClamAV must not decide about a file now. Tests first if the last pass or the
+    // last answer is not recent.
     public async Task<ClamAvSelfTestPass?> GetPassAsync(CancellationToken cancellationToken)
     {
         Task<ClamAvSelfTestPass?> run;
         lock (_lock)
         {
-            if (IsValid(_pass, RenewAfter))
+            ObserveClock();
+            if (IsValid(_pass, RenewAfter) && HasAnsweredRecently)
             {
                 return _pass;
             }
@@ -136,6 +161,30 @@ public sealed class ClamAvSelfTest(
         }
     }
 
+    // For the connection of a scan, before any content is sent. False if the pass can be from before a restart.
+    public bool IsStillCurrent(ClamAvSelfTestPass pass)
+    {
+        lock (_lock)
+        {
+            return pass.Period == _period && HasAnsweredRecently;
+        }
+    }
+
+    public long GetTimestamp() => timeProvider.GetTimestamp();
+
+    // Only for an answer of the ClamAV that passed. The time is from before the request, because nobody knows when exactly
+    // ClamAV answered.
+    public void ReportAnswered(ClamAvSelfTestPass pass, long requestedTimestamp)
+    {
+        lock (_lock)
+        {
+            if (pass.Period == _period && requestedTimestamp > _answeredTimestamp)
+            {
+                _answeredTimestamp = requestedTimestamp;
+            }
+        }
+    }
+
     // ClamAV can be another one, or have other settings, when it is back.
     public void ReportConnectionLost()
     {
@@ -147,15 +196,26 @@ public sealed class ClamAvSelfTest(
         }
     }
 
-    // Whether ClamAV was found to give wrong answers at this time or later, as far as this process knows.
+    // Whether ClamAV was found to give wrong answers at this time or later, as far as this process knows. After the clock
+    // was set back, this is also true if it is not certain.
     public bool HasFailedSince(DateTimeOffset time)
     {
         lock (_lock)
         {
-            // Not a stored time, because the clock can be set back after it.
+            ObserveClock();
             return _failedTimestamp is long failed
-                && timeProvider.GetUtcNow() - timeProvider.GetElapsedTime(failed) >= time;
+                && (time > timeProvider.GetUtcNow()
+                    || DateTimeOffset.UnixEpoch + timeProvider.GetElapsedTime(0, failed) + _largestClockOffset >= time);
         }
+    }
+
+    private bool HasAnsweredRecently => timeProvider.GetElapsedTime(_answeredTimestamp) <= MaximumSilence;
+
+    private void ObserveClock()
+    {
+        TimeSpan offset = timeProvider.GetUtcNow() - DateTimeOffset.UnixEpoch
+            - timeProvider.GetElapsedTime(0, timeProvider.GetTimestamp());
+        _largestClockOffset = _largestClockOffset > offset ? _largestClockOffset : offset;
     }
 
     private bool IsValid(ClamAvSelfTestPass? pass, TimeSpan maximumAge) =>
@@ -180,10 +240,12 @@ public sealed class ClamAvSelfTest(
         string? version = null;
         ClamAvSelfTestCheck? missedCheck = null;
         string? answer = null;
+        long lastRequested = started;
         using var timeLimit = new CancellationTokenSource(TimeLimit, timeProvider);
         try
         {
             version = await client.GetVersionAsync(timeLimit.Token);
+            lastRequested = timeProvider.GetTimestamp();
             foreach (ClamAvSelfTestCheck check in ClamAvSelfTestCheck.All)
             {
                 missedCheck = check;
@@ -192,9 +254,18 @@ public sealed class ClamAvSelfTest(
                     break;
                 }
 
+                long previous = lastRequested;
+                lastRequested = timeProvider.GetTimestamp();
                 answer = await client.ScanSmallContentAsync(check.Content, timeLimit.Token);
                 if (!check.IsExpected(answer))
                 {
+                    break;
+                }
+
+                if (timeProvider.GetElapsedTime(previous) > MaximumSilence)
+                {
+                    // The checks before this one can be from before a restart.
+                    answer = null;
                     break;
                 }
 
@@ -228,6 +299,7 @@ public sealed class ClamAvSelfTest(
             hadFailed = _failedCheck is not null;
             if (missedCheck is null)
             {
+                _answeredTimestamp = lastRequested;
                 _lastRunMissed = false;
                 _failedCheck = null;
                 _missedTimestamp = null;
@@ -246,6 +318,7 @@ public sealed class ClamAvSelfTest(
                 {
                     _failedCheck = missedCheck;
                     _failedTimestamp = _missedTimestamp;
+                    _failures++;
                 }
             }
         }

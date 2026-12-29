@@ -53,7 +53,7 @@ internal sealed class FakeClamd : IAsyncDisposable
 
     public static string PassSelfTest(string check) => check switch
     {
-        "malware" => "stream: Eicar-Test-Signature FOUND",
+        "malware" or "pdf" => "stream: Eicar-Test-Signature FOUND",
         "limits" or "cache" => "stream: Heuristics.Limits.Exceeded.MaxRecursion FOUND",
         "harmless" => "stream: OK",
         "cab" => "stream: Heuristics.Limits.Exceeded.Cab.UNOFFICIAL FOUND",

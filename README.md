@@ -267,7 +267,7 @@ answer. So a file that crashes ClamAV ends as `ScanFailed` after three attempts,
 scanned. Files that already ended as `ScanFailed` are not scanned again. See
 [During a ClamAV outage](docs/deployment.md#during-a-clamav-outage).
 
-FileSentry also tests about once per minute whether ClamAV has the right settings and signatures. Without a passed
+FileSentry also tests at least about once per minute with a few samples whether ClamAV finds and reports what it should. Without a passed
 [self-test](docs/architecture.md#self-test-of-clamav), files wait in the same way, and none becomes `Clean`.
 
 ### Storage quotas

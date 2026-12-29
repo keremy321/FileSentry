@@ -100,6 +100,7 @@ public sealed class RealClamAvSelfTestTests(
             ($"sed -i 's/^AlertExceedsMax .*/AlertExceedsMax no/' {Settings}", "limits"),
             // The default of ClamAV, as with a Compose file from before v1.2.2.
             ($"sed -i '/^DisableCache /d' {Settings}", "cache"),
+            ($"echo 'ScanPDF no' >> {Settings}", "pdf"),
             ("rm /tmp/signatures/filesentry.*", "cab"),
             ("rm /tmp/signatures/filesentry.cdb", "iso")
         })
@@ -121,6 +122,24 @@ public sealed class RealClamAvSelfTestTests(
             Assert.Equal(1, await _context.CountScanAttemptsAsync(eicar.Id));
             Assert.False(selfTest.HasFailed);
         }
+    }
+
+    // Nothing connects to ClamAV while it restarts, and the last test is recent.
+    [Fact]
+    public async Task RestartWithAWrongSettingWhileIdle_NothingBecomesClean()
+    {
+        await using WebApplicationFactory<Program> host = CreateHost();
+        var availability = host.Services.GetRequiredService<ClamAvAvailability>();
+        FileRecord before = await _context.InsertWaitingAsync("harmless");
+        await WaitForStatusAsync(before.Id, FileRecordStatus.Clean);
+        ClamAvCheck? lastCheck = availability.LastCheck;
+        await StopClamAvAsync();
+        await StartClamAvAsync($"sed -i 's/^AlertExceedsMax .*/AlertExceedsMax no/' {Settings}");
+        Assert.Same(lastCheck, availability.LastCheck);
+
+        FileRecord file = await _context.InsertWaitingAsync("harmless, after the restart");
+
+        await AssertFailsAsync(host, "limits", file);
     }
 
     // docs/architecture.md has the results. CI computers are slower, and other tests can run at the same time.

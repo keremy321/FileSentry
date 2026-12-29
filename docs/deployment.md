@@ -328,6 +328,9 @@ does not restart it then, so do it yourself with `docker compose restart clamav`
 The API logs `ClamAV failed its self-test at the check ...`, and `/health/ready` returns `503`. ClamAV answers, but it would call files
 clean that it did not scan completely, or it finds nothing. No file becomes `Clean` until this is repaired. Files wait like during an outage.
 
+**Do not restart the API before ClamAV is repaired.** A restart forgets the failure. Files that were scanned shortly before it could then become `Clean`
+without a new scan. They would also be missing in the time that the log names.
+
 1. The log names the check and what is wrong. The usual cause is a new image with an old Compose file, or an override file or another ClamAV
    without the settings of FileSentry. Compare the `clamav` service with `deploy/docker-compose.yml` of your version.
 2. Run `docker compose up --detach --force-recreate clamav`. This also writes the signatures of FileSentry again. If the check `malware`

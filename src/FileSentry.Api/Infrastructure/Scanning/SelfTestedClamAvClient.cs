@@ -8,9 +8,16 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
 {
     public async Task<bool> PingAsync(CancellationToken cancellationToken)
     {
+        long requested = selfTest.GetTimestamp();
         if (await client.PingAsync(cancellationToken))
         {
-            return await selfTest.GetPassAsync(cancellationToken) is not null;
+            if (await selfTest.GetPassAsync(cancellationToken) is not { } pass)
+            {
+                return false;
+            }
+
+            selfTest.ReportAnswered(pass, requested);
+            return true;
         }
 
         selfTest.ReportConnectionLost();
@@ -24,13 +31,23 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
             return ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable);
         }
 
-        ClamAvScanResult result = await client.ScanAsync(content, cancellationToken);
+        long requested = selfTest.GetTimestamp();
+        // Reading the file and connecting can take so long that ClamAV was restarted since the test.
+        ClamAvScanResult result = await client.ScanAsync(
+            content,
+            () => selfTest.IsStillCurrent(pass),
+            cancellationToken);
         if (result.FailureCode is ScanFailureCode.ScannerUnavailable
             or ScanFailureCode.Timeout
             or ScanFailureCode.MalformedResponse
             or ScanFailureCode.ScannerError)
         {
             selfTest.ReportConnectionLost();
+        }
+        else if (result.ScannerVersion is not null)
+        {
+            // Without a version, the connection after the scan was lost. The scan is complete, so this file is not affected.
+            selfTest.ReportAnswered(pass, requested);
         }
 
         // Detected malware counts in every case.

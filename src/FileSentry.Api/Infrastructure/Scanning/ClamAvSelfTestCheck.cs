@@ -38,17 +38,18 @@ public sealed class ClamAvSelfTestCheck
 
     private static ClamAvSelfTestCheck[] CreateAll()
     {
+        // In parts, so that no virus scanner reports this program.
+        byte[] eicar = Encoding.ASCII.GetBytes(string.Concat(
+            "X5O!P%@AP[4\\PZX54(P^)7CC)7}$", "EICAR-STANDARD-ANTIVIRUS-TEST-FILE", "!$H+H*"));
         byte[] known = Nest("FileSentry self-test 1"u8.ToArray(), HalfDepth);
         return
         [
-            // In parts, so that no virus scanner reports this program.
+            new("malware", "it did not find the EICAR test text.", eicar, IsDetection),
             new(
-                "malware",
-                "it did not find the EICAR test text.",
-                Encoding.ASCII.GetBytes(string.Concat(
-                    "X5O!P%@AP[4\\PZX54(P^)7CC)7}$", "EICAR-STANDARD-ANTIVIRUS-TEST-FILE", "!$H+H*")),
-                answer => answer.EndsWith(" FOUND", StringComparison.Ordinal)
-                    && !answer.StartsWith(LimitReport, StringComparison.Ordinal)),
+                "pdf",
+                "it did not find the EICAR test text in a compressed part of a PDF file. ScanPDF must be on.",
+                CreatePdf(eicar),
+                IsDetection),
             new(
                 "limits",
                 "it did not report content above its limits. AlertExceedsMax must be on, and MaxRecursion must have its default.",
@@ -80,6 +81,10 @@ public sealed class ClamAvSelfTestCheck
         content,
         IsLimitReport(signature));
 
+    private static bool IsDetection(string answer) =>
+        answer.EndsWith(" FOUND", StringComparison.Ordinal)
+        && !answer.StartsWith(LimitReport, StringComparison.Ordinal);
+
     // ClamAV adds ".UNOFFICIAL" to the names of our signatures.
     private static Func<string, bool> IsLimitReport(string name) => answer =>
         answer.StartsWith(LimitReport + name, StringComparison.Ordinal)
@@ -103,6 +108,22 @@ public sealed class ClamAvSelfTestCheck
         }
 
         return content;
+    }
+
+    private static byte[] CreatePdf(byte[] content)
+    {
+        using var file = new MemoryStream();
+        using var stream = new MemoryStream();
+        using (var compressed = new ZLibStream(stream, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            compressed.Write(content);
+        }
+
+        file.Write("%PDF-1.4\n1 0 obj\n<</Type/Catalog>>\nendobj\n"u8);
+        file.Write(Encoding.ASCII.GetBytes($"2 0 obj\n<</Filter/FlateDecode/Length {stream.Length}>>\nstream\n"));
+        file.Write(stream.ToArray());
+        file.Write("\nendstream\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n"u8);
+        return file.ToArray();
     }
 
     // ClamAV recognizes an ISO file only by its complete structure: 16 empty sectors, a volume with the root directory

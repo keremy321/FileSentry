@@ -42,6 +42,9 @@ public sealed class FileScanWorkflowService(
     // Of the last deferred promotion, only for the metrics. Null while a promotion waits for ClamAV.
     private PromotionDeferral? _deferral;
 
+    // The attempt that this instance claimed last, with the failed self-tests of ClamAV until then.
+    private (Guid AttemptId, long Failures)? _claim;
+
     // Whether the file that was finalized last still needs work: its scan failed and will be repeated, or
     // it is infected and its bytes could not be deleted.
     public bool FinalizedFileNeedsWork { get; private set; }
@@ -112,6 +115,7 @@ public sealed class FileScanWorkflowService(
         }
 
         Guid attemptId = Guid.NewGuid();
+        _claim = (attemptId, selfTest?.Failures ?? 0);
         int attemptNumber = checked(record.ScanAttemptCount + 1);
         record.CorrelationId ??= CorrelationIdPolicy.Create();
         record.Status = FileRecordStatus.Scanning;
@@ -486,26 +490,18 @@ public sealed class FileScanWorkflowService(
             return FinalizationOutcome.PromotionUnreadable;
         }
 
-        if (selfTest is not null)
+        // Again, because the scan can be long ago. Every file that becomes Clean passes here. The start of the API fails
+        // without a self-test, so it is missing only in tests of this class.
+        bool isTrusted = selfTest is null || await selfTest.GetPassAsync(cancellationToken) is not null;
+        // Then ClamAV may have been wrong about this file already.
+        bool needsNewScan = selfTest is not null
+            && (_claim is { } claim && claim.AttemptId == attempt.Id
+                ? selfTest.Failures != claim.Failures
+                : selfTest.HasFailedSince(attempt.StartedAtUtc));
+        if (!isTrusted && !needsNewScan)
         {
-            // Again, because the scan can be long ago. Every file that becomes Clean passes here.
-            bool isTrusted = await selfTest.GetPassAsync(cancellationToken) is not null;
-            if (selfTest.HasFailedSince(attempt.StartedAtUtc)
-                && StoredFileOpener.Check(
-                    storagePaths.GetQuarantinePath(record.StorageName),
-                    record.SizeBytes) == StoredFileStatus.Available)
-            {
-                // ClamAV may have been wrong about this file already.
-                _deferral = null;
-                UndoAttempt(record, attempt, ScanFailureCode.ScannerUnavailable, now);
-                return FinalizationOutcome.ScanRepeated;
-            }
-
-            if (!isTrusted)
-            {
-                DeferPromotion(record, attempt, now, reason: null);
-                return FinalizationOutcome.PromotionDeferred;
-            }
+            DeferPromotion(record, attempt, now, reason: null);
+            return FinalizationOutcome.PromotionDeferred;
         }
 
         StoredFileStatus? quarantine = null;
@@ -546,6 +542,11 @@ public sealed class FileScanWorkflowService(
                 {
                     throw new IOException("The quarantined file was replaced during its promotion.");
                 }
+            }
+
+            if (needsNewScan)
+            {
+                return EndUntrustedScan(record, attempt, now, original, quarantine);
             }
 
             clean = StoredFileOpener.Check(cleanPath, record.SizeBytes);
@@ -755,6 +756,42 @@ public sealed class FileScanWorkflowService(
             reservation?.Dispose();
         }
 
+        return FinalizationOutcome.Finalized;
+    }
+
+    // For a result Clean that must not count. The original is locked if it is not null. Never ends with Clean.
+    private FinalizationOutcome EndUntrustedScan(
+        FileRecord record,
+        ScanAttempt attempt,
+        DateTimeOffset now,
+        FileStream? original,
+        StoredFileStatus? quarantine)
+    {
+        if (original is not null)
+        {
+            _deferral = null;
+            UndoAttempt(record, attempt, ScanFailureCode.ScannerUnavailable, now);
+            return FinalizationOutcome.ScanRepeated;
+        }
+
+        if (quarantine != StoredFileStatus.Missing
+            || !AreAreasAvailable()
+            || !IsAbsent(storagePaths.GetQuarantinePath, record.StorageName))
+        {
+            return DeferUnreadablePromotion(record, attempt, now, quarantine, clean: null);
+        }
+
+        // An interrupted promotion has already removed the original. Only files in quarantine are scanned, so the owner
+        // has to upload this one again.
+        attempt.FailureCode = IsAbsent(storagePaths.GetCleanPath, record.StorageName)
+            ? ScanFailureCode.FileMissing
+            : ScanFailureCode.ScannerUnavailable;
+        attempt.IsRetryable = false;
+        ApplyFailure(record, attempt, now);
+        logger.LogError(
+            "File {FileRecordId} ends as ScanFailed. ClamAV failed its self-test after the scan, and the file cannot be scanned again because it is no longer in quarantine. CorrelationId={CorrelationId}",
+            record.Id,
+            record.CorrelationId);
         return FinalizationOutcome.Finalized;
     }
 

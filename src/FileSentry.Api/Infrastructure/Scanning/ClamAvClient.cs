@@ -56,11 +56,16 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
         ParseResponse(answer) is { Result: not ScanAttemptResult.Failed }
             or { FailureCode: ScanFailureCode.ScannerSizeLimit };
 
+    public Task<ClamAvScanResult> ScanAsync(Stream content, CancellationToken cancellationToken) =>
+        ScanAsync(content, () => true, cancellationToken);
+
+    // Asks once after the connection was made. If the answer is false, ClamAV gets no content and was not reached.
     public async Task<ClamAvScanResult> ScanAsync(
         Stream content,
+        Func<bool> mayUseConnection,
         CancellationToken cancellationToken)
     {
-        ClamAvScanResult result = await ScanCoreAsync(content, cancellationToken);
+        ClamAvScanResult result = await ScanCoreAsync(content, mayUseConnection, cancellationToken);
         if (cancellationToken.IsCancellationRequested)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -102,6 +107,7 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
 
     private async Task<ClamAvScanResult> ScanCoreAsync(
         Stream content,
+        Func<bool> mayUseConnection,
         CancellationToken cancellationToken)
     {
         ClamAvOptions configuredOptions = options.Value;
@@ -129,6 +135,11 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
                 configuredOptions.Host,
                 configuredOptions.Port,
                 linkedSource.Token);
+            if (!mayUseConnection())
+            {
+                return ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable);
+            }
+
             await using NetworkStream networkStream = tcpClient.GetStream();
             await networkStream.WriteAsync(InStreamCommand, linkedSource.Token);
 

@@ -511,6 +511,8 @@ _ = app.Services.GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<TelemetryOptions>>().Value;
 _ = app.Services.GetRequiredService<StoragePathProvider>();
+// FileScanWorkflowService would work without it, but not check ClamAV before a file becomes Clean.
+_ = app.Services.GetRequiredService<ClamAvSelfTest>();
 
 if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordinal))
 {

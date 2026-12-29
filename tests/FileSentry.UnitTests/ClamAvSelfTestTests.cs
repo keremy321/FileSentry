@@ -232,12 +232,99 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.False(_selfTest.HasValidPass);
     }
 
+    // Nothing noticed the restart, because no connection failed.
+    [Theory]
+    [InlineData(6)]
+    [InlineData(40)]
+    public async Task RestartWhileIdle_NeedsANewTestBeforeTheNextFile(int idleSeconds)
+    {
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        _time.Advance(TimeSpan.FromSeconds(idleSeconds));
+
+        AssertUncounted(await ScanAsync("clean"));
+
+        Assert.False(await _scanner.PingAsync(default));
+        Assert.Single(_clamd.Scans);
+    }
+
+    // ClamAV crashes right after the result. The next file must not become Clean with the test from before that.
     [Fact]
-    public async Task Pass_IsRenewedEachMinute_AndAMissedTestIsNotRepeatedAtOnce()
+    public async Task RestartAfterAScanWithoutAVersion_NeedsANewTestBeforeTheNextFile()
+    {
+        string version = _clamd.Version;
+        _clamd.Answer = _ =>
+        {
+            _time.Advance(TimeSpan.FromSeconds(3));
+            _clamd.Version = null!;
+            return "stream: OK";
+        };
+        ClamAvScanResult first = await ScanAsync("clean");
+        Assert.Equal(ScanAttemptResult.Clean, first.Result);
+        Assert.Null(first.ScannerVersion);
+        _clamd.Version = version;
+        _clamd.Answer = _ => "stream: OK";
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        _time.Advance(TimeSpan.FromSeconds(3));
+
+        AssertUncounted(await ScanAsync("clean"));
+        Assert.Single(_clamd.Scans);
+    }
+
+    // The test was recent when the scan was requested, but ClamAV could be restarted before the connection was made.
+    [Fact]
+    public async Task SlowStartOfAScan_SendsNothing_AndTheNextTryTestsAgain()
+    {
+        var slow = new SlowStream(() => _time.Advance(ClamAvSelfTest.MaximumSilence + TimeSpan.FromSeconds(1)));
+
+        AssertUncounted(await _scanner.ScanAsync(slow, default));
+
+        Assert.Empty(_clamd.Scans);
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+        Assert.Equal(2, _clamd.SelfTests);
+    }
+
+    // The checks could otherwise come from a ClamAV before and one after a restart.
+    [Fact]
+    public async Task LongPauseWithinATest_IsNoPass()
+    {
+        _clamd.SelfTestAnswer = check =>
+        {
+            _time.Advance(check == "cab" ? ClamAvSelfTest.MaximumSilence + TimeSpan.FromSeconds(1) : TimeSpan.Zero);
+            return FakeClamd.PassSelfTest(check);
+        };
+
+        Assert.Null(await _selfTest.GetPassAsync(default));
+        Assert.True(_selfTest.IsMissed);
+        Assert.False(_selfTest.HasFailed);
+    }
+
+    // The time counts from the start of the scan, because ClamAV can have answered at any moment after it.
+    [Fact]
+    public async Task SlowScan_IsClean_AndTheNextFileNeedsANewTest()
+    {
+        _clamd.Answer = _ =>
+        {
+            _time.Advance(ClamAvSelfTest.MaximumSilence + TimeSpan.FromSeconds(1));
+            return "stream: OK";
+        };
+
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+        Assert.Equal(1, _clamd.SelfTests);
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+        Assert.Equal(2, _clamd.SelfTests);
+    }
+
+    [Fact]
+    public async Task Pass_IsRenewedEachMinute_WhileClamAvAnswers_AndAMissedTestIsNotRepeatedAtOnce()
     {
         await _selfTest.GetPassAsync(default);
-        _time.Advance(ClamAvSelfTest.RenewAfter);
-        await _selfTest.GetPassAsync(default);
+        for (int seconds = 0; seconds < 60; seconds += 5)
+        {
+            _time.Advance(ClamAvSelfTest.MaximumSilence);
+            Assert.True(seconds % 2 == 0 ? await _scanner.PingAsync(default) : (await ScanAsync("clean")).ScannerVersion is not null);
+        }
+
         Assert.Equal(1, _clamd.SelfTests);
         _clamd.SelfTestAnswer = _ => "stream: OK";
         _time.Advance(TimeSpan.FromSeconds(1));
@@ -274,7 +361,7 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task HasFailedSince_DoesNotDependOnAChangedClock()
+    public async Task HasFailedSince_IsTrueIfTheClockLeavesItOpen()
     {
         DateTimeOffset before = _time.GetUtcNow();
         Assert.False(_selfTest.HasFailedSince(before));
@@ -285,8 +372,29 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         _time.Advance(TimeSpan.FromMinutes(1));
         Assert.False(_selfTest.HasFailedSince(_time.GetUtcNow()));
 
+        // Now nobody knows whether this time was before the failure.
         _time.SetClock(before.AddHours(-1));
+        Assert.True(_selfTest.HasFailedSince(_time.GetUtcNow()));
+        _time.Advance(TimeSpan.FromHours(2));
         Assert.False(_selfTest.HasFailedSince(_time.GetUtcNow()));
+    }
+
+    // The failure then has an earlier time than the scan before it.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    public async Task HasFailedSince_FindsAFailureAfterTheClockWasSetBack(int minutesLater)
+    {
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+        DateTimeOffset scanStarted = _time.GetUtcNow();
+        _time.SetClock(scanStarted.AddMinutes(-5));
+        _time.Advance(TimeSpan.FromSeconds(90));
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        Assert.Null(await _selfTest.GetPassAsync(default));
+
+        _time.Advance(TimeSpan.FromMinutes(minutesLater));
+
+        Assert.True(_selfTest.HasFailedSince(scanStarted));
     }
 
     // docs/architecture.md promises this. A real ClamAV shows the time in ClamAvSelfTestIntegrationTests.
@@ -309,6 +417,16 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
 
     private async Task<HealthStatus> CheckHealthAsync() =>
         (await new ClamAvSelfTestHealthCheck(_selfTest).CheckHealthAsync(new HealthCheckContext())).Status;
+
+    private sealed class SlowStream(Action whileReading) : MemoryStream("clean"u8.ToArray())
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int count = await base.ReadAsync(buffer, cancellationToken);
+            whileReading();
+            return count;
+        }
+    }
 
     private sealed class CollectingLogger : ILogger<ClamAvSelfTest>
     {
