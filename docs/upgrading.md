@@ -276,7 +276,9 @@ contains the stricter check of DOCX files and the check of the free disk space. 
   if ClamAV writes to the same disk. That is so in a normal installation in which Docker keeps everything on one disk.
 - **Only the new Compose file:** it only moves the temporary files. A full disk can still lead to a wrong `Clean`.
 
-1. Make a [backup](backup-restore.md#back-up).
+1. Make a [backup](backup-restore.md#back-up). If you come from v1.2.3, also look now whether ClamAV had too little disk space, because the log of the
+   old container is gone after step 3. The section about the [existing files](#check-files-from-older-versions) has the command and explains
+   its result.
 2. Get the new version in the same directory. With a published image, also set `FILESENTRY_IMAGE` in `deploy/.env` to v1.2.4.
 
    ```bash
@@ -320,9 +322,9 @@ your own `MaxScanSize` a little below 400 MB, and do not tell it to anybody. Als
 [Space for the temporary files of ClamAV](deployment.md#space-for-the-temporary-files-of-clamav).
 
 There should be no reason to go back to v1.2.1, v1.2.2, or v1.2.3, because their problems are then back. If you do it anyway, start it with the
-same volumes. An older version does not use `clamav-temp`, and the volume can stay. Before you go back to v1.2.0, run the following commands, because it would delete files as infected that these signatures
-report. Then start v1.2.0 with the same volumes. With an older version, its problems are back too, so
-[check the files](#check-files-from-older-versions) again that became `Clean` in that time.
+same volumes. An older version does not use `clamav-temp`, and the volume can stay. Before you go back to v1.2.0, run the following commands,
+because it would delete files as infected that these signatures report. Then start v1.2.0 with the same volumes. With an older version, its
+problems are back too, so [check the files](#check-files-from-older-versions) again that became `Clean` in that time.
 
 ```bash
 docker compose stop api
@@ -337,15 +339,15 @@ Files that became `Clean` with an older version are not checked again by themsel
   same MD5 as a harmless one, and both skipped content that v1.2.3 finds.
 - **Files that v1.2.3 scanned, or that you checked with its guide: if the disk was almost full at any time since then, or if you do not know.** ClamAV can
   then have answered `OK` without a complete scan. The first check is enough for them. This command prints lines if ClamAV had such an error. No lines
-  prove nothing, because the log is often shorter than that time, and Docker may not be able to write to a full disk. Run it before the
-  upgrade, because the log ends when the container is replaced:
+  prove nothing, because the log is often shorter than that time, and Docker may not be able to write to a full disk. It only
+  sees the time before the upgrade if you run it before, because the new container has a new log:
 
   ```bash
   docker compose logs clamav | grep --fixed-strings 'write error' | tail -n 3
   ```
 
-There are two checks, one with ClamAV and one with FileSentry itself. **Run both:** each finds files that the other one misses. They change nothing. They need
-the new version, so do this after the upgrade.
+There are two checks, one with ClamAV and one with FileSentry itself. **Run both** for files from before v1.2.3: each finds files that the other one
+misses. They change nothing. They need the new version, so do this after the upgrade.
 
 The API checks the structure of a waiting file again before it releases it. But it does not scan a file again whose scan had already finished
 before the upgrade, and which still waits for its release, for example because the disk was full. So start with the checks when this prints 0:
