@@ -362,9 +362,9 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
 
     [Theory]
     [InlineData(180)]
-    // Directly after a regular check, whose answer must not count for the file.
-    [InlineData(150)]
-    public async Task FileAfterIdleMinutes_NeedsItsOwnTest(int idleSeconds)
+    // The last test is less than a minute old then. But the answer to the regular check must not count for the file.
+    [InlineData(50)]
+    public async Task FileAfterAnIdleTime_NeedsItsOwnTest(int idleSeconds)
     {
         ClamAvAvailability worker = CreateAvailability();
         Assert.True(await worker.CheckWhileIdleAsync(default));
