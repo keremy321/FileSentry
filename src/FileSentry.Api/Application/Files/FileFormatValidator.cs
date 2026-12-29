@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
@@ -10,6 +11,9 @@ public sealed class FileFormatValidator
     private const long MaximumRequiredDocxPartSize = 2 * 1024 * 1024;
     private const int MaximumDocxEntryCount = 2048;
 
+    // EINVAL
+    private const int InvalidArgument = 22;
+
     private static readonly byte[] PdfHeader = "%PDF-"u8.ToArray();
     private static readonly byte[] PdfEndMarker = "%%EOF"u8.ToArray();
     private static readonly byte[] PngSignature =
@@ -20,7 +24,8 @@ public sealed class FileFormatValidator
     private static readonly byte[] JpegEndMarker = [0xFF, 0xD9];
     private static readonly byte[] ZipHeader = [0x50, 0x4B, 0x03, 0x04];
 
-    // Reads the open file, whatever has its name by now, and leaves it open at any position.
+    // Reads the open file, whatever has its name by now, and leaves it open at any position. An error of the disk is
+    // thrown as an IOException, because it says nothing about the file.
     public async Task<FileFormatValidationResult> ValidateAsync(
         FileStream stream,
         CancellationToken cancellationToken)
@@ -56,7 +61,7 @@ public sealed class FileFormatValidator
 
         if (availableHeader.StartsWith(ZipHeader))
         {
-            bool isValidDocx = ValidateDocxPackage(stream);
+            bool isValidDocx = ValidateDocxPackage(stream, cancellationToken);
             return new FileFormatValidationResult(
                 isValidDocx ? SupportedFileFormat.Docx : null,
                 isValidDocx,
@@ -109,7 +114,7 @@ public sealed class FileFormatValidator
         return actualEnd.AsSpan().SequenceEqual(endMarker);
     }
 
-    private static bool ValidateDocxPackage(FileStream stream)
+    private static bool ValidateDocxPackage(FileStream stream, CancellationToken cancellationToken)
     {
         try
         {
@@ -142,10 +147,23 @@ public sealed class FileFormatValidator
                 && documentXml is not null
                 && HasWordDocumentContentType(contentTypesXml)
                 && HasOfficeDocumentRelationship(relationshipsXml)
-                && HasWordDocumentRoot(documentXml);
+                && HasWordDocumentRoot(documentXml)
+                // Last, because it reads the whole file.
+                && ZipStructure.IsConsistent(buffered, MaximumDocxEntryCount, cancellationToken);
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or XmlException)
         {
+            // ZipArchive reports some errors of the disk as invalid data.
+            for (Exception? cause = exception; cause is not null; cause = cause.InnerException)
+            {
+                // Only errors of the operating system have a positive code. A damaged file can send a read in front of
+                // its beginning, which is reported as an invalid argument.
+                if (cause is IOException { HResult: > 0 and not InvalidArgument })
+                {
+                    ExceptionDispatchInfo.Throw(cause);
+                }
+            }
+
             return false;
         }
     }

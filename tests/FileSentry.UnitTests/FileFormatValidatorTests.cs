@@ -68,6 +68,42 @@ public sealed class FileFormatValidatorTests : IDisposable
         Assert.Null(result.DetectedFormat);
     }
 
+    // ZipStructureTests has all cases.
+    [Fact]
+    public async Task ValidateAsync_DocxWithAnotherMethodInAHeader_IsNotAccepted()
+    {
+        string path = await WriteDocxAsync();
+        byte[] content = await File.ReadAllBytesAsync(path);
+        content[8] = 14;
+        await File.WriteAllBytesAsync(path, content);
+
+        FileFormatValidationResult result = await ValidateAsync(path);
+
+        Assert.False(result.IsStructurallyValid);
+        Assert.True(result.IsZipContainer);
+    }
+
+    // The upload, the release of a waiting file, and the command for the stored files all use this result.
+    [Fact]
+    public async Task ValidateAsync_DocxWithTooMuchContent_IsNotAccepted()
+    {
+        string path = await WriteDocxAsync();
+        await using (FileStream stream = File.Open(path, FileMode.Open))
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Update))
+        {
+            for (int index = 0; index < 4; index++)
+            {
+                await using Stream part = archive.CreateEntry($"word/media/{index}.bin").Open();
+                await part.WriteAsync(new byte[100 * 1024 * 1024]);
+            }
+        }
+
+        FileFormatValidationResult result = await ValidateAsync(path);
+
+        Assert.False(result.IsStructurallyValid);
+        Assert.True(result.IsZipContainer);
+    }
+
     [Fact]
     public async Task ValidateAsync_MalformedSignature_IsRejected()
     {
@@ -105,6 +141,51 @@ public sealed class FileFormatValidatorTests : IDisposable
         Assert.Equal(await File.ReadAllBytesAsync(path + ".moved"), actual);
     }
 
+    // Some reads then go to impossible places, which must not look like an error of the disk.
+    [Fact]
+    public async Task ValidateAsync_DamagedDocx_IsAnInvalidFile()
+    {
+        byte[] content = await File.ReadAllBytesAsync(await WriteDocxAsync());
+        for (int length = 4; length < content.Length; length++)
+        {
+            Assert.False((await ValidateAsync(await WriteAsync(content[..length]))).IsStructurallyValid);
+        }
+
+        // In the fields of the end record and of the list, which name places in the file.
+        int listOffset = content.AsSpan().IndexOf("PK\x01\x02"u8);
+        for (int index = listOffset; index < content.Length; index++)
+        {
+            foreach (byte value in new byte[] { 0, 0x7F, 0x80, 0xFF })
+            {
+                byte[] damaged = [.. content];
+                damaged[index] = value;
+                // Some bytes do not matter, so only an exception would be wrong.
+                await ValidateAsync(await WriteAsync(damaged));
+            }
+        }
+    }
+
+    // Otherwise a good file would be rejected forever because of a disk that fails for a moment.
+    [Fact]
+    public async Task ValidateAsync_ErrorOfTheDisk_IsNeverAnInvalidFile()
+    {
+        string path = await WriteDocxAsync(new string('x', 100_000));
+        int reads;
+        await using (var content = new FailingFileStream(path, failingRead: int.MaxValue))
+        {
+            Assert.True((await _validator.ValidateAsync(content, default)).IsStructurallyValid);
+            reads = content.Reads;
+        }
+
+        Assert.True(reads > 10, $"{reads} reads");
+        for (int failingRead = 1; failingRead <= reads; failingRead++)
+        {
+            await using var content = new FailingFileStream(path, failingRead);
+            IOException exception = await Assert.ThrowsAsync<IOException>(() => _validator.ValidateAsync(content, default));
+            Assert.Equal(FailingFileStream.Error, exception.HResult);
+        }
+    }
+
     public void Dispose()
     {
         Directory.Delete(_directory, recursive: true);
@@ -124,7 +205,7 @@ public sealed class FileFormatValidatorTests : IDisposable
         FileShare.ReadWrite | FileShare.Delete,
         bufferSize: 0);
 
-    private async Task<string> WriteDocxAsync()
+    private async Task<string> WriteDocxAsync(string? other = null)
     {
         string path = Path.Combine(_directory, $"{Guid.NewGuid():N}.tmp");
         await using (FileStream stream = File.Create(path))
@@ -143,6 +224,10 @@ public sealed class FileFormatValidatorTests : IDisposable
             AddEntry(archive, "word/document.xml", """
                 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body /></w:document>
                 """);
+            if (other is not null)
+            {
+                AddEntry(archive, "word/other.txt", other);
+            }
         }
 
         return path;

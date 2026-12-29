@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Quotas;
@@ -41,7 +42,7 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
     private readonly StorageMaintenanceTestContext _context;
     private readonly string _root;
     private readonly List<string> _directories = [];
-    private readonly byte[] _content = RandomNumberGenerator.GetBytes(Size);
+    private byte[] _content = RandomNumberGenerator.GetBytes(Size);
     private readonly ManualTime _time = new();
 
     public PromotionRecoveryTests(AuthenticationApiFactory factory)
@@ -1808,6 +1809,37 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
         Assert.Equal(FileRecordStatus.Deleted, (await _context.LoadRecordAsync(record.Id))!.Status);
     }
 
+    // Its scan had finished in an older version, which accepted other documents too. The upgrade came before its release,
+    // for example because the disk was full.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task WaitingRelease_HappensOnlyIfTheDocumentWouldBeAcceptedNow(bool isPrepared, bool isOriginalRemoved)
+    {
+        TryUseFilesystems(two: false);
+        _content = CreateDocument();
+        _content[8] = isPrepared ? (byte)14 : _content[8];
+        FileRecord record = await InsertScannedCleanAsync();
+        string path = isOriginalRemoved ? CleanPath(record) : QuarantinePath(record);
+        File.WriteAllBytes(path, _content);
+        using WebApplicationFactory<Program> host = CreateHost();
+
+        Assert.Equal(1, await PrepareAsync(host));
+
+        if (!isPrepared)
+        {
+            await AssertPromotedAsync(host, record);
+            return;
+        }
+
+        await AssertFailedAsync(host, record, ScanFailureCode.ScannerSizeLimit);
+        Assert.Null((await _context.LoadRecordAsync(record.Id))!.NextScanAttemptAtUtc);
+        Assert.Equal([path], StoredFiles(QuarantineRoot).Concat(StoredFiles(CleanRoot)));
+        Assert.Equal(_content, File.ReadAllBytes(path));
+    }
+
     // While a copy has its temporary name, a worker without its lock can still give it the final
     // one. So the final name must be removed last. The temporary name is made undeletable here.
     [Fact]
@@ -2186,6 +2218,26 @@ public sealed class PromotionRecoveryTests : IAsyncLifetime
             .Select(path => new FileInfo(path))
             .Select(file => $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}")
             .Order(StringComparer.Ordinal));
+
+    // Has the size of the other files of these tests.
+    private static byte[] CreateDocument()
+    {
+        byte[] empty = Create(0);
+        return Create(Size - empty.Length);
+
+        static byte[] Create(int length)
+        {
+            using var document = new MemoryStream();
+            document.Write(TestFileContent.Docx());
+            using (var archive = new ZipArchive(document, ZipArchiveMode.Update, leaveOpen: true))
+            using (Stream part = archive.CreateEntry("word/part.bin", CompressionLevel.NoCompression).Open())
+            {
+                part.Write(new byte[length]);
+            }
+
+            return document.ToArray();
+        }
+    }
 
     private Task<FileRecord> InsertScannedCleanAsync() => InsertScannedAsync(ScanAttemptResult.Clean);
 
