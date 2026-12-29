@@ -310,8 +310,8 @@ At the end, each side scans one backlog of 1,000 files of 100 KB.
   Every 0.2 seconds there is a sample.
 - **The peak during a reload is the highest sample** of the sum of all containers. `memory.peak` is not used: it
   includes the file cache and cannot be reset on current kernels.
-- **The files have random content** and a PNG header. They are new in every round, because ClamAV remembers
-  files it has seen. Both sides get the same files.
+- **The files have random content** and a PNG header. They are new in every round, because ClamAV before
+  v1.2.2 remembered files it had seen. Both sides get the same files.
 - **The signatures are downloaded once and copied,** so both sides use the same version. The run fails if one side
   changes it in the middle.
 - **The run also fails** if a scan fails or is repeated, if a container stops, or if one runs out of memory.
@@ -409,6 +409,8 @@ the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759
 [one more round](https://github.com/keremy321/FileSentry/actions/runs/51762346536). In the first run, the job with the profile
 failed: it had no `IdleTimeout` yet, and the script had a mistake that is corrected. Memory is measured as
 [in the benchmark](#how-it-is-measured), so the file cache is not included. All files were scanned at the first attempt.
+These values are from before v1.2.2. Since then the documents in this test need about twice as long to scan, so the longest time to a
+result can be higher.
 
 - "Reload" loads the same signatures again. "Daily update" downloads, tests, and loads the daily file. "Complete
   update" does it with all files.

@@ -79,6 +79,9 @@ services:
       CLAMD_CONF_MaxFileSize: 400M
       CLAMD_CONF_PCREMaxFileSize: 400M
       CLAMD_CONF_MaxHTMLNormalize: 400M
+      # ClamAV remembers content that was clean by its MD5 and does not scan the same MD5 again. Different files can be
+      # made with the same MD5, so a harmful one could follow a harmless one. This turns the memory off.
+      CLAMD_CONF_DisableCache: "yes"
     # ClamAV can cut the content of CAB, CHM, 7z, EGG, and ISO files without a report, and the settings do not
     # prevent it. These signatures report uploads that contain one: the first file finds archives that ClamAV
     # opens, the second one finds the first bytes of an archive, and PDF files with more objects than ClamAV
