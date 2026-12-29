@@ -376,14 +376,15 @@ of the hardware. ClamAV wrote at most 0.6 GiB and created 160 files per second i
 still works on after the API gave them up, and for other programs. The [deployment guide](deployment.md#space-for-the-temporary-files-of-clamav)
 names what the API cannot see.
 
-A rejected answer counts as an attempt, because the file itself can be the reason. Otherwise one file could block all others forever. `Infected` stays
+If a scan fails in another way that counts as an attempt, such as a lost connection, the result stays as it is. The space is checked then too, for the
+warning and the metric. A rejected answer counts as an attempt, because the file itself can be the reason. Otherwise one file could block all others forever. `Infected` stays
 `Infected`: what ClamAV found is there. The answer is checked before it is stored. A stored `Clean` result, from which a promotion continues after a crash
 or a wait, has therefore passed the check. The exception is a result that v1.2.3 or older stored, because nothing marks it. The
 [upgrade guide](upgrading.md#check-files-from-older-versions) covers it.
 
-The start script of the container deletes what a crash left in the volume: only files with the two kinds of names that ClamAV uses, only when the
-service starts and not for a command such as `clamscan`, and only if no other container of the service holds the lock on the directory. The API does
-not watch such a command. So the script itself stops `clamscan` as soon as less than 1 GiB or 20,000 inodes are free.
+The start script of the container deletes what a crash left in the volume: only files with the two kinds of names that ClamAV uses, and only when the
+service starts, not for a command such as `clamscan`. Every container holds a shared lock on the directory until it ends, also one with `clamscan`. A start
+deletes files only if it gets the exclusive lock, so never while another container uses them. The API does not watch such a command. So the script itself stops `clamscan` as soon as less than 1 GiB or 20,000 inodes are free.
 
 ## Durable state model
 

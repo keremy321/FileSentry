@@ -444,7 +444,7 @@ public sealed class ScanSpaceTests : IDisposable
                 onContent();
                 if (answer is null)
                 {
-                    scan.LingerState = new LingerOption(true, 0); // a reset, like after a crash
+                    scan.Client.Close(0); // a reset, like after a crash
                     return;
                 }
 

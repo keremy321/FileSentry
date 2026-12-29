@@ -306,12 +306,17 @@ contains the stricter check of DOCX files and the check of the free disk space. 
    docker compose exec clamav sh -c 'grep -c "" /var/lib/clamav/filesentry.*'
    ```
 
-   Then check that ClamAV and the API use the new volume. The first command must print `TemporaryDirectory /var/lib/clamav-temp`, and the second one 0:
+   Then check that the new image runs, and that ClamAV and the API use the new volume. This must print `FileSentry.Api/1.2.4`, then
+   `TemporaryDirectory /var/lib/clamav-temp`, and then a line of the API that names `/var/lib/clamav-temp` and the free space:
 
    ```bash
+   docker compose exec api grep -o -m 1 'FileSentry.Api/[0-9.]*' FileSentry.Api.deps.json
    docker compose exec clamav grep '^TemporaryDirectory' /etc/clamav/clamd.conf
-   docker compose logs api | grep -c 'ClamAV:TemporaryDirectory is not set'
+   docker compose logs api | grep 'temporary files of ClamAV is measured' | tail -n 1
    ```
+
+   If the first line has another version, the old image still runs, and a full disk can still lead to a wrong `Clean`. Check `FILESENTRY_IMAGE` in
+   `deploy/.env` and repeat step 3.
 
 5. [Check the files that are already `Clean`](#check-files-from-older-versions).
 
@@ -378,7 +383,8 @@ docker compose run --rm --no-deps --volume filesentry_filesentry-clean:/scan:ro 
 - `Known viruses` is in the millions. Otherwise the signatures of ClamAV are missing.
 - `Scanned files` is not 0. Otherwise the volume name is wrong, or no file is stored.
 - There is no line `Total errors`. Otherwise some files were not checked.
-- There is no line with `write error` above the summary. Otherwise the disk was full, and ClamAV did not see everything.
+- There is no line with `write error` or `Can't create temporary` above the summary. Otherwise ClamAV could not write its temporary files, and did not
+  see everything.
 
 Without a summary, the scan was interrupted, and its result says nothing about the other files. If the output has the line `STOPPED: too little disk space for
 the temporary files of ClamAV`, less than 1 GiB or 20,000 inodes were free, before or during the check. The container then stops the command, because
@@ -397,8 +403,8 @@ files with the rules for new uploads. It takes a few seconds for a thousand norm
 docker compose run --rm --no-deps migrate --check-documents
 ```
 
-If the command prints log messages and does not end, the image is still the old one. Press Ctrl+C, repeat steps 2 and 3 of the upgrade, and run
-it again.
+If the command prints log messages and does not end, the image is older than v1.2.3. Press Ctrl+C, repeat steps 2 to 4 of the upgrade, and run it
+again. An image of v1.2.3 runs this command too, so only the version in step 4 shows whether the new image is used.
 
 The last lines must show the number of checked files, and 0 `Files that could not be checked`. `Checked files` is 0 if no file is stored, or if
 Compose uses another project name. `not readable` says nothing about the file itself: look for a problem of the disk or the permissions, and run

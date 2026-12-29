@@ -148,8 +148,9 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
   measured counts like a shortage.
   - `waiting`: files waited, and no scan started. It counts at every look of the worker, normally every 10 seconds, until there
     is enough space again. Nothing counts if no file waits;
-  - `during_scan`: a scan failed, because the space became too low while ClamAV worked, or was not measured often enough. The
-    attempt also counts in `filesentry.scan.attempts` as `failed` with `scanner_error`.
+  - `during_scan`: a scan failed, and the space was too low while ClamAV worked, or was not measured often enough. The attempt also
+    counts in `filesentry.scan.attempts` as `failed`, normally with `scanner_error`, or for example with `scanner_unavailable` if the
+    connection was lost.
 - `filesentry.scanner.available` is the result of the last check by the worker. An answer directly after a scan counts as a
   check. The worker also checks while it is idle, at least once a minute. The value is missing before the first check, if
   the last check is older than two minutes, or if the scanner is disabled. It is also missing during a single step of more than
