@@ -147,6 +147,29 @@ runs each against v1.1.0 on GitHub machines, [before](https://github.com/keremy3
 +5.7 to +7.5%, median +6.9%, and the 4 large uploads at once -0.8 to +29.2%, median +6.4%. The slowest scans of large files (95th
 percentile) took 10 to 29% longer, which has no budget. The [release page](https://github.com/keremy321/FileSentry/releases/tag/v1.2.0) has all values.
 
+### Since the check of the disk space for ClamAV
+
+Since v1.2.4 the API measures the [disk space for ClamAV](architecture.md#disk-space-for-clamav) during every scan. Measured on 2026-12-29 on the
+machine [above](#results), outside a container:
+
+- One measurement takes about 3 microseconds.
+- A scan needs about 1 millisecond more, mostly for the start of the thread that measures. With 20 measurements per second, this
+  thread and the rest of the test process used about 5 milliseconds of CPU time per second of scan.
+
+One short benchmark of `5e4d9c9` against v1.1.0 met all budgets. It had 4 rounds:
+
+| Value | Change | Budget |
+|---|---|---|
+| CPU per file of 100 KB, API | +2.7% | +15% |
+| CPU per file of 8 MiB, API | -9.9% | +25% |
+| Throughput, small files | +2.0% | -20% |
+| Throughput, large files | +7.6% | -15% |
+| Memory with small files, API | +5.0 MiB | +10 MiB |
+| Memory with large files, API | +6.4 MiB | +10 MiB |
+| Memory with large files, PostgreSQL | +4.8 MiB, **close to the budget** | +5 MiB |
+
+The check does not use the database, so it is not the reason for the last value. The changes are against v1.1.0 and include everything since then.
+
 ## Budgets
 
 A budget is the largest allowed change against v1.1.0, measured on the same machine in the same run.
