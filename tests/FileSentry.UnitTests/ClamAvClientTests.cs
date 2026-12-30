@@ -486,7 +486,11 @@ public sealed class ClamAvClientTests
                 throw new IOException("prepared");
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(1.5), CancellationToken.None);
+            // A slow read that ends after the timeout without an error. It waits for the timeout itself, because a fixed time
+            // can be over before a late timer has fired.
+            var timeout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using CancellationTokenRegistration registration = cancellationToken.Register(timeout.SetResult);
+            await timeout.Task.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
             return 1;
         }
     }
