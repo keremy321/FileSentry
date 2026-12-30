@@ -562,9 +562,10 @@ counts, because the file can be the cause. Malware that ClamAV found is recorded
 - After a restart of the API, it does not know of an earlier failure. A file that was scanned before and waits for its promotion then needs only a new pass.
   So repair ClamAV before you restart the API.
 
-**Cost.** One test sends 44 KB in 14 scans. On our server, 20 tests in a row took 0.5 seconds each in the median and at most 0.6 seconds. `RealClamAvSelfTestTests`
+**Cost.** One test sends 44 KB in 14 scans. On our server, 20 tests in a row took 0.6 seconds each in the median and at most 0.7 seconds. `RealClamAvSelfTestTests`
 fails if the median is above one second. A single file after a pause of more than 2 seconds waits for a test: the time from its insert until `Clean` rose
-from 257 to 710 ms (median of 8). Ten files of 10 MiB led to 7 tests and took 3.5% longer (one run).
+from 257 to 710 ms (median of 8). Ten files of 10 MiB led to 7 tests and took 3.5% longer (one run). Both were measured before the last four checks, which add about
+0.1 seconds to a test.
 
 ## Ingestion and storage coordination
 
