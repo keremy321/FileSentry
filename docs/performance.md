@@ -421,21 +421,25 @@ during the whole time, among them documents that become 100 MB when ClamAV unpac
 
 | | Default, 3 rounds | Profile, 2 rounds |
 |---|---|---|
-| Highest memory of all containers, reload by hand (MiB) | 2,058 to 2,093 | 1,125 and 1,160 |
-| Highest memory of all containers, daily update (MiB) | 2,080 to 2,101 | 1,150 and 1,158 |
-| Highest memory of all containers, complete update (MiB) | 2,086 to 2,100 | 1,154 and 1,162 |
-| Highest memory of ClamAV alone (MiB) | not recorded | 973 to 976 |
-| The same with the file cache (MiB) | not recorded | 1,013 to 1,215 |
-| Longest time without an answer of ClamAV, update | not recorded | 11.9 to 13.7 s |
-| Longest time without an answer of ClamAV, reload by hand | not recorded | 15.7 and 15.9 s |
-| Time from the start until the signatures are in use | 11 to 21 s | 17 to 18 s |
-| Longest time from an upload to its result | 21 s | 33 s |
+| Highest memory of all containers, reload by hand (MiB) | 2,058 to 2,093 | 1,121 and 1,163 |
+| Highest memory of all containers, daily update (MiB) | 2,080 to 2,101 | 1,146 and 1,163 |
+| Highest memory of all containers, complete update (MiB) | 2,086 to 2,100 | 1,155 and 1,167 |
+| Highest memory of ClamAV alone (MiB) | not recorded | 964 to 971 |
+| The same with the file cache (MiB) | not recorded | 1,007 to 1,209 |
+| Longest time without an answer of ClamAV, update | not recorded | 7.7 to 9.4 s |
+| Longest time without an answer of ClamAV, reload by hand | not recorded | 16.5 and 17.8 s |
+| Time from the start until the signatures are in use | 11 to 21 s | 12 to 18 s |
+| Longest time from an upload to its result | 21 s | 44 s |
 
 These are GitHub machines: [the default](https://github.com/keremy321/FileSentry/actions/runs/51754209487) and
-[the profile](https://github.com/keremy321/FileSentry/actions/runs/52169029449). Memory is measured as [in the
+[the profile](https://github.com/keremy321/FileSentry/actions/runs/52725000014). Memory is measured as [in the
 benchmark](#how-it-is-measured), so the file cache is not included, except in the row that says so. All files were
-scanned at the first attempt. These values are from before v1.2.2. Since then the
-documents in this test need about twice as long to scan, so the longest time to a result can be higher.
+scanned at the first attempt.
+
+The values of the default are from before v1.2.2, and the ones of the profile have the rules of v1.2.4. Since v1.2.2 the
+documents in this test need about twice as long to scan, so the longest time to a result can also be higher with the
+default. The memory of ClamAV did not change with v1.2.3: 950 MiB after the start and at most 981 MiB during the scans
+of a comparison, with the settings of v1.2.2 and of v1.2.3.
 
 - "Daily update" downloads and loads the daily file. "Complete update" does it with all files. A reload by hand is
   `clamdscan --reload`.
@@ -446,7 +450,7 @@ documents in this test need about twice as long to scan, so the longest time to 
 - Real daily updates often download only the changes. The test uses the complete daily file, because the ClamAV
   servers allow only few downloads. ClamAV loads the same signatures in both cases. The memory that `freshclam` needs
   to apply the changes was not measured.
-- Until v1.2.2 the profile still tested new signatures with `freshclam`, and the stack needed up to 1,792 MiB.
+- Until v1.2.4 the profile still tested new signatures with `freshclam`, and the stack needed up to 1,792 MiB.
 
 Each memory setting alone, one full run of the benchmark
 [on GitHub machines](https://github.com/keremy321/FileSentry/actions/runs/51749281700), the same version on both sides:

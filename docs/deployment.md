@@ -585,7 +585,7 @@ one set. Signatures, limits, and checks stay the same. An update, normally once 
 
 1. The new signatures are downloaded into a second directory. ClamAV continues to scan.
 2. ClamAV lets a running scan end, stops, and starts with the new signatures. **No file is scanned during that time.**
-   In our [measurements](performance.md#low-resource-profile) this took 12 to 14 seconds, and it takes longer on a slow
+   In our [measurements](performance.md#low-resource-profile) this took 8 to 14 seconds, and it takes longer on a slow
    server. The API then notices up to 15 seconds later that ClamAV is back, so files can wait that much longer. They
    use up no attempt, and `/health/ready` can return `503`. Uploads and downloads continue.
 3. The new ClamAV must find the EICAR test text and accept a harmless text. Only then can the API reach it.
