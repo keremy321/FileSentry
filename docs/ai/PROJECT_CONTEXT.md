@@ -29,7 +29,7 @@ The primary design rule is:
 | Background processing | ASP.NET Core `BackgroundService` with durable database state |
 | Testing | xUnit, WebApplicationFactory, and Testcontainers |
 | Local deployment | Docker Compose for API/worker, migration, PostgreSQL, ClamAV, and persistent storage |
-| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, alert rules, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark, monitoring test, and failure tests of the complete stack; Dependabot |
+| CI | GitHub Actions on Ubuntu: build/test, clean installation, upgrade and restore tests, limits for services and image size, alert rules, fail-closed NuGet audit, CodeQL, Gitleaks, Trivy; weekly benchmark, monitoring test, and failure tests of the complete stack, and weekly CI tests with the current ClamAV signatures; Dependabot |
 | Metrics | OpenTelemetry SDK, OTLP only, off by default; optional Prometheus example with alert rules |
 | Distribution | API image on GHCR and client preview on nuget.org, published by workflows behind the owner's approval |
 
@@ -242,7 +242,8 @@ unfinished uploads at once (`429 UPLOAD_CONCURRENCY_LIMITED`), and each upload b
 total time limit (`408 UPLOAD_TIMEOUT`). Uploads that do not fit the server-wide capacity
 limit get `507 STORAGE_CAPACITY_EXCEEDED`. While too many files wait for a scan, uploads get
 `503 SCAN_BACKLOG_FULL` with `Retry-After`. While storage is not verified, uploads, downloads, and deletes get
-`503 STORAGE_NOT_VERIFIED`.
+`503 STORAGE_NOT_VERIFIED`. While PostgreSQL cannot be reached, requests get `503 DATABASE_UNAVAILABLE` with `Retry-After`, except for
+uploads of users, which keep their own error codes.
 
 Paging is opt-in. A request without `limit` and `cursor` returns the full list as before,
 and the next cursor is returned in the `X-Next-Cursor` header.
@@ -342,8 +343,8 @@ configured stable passwordless service owner before starting the API.
 
 ## Current verified state
 
-The latest release is v1.2.1 of 2026-12-27, built from commit `eccc198`. It fixes a security problem with files that ClamAV scanned only in part; see its
-[release notes](../release-notes/v1.2.1.md). v1.2.0 was built from `22f5710`, and issue #90 records its checks. New in v1.2.0: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
+The latest release is v1.2.3 of 2026-12-29, built from commit `3950065`. It fixes a security problem with content that ClamAV did not check; see its
+[release notes](../release-notes/v1.2.3.md). [v1.2.2](../release-notes/v1.2.2.md) fixed one with different files that have the same MD5, and [v1.2.1](../release-notes/v1.2.1.md) fixed one with files that ClamAV scanned only in part. v1.2.0 was built from `22f5710`, and issue #90 records its checks. New in v1.2.0: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
 storage identity, a worker that uploads wake, a time limit for maintenance runs, fair cleanup of temp files, the low-resource
 profile, the benchmark with its budgets, the test of the upgrade from v1.1.0, the failure tests, and a measurement with 1 million files.
 [`docs/release-notes/v1.2.0.md`](../release-notes/v1.2.0.md) describes the differences. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and

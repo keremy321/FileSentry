@@ -431,14 +431,17 @@ builder.Services
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddSingleton<SharedDatabaseCheck>();
 builder.Services.AddSingleton<StoragePathProvider>();
 builder.Services.AddSingleton<FileFormatValidator>();
 builder.Services.AddSingleton<StorageQuotaPolicy>();
 builder.Services.AddSingleton<IStorageSpaceProbe, StorageSpaceProbe>();
+builder.Services.AddSingleton<ITemporarySpaceProbe, TemporarySpaceProbe>();
 builder.Services.AddSingleton<RepeatedWarningFilter>();
 builder.Services.AddSingleton<StorageCapacityGuard>();
 builder.Services.AddSingleton<UnchargedStorageMeasurement>();
 builder.Services.AddSingleton<ScanBacklogGuard>();
+builder.Services.AddSingleton<ScanSpaceGuard>();
 builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
 builder.Services.AddSingleton<ScanWakeUpSignal>();
@@ -460,6 +463,7 @@ builder.Services.AddSingleton<StorageIdentityGate>();
 builder.Services.AddScoped<StorageIdentityReader>();
 builder.Services.AddScoped<StorageIdentityStartup>();
 builder.Services.AddScoped<StorageAcceptCommand>();
+builder.Services.AddSingleton<DocumentCheckCommand>();
 builder.Services.AddSingleton<StorageUseLock>();
 builder.Services.AddScoped<StorageReconciler>();
 builder.Services.AddScoped<StorageRetentionService>();
@@ -533,12 +537,20 @@ if (acceptArgument >= 0)
     return;
 }
 
+if (args.Contains(DocumentCheckCommand.CommandArgument, StringComparer.Ordinal))
+{
+    Environment.ExitCode = await app.Services.GetRequiredService<DocumentCheckCommand>()
+        .RunAsync(Console.Out, CancellationToken.None);
+    return;
+}
+
 // Before anything is written to storage, including the test file of the next check.
 await using (AsyncServiceScope scope = app.Services.CreateAsyncScope())
 {
     await scope.ServiceProvider.GetRequiredService<StorageIdentityStartup>().RunAsync(CancellationToken.None);
 }
 
+app.Services.GetRequiredService<ScanSpaceGuard>().CheckAtStartup();
 StorageLayoutCheck.Run(app.Services.GetRequiredService<StoragePathProvider>(), app.Logger);
 app.Services.GetRequiredService<StorageCapacityGuard>().WarnIfSpaceIsInsufficientAtStartup();
 if (exportsMetrics)
@@ -584,6 +596,7 @@ app.Use((context, next) =>
 app.UseHttpsRedirection();
 
 app.UseRouting();
+app.UseMiddleware<DatabaseUnavailableMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
 if (exportsMetrics)

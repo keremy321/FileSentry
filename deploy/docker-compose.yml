@@ -28,6 +28,7 @@ x-filesentry-environment: &filesentry-environment
   ServiceAuthentication__ApiKey: ${FILESENTRY_SERVICE_API_KEY}
   ClamAV__Host: clamav
   ClamAV__Port: 3310
+  ClamAV__TemporaryDirectory: /var/lib/clamav-temp
   Storage__RootPath: /var/lib/filesentry
   StorageQuota__DefaultOwnerQuotaBytes: ${FILESENTRY_DEFAULT_OWNER_QUOTA_BYTES:-1073741824}
   StorageCapacity__MinimumFreeBytes: ${FILESENTRY_MINIMUM_FREE_BYTES:-1073741824}
@@ -79,19 +80,42 @@ services:
       CLAMD_CONF_MaxFileSize: 400M
       CLAMD_CONF_PCREMaxFileSize: 400M
       CLAMD_CONF_MaxHTMLNormalize: 400M
+      # ClamAV remembers content that was clean by its MD5 and does not scan the same MD5 again. Different files can be
+      # made with the same MD5, so a harmful one could follow a harmless one. This turns the memory off.
+      CLAMD_CONF_DisableCache: "yes"
     # ClamAV can cut the content of CAB, CHM, 7z, EGG, and ISO files without a report, and the settings do not
-    # prevent it. These signatures report uploads that contain one: the first file finds archives that ClamAV
-    # opens, the second one finds the first bytes of an archive, and PDF files with more objects than ClamAV
+    # prevent it. These signatures report uploads that contain one: filesentry.cdb finds archives that ClamAV
+    # opens, filesentry.ldb finds the first bytes of an archive, and PDF files with more objects than ClamAV
     # reads. ClamAV loads them together with its own.
+    # ClamAV has rules for types that it does not scan at all, such as some audio files, databases, and logs, also inside
+    # a document. filesentry.ftm makes ClamAV treat them as text or data, so that it scans them. For one kind of
+    # image this is not possible, because ClamAV then skips a part of the content during the scan. So filesentry.ndb reports it,
+    # and filesentry.ftm only makes sure that ClamAV gets that far, with one rule for each possible position.
+    # ClamAV reads a file only as one type, and it ignores parts of a ZIP file that it does not understand. The last signatures
+    # in filesentry.ldb report content that looks like two types, and ZIP files with such parts.
+    # ClamAV searches a web page only in a simplified form, and not with all signatures. filesentry.cfg makes it search the
+    # original too.
     # ClamAV also does not always report content that fills MaxScanSize exactly. So this limit is up to 1 MB
     # below 400 MB, and different after every start. This stops files that were prepared in advance.
     # Our signatures are enough for ClamAV to start, and a failed download does not always end with an error.
     # Without its official signatures, ClamAV would then call every file harmless. So the script loads them first,
     # in the same way as the image does it, and ends if they are missing. Docker then starts the container again.
+    # ClamAV unpacks documents into temporary files. If there is no space for them, it can answer "OK" although it did not
+    # scan everything. So they are in a volume of their own, whose free space the API watches during every scan. A crash can
+    # leave files there, which the next start deletes. Every container holds a lock on the volume until it ends, so a start
+    # deletes nothing while another one, for example with "clamscan", uses it. The API does not watch such a command, so the
+    # script stops it if less than 1 GiB is free, or if it cannot write a small file there. Otherwise an incomplete check could look like a successful one.
     entrypoint:
       - /bin/sh
       - -ec
       - |
+        temp=/var/lib/clamav-temp
+        install -d -o clamav -g clamav -m 700 "$$temp"
+        exec 9< "$$temp"
+        if [ $$# -eq 0 ] && flock -n 9; then
+          find "$$temp" -mindepth 1 -maxdepth 1 '(' -name 'clamav-*.tmp' -o -name '*-scantemp.*' ')' -exec rm -rf '{}' +
+        fi
+        flock -s 9 || true # without locks, nothing is ever deleted
         has_signatures() {
           for name in main daily; do
             [ -s "/var/lib/clamav/$$name.cvd" ] || [ -s "/var/lib/clamav/$$name.cld" ] || return 1
@@ -109,21 +133,67 @@ services:
           'Heuristics.Limits.Exceeded.SevenZip:CL_TYPE_7Z:*:*:*:*:*:*:*:*' \
           'Heuristics.Limits.Exceeded.Iso:CL_TYPE_ISO9660:*:*:*:*:*:*:*:*' \
           > /var/lib/clamav/filesentry.cdb
+        # The first bytes of the types that ClamAV treats in a special way: documents, archives, programs and images, other content,
+        # and mail, text, and web pages.
+        starts='PK\x03\x04|PK00PK|%PDF-|%!PS|\{\\rt|\xd0\xcf\x11\xe0|\xe4\x52\x5c\x7b|HWP |7z\xbc\xaf|Rar!|\x1f\x8b|BZh|\xfd7zXZ|EGGA|ALZ\x01'
+        starts="$$starts"'|MSCF|ITSF|xar!|SZDD|\x60\xea|07070[127]|\x71\xc7|\xc7\x71|MZ|\x7fELF|\xca\xfe\xba\xbe|[\xce\xcf]\xfa\xed\xfe|\xfe\xed\xfa[\xce\xcf]'
+        starts="$$starts"'|\x89PNG|\xff\xd8\xff|GIF|BM|MM|II\*\x00|\x00\x00\x00\x0cjP|\x00\x00\x01[\xb3\xba]|[CFZ]WS|RIF[FX]|ID3|OggS|\.RMF|\xff\xfb\x90'
+        starts="$$starts"'|SYMC\x01|SQLite|SIP-HIT|7\x7f\x06[\x82\x83]|\xd9\xd5\x05\xf9|\x4c\x00\x00\x00\x01\x14|\x78\x9f\x3e\x22|\xb6\xb9\xac\xae|..\r\n|[\x02\x03]\x09\x99\x00'
+        starts="$$starts"'|#@~\^|\(This file|begin |\[aliases\]|\{\s*"Magic"|>?From |X-|v:\r?\nReceived|Hi\. This is|[A-Z][A-Za-z-]*: |.{0,505}<[A-Za-z!?]'
+        # The header of a part in a ZIP file, with values that are possible there, and then what ClamAV does not read: encryption,
+        # masked values, unknown methods, and a size that is missing or in another field. Without the size, the sizes can follow
+        # after the data, but ClamAV does not know this in an image.
+        header='PK\x03\x04(?=[\x00-\x3f]\x00.{20}(?!\x00\x00).[\x00-\x03].[\x00-\x03])..'
+        encrypted='[\x01\x03\x05\x07\x09\x0b\x0d\x0f\x41\x43\x45\x47\x49\x4b\x4d\x4f]'
+        masked='.[\x20-\x3f\x60-\x7f\xa0-\xbf\xe0-\xff]'
+        method='..(?![\x00\x06\x08\x09\x0c]\x00)'
+        size='[\x00-\x07\x10-\x17\x20-\x27\x30-\x37\x40-\x47\x50-\x57\x60-\x67\x70-\x77\x80-\x87\x90-\x97\xa0-\xa7\xb0-\xb7\xc0-\xc7\xd0-\xd7\xe0-\xe7\xf0-\xf7].{7}(?!\x00{12}).{4}(\x00{4}|\xff{4})'
+        descriptor='[\x08-\x0f\x18-\x1f\x28-\x2f\x38-\x3f\x48-\x4f\x58-\x5f\x68-\x6f\x78-\x7f\x88-\x8f\x98-\x9f\xa8-\xaf\xb8-\xbf\xc8-\xcf\xd8-\xdf\xe8-\xef\xf8-\xff]'
         printf '%s\n' \
           'Heuristics.Limits.Exceeded.Cab;Engine:81-255,Target:0;0;4d53434600000000{4}00000000{4}00000000' \
           'Heuristics.Limits.Exceeded.Chm;Engine:81-255,Target:0;0;4954534603000000' \
           'Heuristics.Limits.Exceeded.SevenZip;Engine:81-255,Target:0;0;377abcaf271c00' \
           'Heuristics.Limits.Exceeded.Egg;Engine:81-255,Target:0;0;454747410001{4}00000000' \
           'Heuristics.Limits.Exceeded.PdfObjects;Engine:81-255,Target:0;0>65000;(00|09|0a|0c|0d|20)6f626a' \
+          'Heuristics.Limits.Exceeded.Iso;Engine:81-255,Target:0;0;32769:4344303031' \
+          "Heuristics.Limits.Exceeded.TwoTypes;Engine:81-255,Target:0;4;257:7573746172;512:4546492050415254;4:d0cf11e0a1b11ae1;2:2d706d302d;0|1|2|3/^($$starts)/s" \
+          'Heuristics.Limits.Exceeded.Udf;Engine:81-255,Target:0;0;0,32768:004245413031' \
+          "Heuristics.Limits.Exceeded.Zip;Engine:81-255,Target:0;1;504b0304;0/$$header($$encrypted|$$masked|$$method|$$size)/s" \
+          "Heuristics.Limits.Exceeded.ImageZip;Engine:81-255,Target:0;(0|1)&3;0:89504e47;0:ffd8ff;504b0304;2/$$header$$descriptor/s" \
           > /var/lib/clamav/filesentry.ldb
-        # A restarted container still has the line of the last start, and ClamAV would use that one.
-        sed -i '/^MaxScanSize /d' /etc/clamav/clamd.conf
+        image=2f5247420a49440affffffffffffffffffffffffffffffffffffffffffffffff
+        # printf writes one line for each value. In a loop or a group, an error would not stop the start.
+        offsets="$$(seq 0 128)"
+        printf '0:0:%s:Scanned as text:CL_TYPE_ANY:CL_TYPE_TEXT_ASCII\n' \
+          2e524d46 494433 4f676753 5349502d48495420285349502f48 > /var/lib/clamav/filesentry.ftm
+        printf '0:0:%s:Scanned as data:CL_TYPE_ANY:CL_TYPE_BINARY_DATA\n' \
+          fffb90 53594d430100 377f0682002de218 377f0683002de218 53514c69746520666f726d6174203300 d9d505f920a163d7 \
+          >> /var/lib/clamav/filesentry.ftm
+        printf "0:%s:$$image:Reported image:CL_TYPE_ANY:CL_TYPE_GRAPHICS\n" $$offsets >> /var/lib/clamav/filesentry.ftm
+        echo "Heuristics.Limits.Exceeded.Image:0:0,128:$$image" > /var/lib/clamav/filesentry.ndb
+        # All parts of the document parser stay on except one: 0x10 skips the search in the original text of web pages. The
+        # numbers at the end are the versions of ClamAV 1.4, because another version can have more parts.
+        echo 'DOCUMENT:0x7ef:210:219' > /var/lib/clamav/filesentry.cfg
+        # A restarted container still has the lines of the last start, and ClamAV would use those.
+        sed -i -e '/^MaxScanSize /d' -e '/^TemporaryDirectory /d' /etc/clamav/clamd.conf
+        echo "TemporaryDirectory $$temp" >> /etc/clamav/clamd.conf
         random="$$(od -An -N3 -tu4 /dev/urandom)"
         export CLAMD_CONF_MaxScanSize="$$((400 * 1024 * 1024 - 1 - random % (1024 * 1024)))"
+        if [ "$${1:-}" = clamscan ]; then
+          export TMPDIR="$$temp"
+          (
+            while space="$$(stat -f -c '%a %S %c %d' "$$temp")" && set -- $$space && [ "$$(($$1 * $$2))" -ge 1073741824 ] \
+              && { [ "$$3" -eq 0 ] || [ "$$4" -ge 20000 ]; } \
+              && echo test > "$$temp/clamav-watch.tmp" && rm -f "$$temp/clamav-watch.tmp"; do sleep 0.1; done
+            echo 'STOPPED: too little disk space for the temporary files of ClamAV, or they cannot be written. This check is not complete.' >&2
+            while kill $$$$; do sleep 1; done
+          ) &
+        fi
         exec /init "$$@"
       - clamav # the name of the script; a command comes after it
     volumes:
       - clamav-signatures:/var/lib/clamav
+      - clamav-temp:/var/lib/clamav-temp
     restart: unless-stopped
     logging: *logging
 
@@ -160,12 +230,15 @@ services:
       - filesentry-temp:/var/lib/filesentry/temp
       - filesentry-quarantine:/var/lib/filesentry/quarantine
       - filesentry-clean:/var/lib/filesentry/clean
+      # Only to read the free space. The API cannot open the directory.
+      - clamav-temp:/var/lib/clamav-temp:ro
     restart: unless-stopped
     logging: *logging
 
 volumes:
   postgres-data:
   clamav-signatures:
+  clamav-temp:
   filesentry-temp:
   filesentry-quarantine:
   filesentry-clean:

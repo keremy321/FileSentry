@@ -30,6 +30,7 @@ internal static class MetricAllowList
         new(FileSentryMeter.Name, "filesentry.scan.step.duration", "filesentry.scan.step"),
         new(FileSentryMeter.Name, "filesentry.scan.time_to_result"),
         new(FileSentryMeter.Name, "filesentry.promotion.deferrals", "filesentry.promotion.reason"),
+        new(FileSentryMeter.Name, "filesentry.scan.space.shortages", "filesentry.scan.shortage"),
         new(FileSentryMeter.Name, "filesentry.scanner.available"),
         new(FileSentryMeter.Name, "filesentry.worker.stalled", "filesentry.worker"),
         new(FileSentryMeter.Name, "filesentry.worker.progress.age", "filesentry.worker"),

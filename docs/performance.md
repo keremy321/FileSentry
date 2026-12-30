@@ -147,6 +147,29 @@ runs each against v1.1.0 on GitHub machines, [before](https://github.com/keremy3
 +5.7 to +7.5%, median +6.9%, and the 4 large uploads at once -0.8 to +29.2%, median +6.4%. The slowest scans of large files (95th
 percentile) took 10 to 29% longer, which has no budget. The [release page](https://github.com/keremy321/FileSentry/releases/tag/v1.2.0) has all values.
 
+### Since the check of the disk space for ClamAV
+
+Since v1.2.4 the API measures the [disk space for ClamAV](architecture.md#disk-space-for-clamav) during every scan. Measured on 2026-12-29 on the
+machine [above](#results), outside a container:
+
+- One measurement takes about 3 microseconds.
+- A scan needs about 1 millisecond more, mostly for the start of the thread that measures. With 20 measurements per second, this
+  thread and the rest of the test process used about 5 milliseconds of CPU time per second of scan.
+
+One short benchmark of `5e4d9c9` against v1.1.0 met all budgets. It had 4 rounds:
+
+| Value | Change | Budget |
+|---|---|---|
+| CPU per file of 100 KB, API | +2.7% | +15% |
+| CPU per file of 8 MiB, API | -9.9% | +25% |
+| Throughput, small files | +2.0% | -20% |
+| Throughput, large files | +7.6% | -15% |
+| Memory with small files, API | +5.0 MiB | +10 MiB |
+| Memory with large files, API | +6.4 MiB | +10 MiB |
+| Memory with large files, PostgreSQL | +4.8 MiB, **close to the budget** | +5 MiB |
+
+The check does not use the database, so it is not the reason for the last value. The changes are against v1.1.0 and include everything since then.
+
 ## Budgets
 
 A budget is the largest allowed change against v1.1.0, measured on the same machine in the same run.
@@ -310,8 +333,8 @@ At the end, each side scans one backlog of 1,000 files of 100 KB.
   Every 0.2 seconds there is a sample.
 - **The peak during a reload is the highest sample** of the sum of all containers. `memory.peak` is not used: it
   includes the file cache and cannot be reset on current kernels.
-- **The files have random content** and a PNG header. They are new in every round, because ClamAV remembers
-  files it has seen. Both sides get the same files.
+- **The files have random content** and a PNG header. They are new in every round, because ClamAV before
+  v1.2.2 remembered files it had seen. Both sides get the same files.
 - **The signatures are downloaded once and copied,** so both sides use the same version. The run fails if one side
   changes it in the middle.
 - **The run also fails** if a scan fails or is repeated, if a container stops, or if one runs out of memory.
@@ -409,6 +432,9 @@ the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759
 [one more round](https://github.com/keremy321/FileSentry/actions/runs/51762346536). In the first run, the job with the profile
 failed: it had no `IdleTimeout` yet, and the script had a mistake that is corrected. Memory is measured as
 [in the benchmark](#how-it-is-measured), so the file cache is not included. All files were scanned at the first attempt.
+These values are from before v1.2.2. Since then the documents in this test need about twice as long to scan, so the longest time to a
+result can be higher. The memory of ClamAV did not change with v1.2.3: 950 MiB after the start and at most 981 MiB during the scans of a
+comparison, with the settings of v1.2.2 and of v1.2.3.
 
 - "Reload" loads the same signatures again. "Daily update" downloads, tests, and loads the daily file. "Complete
   update" does it with all files.

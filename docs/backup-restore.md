@@ -16,6 +16,7 @@ See the [deployment guide](deployment.md) for everything else about running File
 | Unfinished uploads | `*.tmp` in volume `filesentry-temp` | No. They were never accepted |
 | Storage markers | `.filesentry-storage` in each of the three volumes `filesentry-temp`, `filesentry-quarantine`, and `filesentry-clean` | Yes. Without them the restored API does not start |
 | Virus signatures | volume `clamav-signatures` | No. ClamAV downloads them again |
+| Temporary files of ClamAV | volume `clamav-temp` | No. They are only needed during a scan |
 | `deploy/.env` with all passwords and keys | host | **No. Keep it separately**, see below |
 | Your Compose override, proxy configuration, TLS key | host | **No. Keep them separately** |
 
@@ -270,7 +271,7 @@ sha256sum restored-file
 
 To test with a user account, send `Authorization: Bearer <access-token>` instead of the API key.
 
-If you made the backup before you checked the files from versions before v1.2.1, also [check its files](upgrading.md#check-files-from-older-versions).
+If you made the backup before you checked the files from versions before v1.2.4, also [check its files](upgrading.md#check-files-from-older-versions).
 
 ### 5. Review the maintenance report
 

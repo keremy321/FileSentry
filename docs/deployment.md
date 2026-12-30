@@ -266,6 +266,20 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
   including uploads in progress, already wait for a scan result`, at most every 10 minutes as a warning.
   Check the ClamAV container and the API logs. Uploads are accepted again as soon as files are finished,
   without a restart. See [During a ClamAV outage](#during-a-clamav-outage).
+- **Too little space for ClamAV** (`FileSentryLowDiskSpace` if it uses the same disk, and `FileSentryFilesWaitTooLong`). The API logs `Files wait in quarantine, because
+  the disk space for the temporary files of ClamAV is too low or cannot be measured` while no scan starts, and `A scan failed, and the disk
+  space for the temporary files of ClamAV was too low during the scan` after it rejected an answer or lost the connection to ClamAV in this situation. Both appear at most every 10
+  minutes, and the metric `filesentry.scan.space.shortages` counts them. This prints the free space and the free files (inodes):
+
+  ```bash
+  docker compose exec clamav sh -c 'df -h /var/lib/clamav-temp; df -i /var/lib/clamav-temp'
+  ```
+
+  Make space on this disk. Nothing else is necessary: waiting files are scanned within about 10 seconds, and the API then logs `ClamAV has enough
+  disk space for its temporary files again`. A file that is `ScanFailed` after its last attempt must be uploaded again. If the disk has enough
+  space, but scans still fail with the second message, the server is too busy or was paused. Readiness does not change. If you lowered
+  `FILESENTRY_MINIMUM_FREE_BYTES` below 512 MiB, uploads are still accepted while no file is scanned. See
+  [Space for the temporary files of ClamAV](#space-for-the-temporary-files-of-clamav).
 - **A background worker that hangs** (`FileSentryWorkerStuck`). The API logs `The background worker scanner has made no progress`, 6 to 8
   minutes after the last progress, or `The background worker maintenance ...`, about an hour after the start of a run
   that does not end. It repeats this every 10 minutes. Files wait safely, but nothing is scanned or cleaned up. Look
@@ -280,7 +294,9 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
   automatically. If the API was not started yet, run `docker compose up --detach` again as soon as ClamAV is healthy. If ClamAV
   restarts again and again with `Failed to start clamd`, and a line with `cli_loaddbdir: error` above it names a file such as
   `main.cvd`, that file is damaged. Delete the file with that name, and ClamAV downloads it again: `docker compose stop clamav`, then
-  `docker compose run --rm --no-deps --entrypoint rm clamav /var/lib/clamav/main.cvd`, then `docker compose start clamav`.
+  `docker compose run --rm --no-deps --entrypoint rm clamav /var/lib/clamav/main.cvd`, then `docker compose start clamav`. If
+  ClamAV restarts again and again without any message about the reason, check with `df -h` whether the disk is full, because the start then ends
+  as soon as a file cannot be written.
 
   This prints the version and date:
 
@@ -392,7 +408,8 @@ released without a scan. For 3 GB, see [servers with less memory](#servers-with-
 - 1 GiB that always stays free (`FILESENTRY_MINIMUM_FREE_BYTES`), and 30 MiB more so that an upload is
   accepted;
 - 20 MiB for each upload in progress;
-- 2 GB for the temporary files of ClamAV, which unpacks documents in its container;
+- 2 GB for the temporary files of ClamAV, which unpacks documents. With less, scans can wait or fail, see
+  [below](#space-for-the-temporary-files-of-clamav);
 - about 5 GB for the container images, signatures, logs, and a small database, and 3 GB for every
   [million files](#large-installations);
 - backups, if you keep them on the same disk for a short time.
@@ -410,6 +427,56 @@ was 9 files of 100 KB per second, but only about one file of 8 MiB per second. F
 **Slow clients.** With 300 seconds, a 10 MiB file needs about 0.3 Mbit/s. For slower clients raise
 `FILESENTRY_MAXIMUM_UPLOAD_RECEIVE_SECONDS` (up to 3600). The timeouts in the example proxy can stay
 as they are.
+
+### Space for the temporary files of ClamAV
+
+ClamAV unpacks documents into temporary files. If there is no space for them, it can answer `OK` although it did not scan everything. We know
+this for the content of a PDF and for web pages, also inside another document. So since v1.2.4 the API measures the free space itself:
+
+- **Before a scan.** With less than 512 MiB or 20,000 free files (inodes), no scan starts. The files wait in quarantine and use up no
+  attempt. The worker looks again at least every 10 seconds, and the scans continue by themselves. Uploads stop at 1 GiB by default, so they alone never stop the scans.
+- **During a scan,** 20 times per second, and once more after the answer. An `OK` counts only if at least 256 MiB and 5,000 files were free all the time.
+  Otherwise the attempt fails with `ScannerError` and is repeated like any other failed scan, because the file itself can have used up the
+  space. After the last attempt it ends as `ScanFailed`. A detection still counts.
+- **If the space cannot be measured,** it counts as too little.
+
+So with 1 GiB of free space, a scan can use up about 660 MiB before its answer is rejected, and with 512 MiB about 150 MiB, if nothing else writes
+to the disk. In our tests, a file with 300 MB of unpacked content needed 300 MiB, and one with a web page of 60 MB needed 147 MiB. Normal documents need far
+less. On a small server, a very large document can therefore end as `ScanFailed` although other files are scanned.
+
+A disk that gets full and has space again **between two measurements** is noticed too, but only under one assumption: all programs together
+write at most 2 GiB and create at most 100,000 files per second there. The API compares the free space with the time until the next measurement. For
+example, with 1 GiB free, an `OK` counts only if the next measurement followed within 0.375 seconds. So a server that is very busy, or that was
+paused, can also cause a failed attempt, but never a wrong `Clean`. ClamAV itself wrote at most 0.6 GiB per second in our tests. The API cannot see:
+
+- a program that reserves almost the whole disk without writing, and gives it back within a fraction of a second;
+- a limit that applies only to ClamAV, such as a disk quota for its user;
+- space that the filesystem reports but does not have. That is possible with Btrfs, ZFS, and disks that promise more space than they have;
+- writes that fail for another reason than missing space. ClamAV can then skip content too. We tested this for the content of a PDF, with a limit
+  for the size of a file. We assume the same for a defective disk, and for a filesystem that becomes read-only during a scan.
+
+So still keep 2 GB free, do not set such a quota, and [watch the disk](#health-checks-and-monitoring). The values are fixed.
+
+**Where it measures.** Compose has the volume `clamav-temp` for these files and mounts it into both containers. The API can only see its free
+space, not open the files. After a crash, the next start of ClamAV deletes what was left there. If you move the volume to a disk of its own, plan at least 2 GB.
+
+**If you run your own ClamAV, changing only `ClamAV__Host` is not enough.** The Compose file always sets `ClamAV__TemporaryDirectory`, so the API would
+measure a volume that nobody uses.
+
+- **On the same server:** mount the `TemporaryDirectory` of your ClamAV into the API container, read-only is enough, and set `ClamAV__TemporaryDirectory` in the
+  `api` environment of the override file to the path there.
+- **On another server:** the API cannot measure its disk. Set `ClamAV__TemporaryDirectory: ""`. The API then measures the disk of the quarantine and says so in its log,
+  but this does not protect your scans. You must make sure yourself that ClamAV always has enough space.
+
+**The API cannot know whether it is the right disk.** It does not start if the directory does not exist or cannot be read. But a directory such as `/tmp`
+exists in every container, and the API would then measure the wrong disk without an error. So compare what it logs at every start with your ClamAV:
+
+```bash
+docker compose logs api | grep 'temporary files of ClamAV is measured' | tail -n 2
+```
+
+If `ClamAV:TemporaryDirectory` is not set, for example with an older Compose file, the API measures the disk of the quarantine. This helps only if ClamAV
+uses the same disk.
 
 ### Large installations
 
