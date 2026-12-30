@@ -1,9 +1,9 @@
-# Current Task: v1.2.4, then v1.3.0
+# Current Task: v1.3.0
 
 ## Status
 
-**v1.2.4 comes first.** ClamAV can answer `OK` if it has no disk space for its temporary files. Issue #156 describes the work. No other
-v1.3.0 pull request is merged before v1.2.4 is released, because a release always contains everything on `main`.
+v1.2.4 was released on 2026-12-30 from commit `3ce3463`. It fixes a security problem: ClamAV could answer `OK` if it had no disk space for its
+temporary files (#156, advisory `GHSA-jxxh-6r9h-87gr`).
 
 v1.2.3 was released on 2026-12-29 from commit `3950065`. It fixes a security problem: ClamAV did not check some content, and the file became `Clean`
 (advisory `GHSA-5qxw-gx4h-x23v`).
@@ -17,7 +17,7 @@ in part, and they became `Clean` (advisory `GHSA-6r9v-h536-8vh9`). v1.2.0 was re
 **Work on v1.3.0 has started.** The owner approved its plan on 2026-12-26. The issues #118 and #133 to #144 contain the work. #136 is done.
 #118 is done too, and was released with v1.2.3. Issue #144 has the rules for all of them, the security model of the Lite mode, the order, and the points that go to the owner first.
 
-**Merging:** after the release of v1.2.4, the owner allows merging a v1.3.0 pull request after an independent review, if all acceptance criteria, required checks, and
+**Merging:** the owner allows merging a v1.3.0 pull request after an independent review, if all acceptance criteria, required checks, and
 security guarantees are met. This covers no tag, release, advisory, package, or anything that costs money. Each of these needs the
 approval of the owner. An issue can require more, such as a second review or the approval of the owner (#136). The points in #144 and in the
 issues go to the owner first.
@@ -43,6 +43,17 @@ file does not repeat them.
   reliable scan is not possible. Content that is known to be opaque, such as an encrypted document, never gets `200`.
 - In Full, a failed self-test of ClamAV stops new `Clean` results until trust is restored (#134). A log warning alone is not enough.
 - 2 GB is a target for a complete server with Lite, not a guarantee (#143).
+
+## Decisions from v1.2.4 that still apply
+
+- An `OK` of ClamAV counts only if there was enough space for its temporary files during the whole scan (`ScanSpaceGuard`). Every new way to scan a
+  file must use this check, also in Lite. Without enough space before a scan, files wait in Full and use up no attempt. If the space
+  runs out during a scan, the attempt counts, because the file itself can be the reason.
+- An installation needs both the new Compose file and the new image.
+- The limits belong together: uploads stop at 1 GiB of free space by default, scans start with at least 512 MiB, and 256 MiB must always stay free.
+- The check sees missing space, not failed writes. `docs/deployment.md` and the threat model name what remains.
+- Two values are often close to their budget: 4 large uploads at once (the published image had +1.9, +23.5, +5.6, +26.7, and +33.3%, median +23.5%,
+  budget +30%) and the memory of PostgreSQL with large files (median +4.0 MiB, budget +5 MiB). Single runs can be over it.
 
 ## Decisions from v1.2.3 that still apply
 
