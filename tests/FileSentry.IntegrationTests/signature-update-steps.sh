@@ -63,7 +63,7 @@ case "$name" in
 esac
 STEP
 chmod 755 /steps/step
-for command in install cp ln mv rm sync clamd freshclam sleep cmp od readlink sed; do ln -s step "/steps/$command"; done
+for command in install cp ln mv rm sync clamd freshclam sleep sha256sum flock find od readlink sed; do ln -s step "/steps/$command"; done
 
 # Starts the script, and waits until it waits for the next update or ends.
 start() {
@@ -91,10 +91,17 @@ finds_malware() {
 check_set() {
   [ -e "$signatures/main.cvd" ] || fail 'main is missing.'
   [ -e "$signatures/daily.cvd" ] || [ -e "$signatures/daily.cld" ] || fail 'daily is missing.'
-  for file in "$signatures"/*.c[vl]d "$signatures"/filesentry.?db; do
+  for file in /sets/old/filesentry.*; do
+    cmp -s "$file" "$signatures/${file##*/}" || fail "${file##*/} is missing or damaged."
+  done
+  for file in "$signatures"/*.c[vl]d; do
     cmp -s "$file" "/sets/old/${file##*/}" || cmp -s "$file" "$allowed/${file##*/}" || fail "${file##*/} is damaged."
   done
 }
+
+# The start script of the default deployment has written our own rules directly before.
+cp "$signatures"/filesentry.* /sets/old/
+cp "$signatures"/filesentry.* /sets/interrupted/
 
 step=0 updated=0
 while true; do
@@ -128,7 +135,7 @@ while true; do
   stop
   check_set
   [ ! -e "$signatures/daily.cvd" ] || [ ! -e "$signatures/daily.cld" ] || fail 'there are two daily files.'
-  [ -z "$(find "$signatures" -mindepth 1 '(' -type d -o -name filesentry.tmp ')')" ] || fail 'temporary files are left.'
+  [ -z "$(find "$signatures" -mindepth 1 '(' -type d -o -name update.tmp ')')" ] || fail 'temporary files are left.'
   if [ -e "$signatures/daily.cld" ]; then updated=$((updated + 1)); fi
 done
 finds_malware || fail 'ClamAV does not scan.'

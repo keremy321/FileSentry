@@ -20,10 +20,13 @@ services:
       - -euc
       - |
         current=/var/lib/clamav
-        next=$$current/filesentry.next     # a new set. Worthless after a stop
-        tested=$$current/filesentry.tested # the same directory after its test. Replaces the current set
-        failed=$$current/filesentry.failed # the versions that did not pass the test
-        temporary=$$current/filesentry.tmp
+        next=$$current/update.next     # a new set. Worthless after a stop
+        tested=$$current/update.tested # the same directory after its test. Replaces the current set
+        failed=$$current/update.failed # the versions that did not pass the test
+        temporary=$$current/update.tmp
+        # Our own rules, which the start script has just written. Every set must have the same ones. Only they are called
+        # "filesentry", so a rule file that is added there later is checked too.
+        rules="$$(cd "$$current" && sha256sum filesentry.*)"
 
         # The shell ignores "-e" in a function that is called with "if" or "||". So in the functions, a command that must
         # not fail needs its own "|| return".
@@ -55,19 +58,29 @@ services:
 
         scan() { timeout 60 clamdscan --config-file=/tmp/clamd.conf --stream --no-summary -; }
 
+        # Deletes what a stopped ClamAV has left in the volume for its temporary files. The start script does this only
+        # without a command. It has opened the volume as number 9 and locked it, also for this script. While another
+        # container uses it, for example for "clamscan", nothing is deleted. The failed attempt then ends our lock too.
+        clean_up() {
+          if flock -n 9; then
+            find /var/lib/clamav-temp -mindepth 1 -maxdepth 1 '(' -name 'clamav-*.tmp' -o -name '*-scantemp.*' ')' -exec rm -rf '{}' +
+          fi
+          flock -s 9 || true
+        }
+
         # Starts ClamAV with the set in a directory and tests it. The API cannot reach this ClamAV yet.
         start() {
           has_official_signatures "$$1" || return 1
-          for name in cdb ldb; do cmp "$$current/filesentry.$$name" "$$1/filesentry.$$name" || return 1; done
+          (cd "$$1" && echo "$$rules" | sha256sum -c -s) || { echo "A rule file of FileSentry is missing or changed in $$1." >&2; return 1; }
           # With an old link, the test would be about another set.
           ln -sfn "$$1" /tmp/signatures && [ "$$(readlink /tmp/signatures)" = "$$1" ] || return 1
           # The limit has the same range as in docker-compose.yml, and is different after every start too.
           random="$$(od -An -N3 -tu4 /dev/urandom)" || return 1
           sed -e '/^TCPSocket /d' -e '/^MaxScanSize /d' /etc/clamav/clamd.conf > /tmp/clamd.conf || return 1
           printf '%s\n' "MaxScanSize $$((400 * 1024 * 1024 - 1 - random % (1024 * 1024)))" \
-            'DatabaseDirectory /tmp/signatures' 'TemporaryDirectory /tmp/clamd' >> /tmp/clamd.conf || return 1
-          rm -rf /tmp/clamd /tmp/clamd.sock || return 1
-          install -d -o clamav -g clamav -m 700 /tmp/clamd || return 1
+            'DatabaseDirectory /tmp/signatures' >> /tmp/clamd.conf || return 1
+          rm -f /tmp/clamd.sock || return 1
+          clean_up
           clamd --foreground --config-file=/tmp/clamd.conf &
           clamd=$$!
           deadline=$$(($$(date +%s) + CLAMD_STARTUP_TIMEOUT))

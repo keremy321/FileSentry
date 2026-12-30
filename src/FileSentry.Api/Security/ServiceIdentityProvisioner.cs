@@ -49,6 +49,21 @@ public sealed class ServiceIdentityProvisioner(
         }
     }
 
+    public static Task<bool> ExistsAsync(
+        FileSentryDbContext dbContext,
+        Guid serviceId,
+        CancellationToken cancellationToken)
+    {
+        string reservedUserName = GetReservedUserName(serviceId);
+        return dbContext.Users
+            .AsNoTracking()
+            .AnyAsync(
+                user => user.Id == serviceId
+                    && user.UserName == reservedUserName
+                    && user.PasswordHash == null,
+                cancellationToken);
+    }
+
     public static string GetReservedUserName(Guid serviceId) =>
         $"service-{serviceId:N}@{ReservedDomain}";
 }
