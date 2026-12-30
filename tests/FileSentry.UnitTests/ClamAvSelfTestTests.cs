@@ -17,18 +17,28 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
     private readonly TimerClock _time = new();
     private readonly FakeClamd _clamd = new();
     private readonly CollectingLogger _logger = new();
+    private readonly FakeDisk _disk = new();
     private readonly ClamAvSelfTest _selfTest;
     private readonly SelfTestedClamAvClient _scanner;
 
     public ClamAvSelfTestTests()
     {
-        var client = new ClamAvClient(Options.Create(new ClamAvOptions
+        IOptions<ClamAvOptions> options = Options.Create(new ClamAvOptions
         {
             Port = _clamd.Port,
             TimeoutSeconds = 5,
-            ScanTimeoutSeconds = 5
-        }));
-        _selfTest = new ClamAvSelfTest(client, _time, new RepeatedWarningFilter(_time), _logger);
+            ScanTimeoutSeconds = 5,
+            TemporaryDirectory = "/not-used"
+        });
+        // The directory is set, so the guard needs no storage.
+        var spaceGuard = new ScanSpaceGuard(
+            _disk,
+            storagePaths: null!,
+            options,
+            new RepeatedWarningFilter(_time),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ScanSpaceGuard>.Instance);
+        var client = new ClamAvClient(options, spaceGuard);
+        _selfTest = new ClamAvSelfTest(client, _time, new RepeatedWarningFilter(_time), _logger, spaceGuard);
         _scanner = new SelfTestedClamAvClient(client, _selfTest);
     }
 
@@ -491,6 +501,123 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.Empty(_clamd.Scans);
     }
 
+    // ClamAV works, and only the disk is full. So nothing may look like a wrong setting.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WithoutSpace_NoTestRuns_AndOnlyTheFilesWait(bool hadPassed)
+    {
+        ClamAvAvailability worker = CreateAvailability();
+        if (hadPassed)
+        {
+            Assert.True(await worker.CheckWhileIdleAsync(default));
+            _time.Advance(ClamAvSelfTest.RenewWhileIdleAfter + TimeSpan.FromSeconds(1));
+        }
+
+        int testsBefore = _clamd.SelfTests;
+        _disk.IsFull = true;
+        for (int look = 0; look < 30; look++)
+        {
+            Assert.True(await worker.CheckWhileIdleAsync(default));
+            Assert.True(await worker.CheckAsync(default));
+            Assert.True(_selfTest.LacksSpace);
+            Assert.False(_selfTest.HasValidPass);
+            AssertLackedSpace(await ScanAsync("clean"));
+            Assert.Equal(HealthStatus.Healthy, await CheckHealthAsync());
+            Assert.False(_selfTest.HasFailed);
+            _time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Equal(testsBefore, _clamd.SelfTests);
+        Assert.Empty(_clamd.Scans);
+        Assert.All(_logger.Entries, entry =>
+        {
+            Assert.Equal(LogLevel.Warning, entry.Level);
+            Assert.StartsWith(
+                "The self-test of ClamAV does not count, because the disk space", entry.Message, StringComparison.Ordinal);
+        });
+        Assert.Single(_logger.Entries);
+
+        // Without a delay.
+        _disk.IsFull = false;
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+        Assert.False(_selfTest.LacksSpace);
+        Assert.Equal(testsBefore + 1, _clamd.SelfTests);
+    }
+
+    // The space can be back when the test ends. An answer that is wrong or missing can come from the full disk.
+    [Theory]
+    [InlineData("right")]
+    [InlineData("stream: OK")]
+    [InlineData(null)]
+    public async Task SpaceThatWasMissingDuringATest_IsNoPassAndNoFailure(string? answer)
+    {
+        _clamd.SelfTestAnswer = check =>
+        {
+            if (check != "limits")
+            {
+                return FakeClamd.PassSelfTest(check);
+            }
+
+            int reads = _disk.FullReads;
+            _disk.IsFull = true;
+            Assert.True(SpinWait.SpinUntil(() => _disk.FullReads > reads, TimeSpan.FromSeconds(30)));
+            _disk.IsFull = false;
+            return answer == "right" ? FakeClamd.PassSelfTest(check) : answer;
+        };
+
+        AssertLackedSpace(await ScanAsync("clean"));
+
+        Assert.Empty(_clamd.Scans);
+        Assert.False(_selfTest.HasFailed);
+        Assert.False(_selfTest.IsMissed);
+        Assert.False(_selfTest.HasValidPass);
+        Assert.StartsWith(
+            "The self-test of ClamAV does not count", Assert.Single(_logger.Entries).Message, StringComparison.Ordinal);
+        // This test sent something, so the next one waits a moment.
+        Assert.Null(await _selfTest.GetPassAsync(default));
+        Assert.Equal(1, _clamd.SelfTests);
+
+        _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
+        _time.Advance(ClamAvSelfTest.RetryDelay);
+        Assert.Equal(ScanAttemptResult.Clean, (await ScanAsync("clean")).Result);
+    }
+
+    // The scan had enough space, but the new signatures need a test, which has none. The file is not the cause.
+    [Fact]
+    public async Task MissingSpaceAfterAScan_IsNotClean_AndNoAttempt()
+    {
+        Assert.True(await _scanner.PingAsync(default));
+        _clamd.Answer = _ =>
+        {
+            _clamd.Version = _clamd.Version.Replace("28221", "28222", StringComparison.Ordinal);
+            return "stream: OK";
+        };
+        // Enough for the end of a scan, but not for the start of the next one.
+        _disk.AvailableBytes = ScanSpaceGuard.MinimumBytesToStart - 1;
+
+        AssertLackedSpace(await ScanAsync("clean"));
+
+        Assert.Single(_clamd.Scans);
+        Assert.Equal(1, _clamd.SelfTests);
+    }
+
+    [Fact]
+    public async Task MissingSpaceAfterAFailedTest_DoesNotHideTheFailure()
+    {
+        _clamd.SelfTestAnswer = _ => "stream: OK";
+        Assert.False(await _scanner.PingAsync(default));
+        _disk.IsFull = true;
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.False(await _scanner.PingAsync(default));
+        AssertUncounted(await ScanAsync("clean"));
+
+        Assert.True(_selfTest.HasFailed);
+        Assert.False(_selfTest.LacksSpace);
+        Assert.Equal(HealthStatus.Unhealthy, await CheckHealthAsync());
+    }
+
     [Fact]
     public async Task ParallelCallers_ShareOneTest_AndNoneCanCancelIt()
     {
@@ -570,6 +697,12 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
         Assert.False(result.CountsAsAttempt);
     }
 
+    private static void AssertLackedSpace(ClamAvScanResult result)
+    {
+        AssertUncounted(result);
+        Assert.True(result.LackedSpace);
+    }
+
     private ClamAvAvailability CreateAvailability() => new(
         _scanner,
         _time,
@@ -607,6 +740,29 @@ public sealed class ClamAvSelfTestTests : IAsyncLifetime
             int count = await base.ReadAsync(buffer, cancellationToken);
             whileReading();
             return count;
+        }
+    }
+
+    private sealed class FakeDisk : ITemporarySpaceProbe
+    {
+        private volatile bool _isFull;
+        private int _fullReads;
+
+        public bool IsFull { get => _isFull; set => _isFull = value; }
+
+        public long AvailableBytes { get; set; } = 1L << 50;
+
+        public int FullReads => Volatile.Read(ref _fullReads);
+
+        public TemporarySpace Read(string directoryPath)
+        {
+            if (IsFull)
+            {
+                Interlocked.Increment(ref _fullReads);
+                return new TemporarySpace(0, 1L << 40);
+            }
+
+            return new TemporarySpace(AvailableBytes, 1L << 40);
         }
     }
 

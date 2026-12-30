@@ -363,15 +363,18 @@ without a new scan. They would also be missing in the time that the log names.
 because the API tests again. If ClamAV stays that slow, files wait without an end. Give the `clamav` service more processor time: raise its `cpus` limit if you set
 one, or stop other work on the server.
 
+`The self-test of ClamAV does not count` means that ClamAV had too little [space for its temporary files](#space-for-the-temporary-files-of-clamav). Nothing is known to be wrong
+with its settings and signatures. Files wait until there is enough space, and nothing else has to be done.
+
 ### Self-tests in the log of ClamAV
 
-Each passed self-test writes nine lines with `FOUND` to the log of ClamAV. No upload is infected then. The API tests every 5 minutes while it
-is idle, which makes about 2,600 lines per day. Files add more, normally at most nine lines for each scan and
+Each passed self-test writes 13 lines with `FOUND` to the log of ClamAV. No upload is infected then. The API tests every 5 minutes while it
+is idle, which makes about 3,700 lines per day. Files add more, normally at most 13 lines for each scan and
 each move to clean storage. The limits of the Compose file keep this log at 100 MB. These are the names:
 
 - `Eicar-Test-Signature`
 - `Heuristics.Limits.Exceeded.MaxRecursion`
-- `Heuristics.Limits.Exceeded.` with `Cab`, `Chm`, `SevenZip`, `Egg`, or `Iso`, and then `.UNOFFICIAL`
+- `Heuristics.Limits.Exceeded.` with `Cab`, `Chm`, `SevenZip`, `Egg`, `Iso`, or `Image`, and then `.UNOFFICIAL`
 
 Ignore them if you watch this log, for example with another monitoring program. If you run your own ClamAV with `VirusEvent`, it also runs that command
 for each of these lines. Remove `VirusEvent`, or let the command ignore these names. An upload can cause the same names. The API logs and stores the

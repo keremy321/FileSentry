@@ -7,12 +7,16 @@ namespace FileSentry.Api.Infrastructure.Scanning;
 // FileSentry. Nothing becomes Clean without a valid pass. The API cannot see the settings of ClamAV, so this is
 // the only way to notice wrong ones. docs/architecture.md ("Self-test of ClamAV") describes the states.
 //
+// ClamAV can give wrong answers if it has too little space for its temporary files. So a test counts only with enough space,
+// like a scan, and otherwise says nothing about ClamAV. The application always has a ScanSpaceGuard.
+//
 // Any number of callers share one running test.
 public sealed class ClamAvSelfTest(
     ClamAvClient client,
     TimeProvider timeProvider,
     RepeatedWarningFilter warningFilter,
-    ILogger<ClamAvSelfTest> logger)
+    ILogger<ClamAvSelfTest> logger,
+    ScanSpaceGuard? spaceGuard = null)
 {
     // A Clean result needs a pass that is not older than this.
     public static readonly TimeSpan MaximumAge = TimeSpan.FromMinutes(10);
@@ -47,6 +51,7 @@ public sealed class ClamAvSelfTest(
     private long _period;
     private long? _missedTimestamp;
     private bool _lastRunMissed;
+    private bool _lacksSpace;
 
     // The last pass for readiness and the metric. It outlasts one test without an answer, but never decides about a file.
     private ClamAvSelfTestPass? _shownPass;
@@ -105,6 +110,19 @@ public sealed class ClamAvSelfTest(
             lock (_lock)
             {
                 return _failedCheck is not null;
+            }
+        }
+    }
+
+    // True if the last test did not count because of the space for the temporary files of ClamAV, and nothing else is known
+    // to be wrong. Files wait then, but the state for readiness and the metric stays as it was.
+    public bool LacksSpace
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _lacksSpace && _failedCheck is null;
             }
         }
     }
@@ -278,6 +296,12 @@ public sealed class ClamAvSelfTest(
 
     private async Task<ClamAvSelfTestPass?> RunAsync(long number, long period)
     {
+        // The same rule as before a scan. Nothing was sent, so the next caller can try again at once.
+        if (spaceGuard?.HasSpaceToStart() == false)
+        {
+            return EndWithoutSpace(missedTimestamp: null);
+        }
+
         long started = timeProvider.GetTimestamp();
         string? version = null;
         ClamAvSelfTestCheck? missedCheck = null;
@@ -285,6 +309,8 @@ public sealed class ClamAvSelfTest(
         bool isTooSlow = false;
         long lastRequested = started;
         using var timeLimit = new CancellationTokenSource(TimeLimit, timeProvider);
+        // One for all checks. It takes a measurement at the start and every 50 ms.
+        using ScanSpaceWatch? spaceWatch = spaceGuard?.Watch();
         try
         {
             version = await client.GetVersionAsync(timeLimit.Token);
@@ -331,6 +357,12 @@ public sealed class ClamAvSelfTest(
                 exception.HResult);
         }
 
+        // Also after a wrong or a missing answer, because the space can be the only reason for it.
+        if (spaceWatch?.HadEnoughSpace() == false)
+        {
+            return EndWithoutSpace(timeProvider.GetTimestamp());
+        }
+
         // Only a result can be wrong. Everything else is like no answer.
         bool isWrong = missedCheck is not null && ClamAvClient.IsVerdict(answer);
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -339,6 +371,7 @@ public sealed class ClamAvSelfTest(
         ClamAvSelfTestPass? pass = null;
         lock (_lock)
         {
+            _lacksSpace = false;
             lastPassedAtUtc = _lastPassedAtUtc;
             hadFailed = _failedCheck is not null;
             if (missedCheck is null)
@@ -375,6 +408,23 @@ public sealed class ClamAvSelfTest(
 
         Log(missedCheck, isWrong, isTooSlow, hadFailed, lastPassedAtUtc, now);
         return pass;
+    }
+
+    // Earlier passes stop counting for files. A failure from before stays, and nothing else changes.
+    private ClamAvSelfTestPass? EndWithoutSpace(long? missedTimestamp)
+    {
+        lock (_lock)
+        {
+            _period++;
+            _pass = null;
+            _lacksSpace = true;
+            _missedTimestamp = missedTimestamp;
+        }
+
+        logger.Log(
+            warningFilter.GetLevel("clamav-self-test-space", LogLevel.Warning, LogLevel.Debug),
+            "The self-test of ClamAV does not count, because the disk space for the temporary files of ClamAV was too low, or could not be measured often enough. This says nothing about the settings and signatures of ClamAV. Files wait in quarantine until there is enough space.");
+        return null;
     }
 
     private void Log(

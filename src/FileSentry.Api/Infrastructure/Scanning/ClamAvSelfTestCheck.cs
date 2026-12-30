@@ -41,6 +41,7 @@ public sealed class ClamAvSelfTestCheck
         // In parts, so that no virus scanner reports this program.
         byte[] eicar = Encoding.ASCII.GetBytes(string.Concat(
             "X5O!P%@AP[4\\PZX54(P^)7CC)7}$", "EICAR-STANDARD-ANTIVIRUS-TEST-FILE", "!$H+H*"));
+        byte[] chm = [.. "ITSF"u8, 3, 0, 0, 0];
         byte[] known = Nest("FileSentry self-test 1"u8.ToArray(), HalfDepth);
         return
         [
@@ -68,16 +69,38 @@ public sealed class ClamAvSelfTestCheck
                 Nest(known, HalfDepth),
                 IsLimitReport("Max")),
             Signature("cab", "Cab", [.. "MSCF"u8, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
-            Signature("chm", "Chm", [.. "ITSF"u8, 3, 0, 0, 0]),
+            Signature("chm", "Chm", chm),
             Signature("7z", "SevenZip", [.. "7z"u8, 0xBC, 0xAF, 0x27, 0x1C, 0, 4]),
             Signature("egg", "Egg", [.. "EGGA"u8, 0, 1, 1, 2, 3, 4, 0, 0, 0, 0]),
-            Signature("iso", "Iso", CreateIso())
+            Signature("iso", "Iso", CreateIso()),
+            // Each of these four needs one more of our files. Together with the checks above, the test notices every file
+            // that is missing.
+            new(
+                "container",
+                "it did not report a CAB file with an unusual header. filesentry.cdb is missing or has no effect.",
+                CreateCabinet(),
+                IsLimitReport("Cab")),
+            new(
+                "types",
+                "it did not scan content of a type that it ignores by default. filesentry.ftm is missing or has no effect.",
+                [.. "ID3"u8, .. chm],
+                IsLimitReport("Chm")),
+            new(
+                "image",
+                "it did not report an image that it cannot scan completely. filesentry.ndb is missing or has no effect.",
+                [0x2F, 0x52, 0x47, 0x42, 0x0A, 0x49, 0x44, 0x0A, .. Enumerable.Repeat((byte)0xFF, 24)],
+                IsLimitReport("Image")),
+            new(
+                "page",
+                "it did not search the original text of a web page. filesentry.cfg is missing or has no effect. It needs ClamAV 1.4.",
+                [.. "<html><body>"u8, .. chm],
+                IsLimitReport("Chm"))
         ];
     }
 
     private static ClamAvSelfTestCheck Signature(string name, string signature, byte[] content) => new(
         name,
-        "it did not report an archive that it can scan only in part. The signatures of FileSentry are missing.",
+        "it did not report an archive that it can scan only in part. filesentry.ldb is missing or has no effect.",
         content,
         IsLimitReport(signature));
 
@@ -124,6 +147,29 @@ public sealed class ClamAvSelfTestCheck
         file.Write(stream.ToArray());
         file.Write("\nendstream\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n"u8);
         return file.ToArray();
+    }
+
+    // With one small file. The second reserved field in the header is not zero, so filesentry.ldb does not report it.
+    private static byte[] CreateCabinet()
+    {
+        byte[] cabinet = new byte[78];
+        "MSCF"u8.CopyTo(cabinet);
+        cabinet[8] = 78; // the size
+        cabinet[12] = 1; // the reserved field
+        cabinet[16] = 44; // the position of the entry of the file
+        cabinet[24] = 3; // version 1.3, with one folder and one file
+        cabinet[25] = 1;
+        cabinet[26] = 1;
+        cabinet[28] = 1;
+        cabinet[36] = 62; // the position of the content, which is one block without compression
+        cabinet[40] = 1;
+        cabinet[44] = 8; // the size of the file
+        cabinet[58] = 0x20; // its attributes and its name
+        cabinet[60] = (byte)'a';
+        cabinet[66] = 8; // the compressed and the original size of the block
+        cabinet[68] = 8;
+        "harmless"u8.CopyTo(cabinet.AsSpan(70));
+        return cabinet;
     }
 
     // ClamAV recognizes an ISO file only by its complete structure: 16 empty sectors, a volume with the root directory

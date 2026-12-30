@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Net;
+using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Domain.Auditing;
 using FileSentry.Api.Domain.Files;
 using FileSentry.Api.Domain.Scanning;
 using FileSentry.Api.Infrastructure.Scanning;
+using FileSentry.Api.Infrastructure.Storage;
 using FileSentry.Api.Persistence;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -213,6 +215,76 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
         Assert.Equal(1, await _context.CountScanAttemptsAsync(file.Id));
     }
 
+    // The disk is full at every test, but not when the worker looks at it. Only the test knows that ClamAV had no space.
+    [Fact]
+    public async Task TestWithoutSpace_FilesWait_AndNothingLooksLikeAWrongClamAv()
+    {
+        FileRecord waiting = await _context.InsertWaitingAsync("clean");
+        FileRecord scanned = await InsertScannedCleanAsync("scanned", dueAtUtc: null);
+        var disk = new FakeDisk();
+        _clamd.SelfTestAnswer = check => disk.FillDuring(() => FakeClamd.PassSelfTest(check));
+        _clamd.Start();
+        await using WebApplicationFactory<Program> host = CreateHost(disk: disk);
+        var selfTest = host.Services.GetRequiredService<ClamAvSelfTest>();
+        await StorageMaintenanceTestContext.WaitUntilAsync(() => _clamd.SelfTests >= 3, "the test was repeated");
+
+        Assert.False(selfTest.HasValidPass);
+        Assert.False(selfTest.HasFailed);
+        Assert.True(host.Services.GetRequiredService<ClamAvAvailability>().LastCheck is { IsAvailable: true });
+        Assert.Empty(_clamd.Scans);
+        // Not even claimed.
+        Assert.Empty(await _context.LoadAuditsAsync(waiting.Id));
+        Assert.Equal(FileRecordStatus.PendingScan, (await _context.LoadRecordAsync(waiting.Id))!.Status);
+        Assert.Equal(FileRecordStatus.Scanning, (await _context.LoadRecordAsync(scanned.Id))!.Status);
+        Assert.False(File.Exists(_context.CleanPath(scanned.Id)));
+        using (HttpClient client = host.CreateClient())
+        {
+            using HttpResponseMessage ready = await client.GetAsync("/health/ready");
+            Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+        }
+
+        _clamd.SelfTestAnswer = FakeClamd.PassSelfTest;
+        await WaitForStatusAsync(waiting.Id, FileRecordStatus.Clean);
+        await WaitForStatusAsync(scanned.Id, FileRecordStatus.Clean);
+        Assert.Equal(["clean"], _clamd.Scans);
+        Assert.Equal(1, await _context.CountScanAttemptsAsync(waiting.Id));
+    }
+
+    // The scan before it is slow, so the file needs a new test after its claim.
+    [Fact]
+    public async Task TestWithoutSpaceAfterTheClaim_GivesTheFileBack_AndClamAvCountsAsAvailable()
+    {
+        FileRecord file = await _context.InsertWaitingAsync("clean");
+        var disk = new FakeDisk();
+        _clamd.Answer = _ =>
+        {
+            Thread.Sleep(ClamAvSelfTest.MaximumSilence + TimeSpan.FromMilliseconds(100));
+            return "stream: OK";
+        };
+        _clamd.Start();
+        await using WebApplicationFactory<Program> host = CreateHost(disk: disk, isWorkerEnabled: false);
+        // The promotion of a file would already renew the test, so the first scan is one without a file.
+        await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
+        var processor = scope.ServiceProvider.GetRequiredService<FileScanProcessor>();
+        var selfTest = host.Services.GetRequiredService<ClamAvSelfTest>();
+        ClamAvScanResult result = await host.Services.GetRequiredService<IClamAvClient>()
+            .ScanAsync(new MemoryStream("before"u8.ToArray()), default);
+        Assert.Equal(ScanAttemptResult.Clean, result.Result);
+        host.Services.GetRequiredService<ClamAvAvailability>().ReportAnswered();
+        _clamd.SelfTestAnswer = check => disk.FillDuring(() => FakeClamd.PassSelfTest(check));
+
+        Assert.False(await processor.ProcessNextAsync(default));
+
+        Assert.True(selfTest.LacksSpace);
+        Assert.True(host.Services.GetRequiredService<ClamAvAvailability>().LastCheck is { IsAvailable: true });
+        Assert.Equal(["before"], _clamd.Scans);
+        Assert.Equal(
+            [AuditEventType.ScanStarted, AuditEventType.ScanFailed],
+            (await _context.LoadAuditsAsync(file.Id)).Select(audit => audit.EventType));
+        FileRecord waiting = (await _context.LoadRecordAsync(file.Id))!;
+        Assert.Equal((FileRecordStatus.PendingScan, 0), (waiting.Status, waiting.ScanAttemptCount));
+    }
+
     // ClamAV gives wrong answers and is repaired, both after the scan of the file. Then its promotion is due.
     private async Task FailOnceAndMakeDueAsync(WebApplicationFactory<Program> host, FileRecord file)
     {
@@ -234,16 +306,26 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
         await dbContext.SaveChangesAsync();
     }
 
-    private WebApplicationFactory<Program> CreateHost(int timeoutSeconds = 2) => factory.WithWebHostBuilder(builder =>
+    private WebApplicationFactory<Program> CreateHost(
+        int timeoutSeconds = 2,
+        FakeDisk? disk = null,
+        bool isWorkerEnabled = true) => factory.WithWebHostBuilder(builder =>
+    {
+        if (disk is not null)
+        {
+            builder.ConfigureTestServices(services => services.AddSingleton<ITemporarySpaceProbe>(disk));
+        }
+
         builder.ConfigureAppConfiguration((_, target) => target.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ClamAV:Port"] = _clamd.Port.ToString(),
             ["ClamAV:TimeoutSeconds"] = timeoutSeconds.ToString(),
-            ["ScannerWorker:Enabled"] = "true",
+            ["ScannerWorker:Enabled"] = isWorkerEnabled ? "true" : "false",
             ["ScannerWorker:InitialRetryDelaySeconds"] = "1",
             ["ScannerWorker:MaximumRetryDelaySeconds"] = "2",
             ["ScannerWorker:PollingIntervalMilliseconds"] = "100"
-        })));
+        }));
+    });
 
     // A file whose scan completed as clean and that only waits for its promotion.
     private async Task<FileRecord> InsertScannedCleanAsync(string content, DateTimeOffset? dueAtUtc)
@@ -279,6 +361,33 @@ public sealed class ScannerSelfTestTests(AuthenticationApiFactory factory) : IAs
         while ((await _context.LoadRecordAsync(fileId))!.Status != status)
         {
             await Task.Delay(50, timeout.Token);
+        }
+    }
+
+    private sealed class FakeDisk : ITemporarySpaceProbe
+    {
+        private volatile bool _isFull;
+        private int _fullReads;
+
+        // The measurement during a scan sees that the disk is full. Afterwards there is enough space again.
+        public string FillDuring(Func<string> answer)
+        {
+            int reads = Volatile.Read(ref _fullReads);
+            _isFull = true;
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref _fullReads) > reads, TimeSpan.FromSeconds(30)));
+            _isFull = false;
+            return answer();
+        }
+
+        public TemporarySpace Read(string directoryPath)
+        {
+            if (!_isFull)
+            {
+                return new TemporarySpace(1L << 50, 1L << 40);
+            }
+
+            Interlocked.Increment(ref _fullReads);
+            return new TemporarySpace(0, 1L << 40);
         }
     }
 }

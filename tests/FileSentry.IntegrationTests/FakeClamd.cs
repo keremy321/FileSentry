@@ -56,11 +56,12 @@ internal sealed class FakeClamd : IAsyncDisposable
         "malware" or "pdf" => "stream: Eicar-Test-Signature FOUND",
         "limits" or "cache" => "stream: Heuristics.Limits.Exceeded.MaxRecursion FOUND",
         "harmless" => "stream: OK",
-        "cab" => "stream: Heuristics.Limits.Exceeded.Cab.UNOFFICIAL FOUND",
-        "chm" => "stream: Heuristics.Limits.Exceeded.Chm.UNOFFICIAL FOUND",
+        "cab" or "container" => "stream: Heuristics.Limits.Exceeded.Cab.UNOFFICIAL FOUND",
+        "chm" or "types" or "page" => "stream: Heuristics.Limits.Exceeded.Chm.UNOFFICIAL FOUND",
         "7z" => "stream: Heuristics.Limits.Exceeded.SevenZip.UNOFFICIAL FOUND",
         "egg" => "stream: Heuristics.Limits.Exceeded.Egg.UNOFFICIAL FOUND",
         "iso" => "stream: Heuristics.Limits.Exceeded.Iso.UNOFFICIAL FOUND",
+        "image" => "stream: Heuristics.Limits.Exceeded.Image.UNOFFICIAL FOUND",
         _ => throw new ArgumentOutOfRangeException(nameof(check), check, "Unknown check.")
     };
 

@@ -3,7 +3,8 @@ using FileSentry.Api.Domain.Scanning;
 namespace FileSentry.Api.Infrastructure.Scanning;
 
 // The only scanner of the application. It treats a ClamAV that did not pass its self-test like one that does not
-// answer, so files wait. ClamAvClient alone would trust every answer.
+// answer, so files wait. ClamAvClient alone would trust every answer. If only the space for the self-test is missing,
+// ClamAV counts as available, because then nothing is known to be wrong with it.
 public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest selfTest) : IClamAvClient
 {
     public async Task<bool> PingAsync(CancellationToken cancellationToken)
@@ -13,7 +14,8 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
         {
             if (await selfTest.GetPassAsync(cancellationToken) is not { } pass)
             {
-                return false;
+                // ClamAV answers, and only the space is missing. FileScanProcessor lets the files wait for it.
+                return selfTest.LacksSpace;
             }
 
             selfTest.ReportAnswered(pass, requested);
@@ -29,7 +31,7 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
     {
         if (await CheckClientAsync(cancellationToken))
         {
-            return await selfTest.GetPassWhileIdleAsync(cancellationToken) is not null;
+            return await selfTest.GetPassWhileIdleAsync(cancellationToken) is not null || selfTest.LacksSpace;
         }
 
         return false;
@@ -39,7 +41,7 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
     {
         if (await selfTest.GetPassAsync(cancellationToken) is not { } pass)
         {
-            return ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable);
+            return CreateUntested();
         }
 
         long requested = selfTest.GetTimestamp();
@@ -68,12 +70,16 @@ public sealed class SelfTestedClamAvClient(ClamAvClient client, ClamAvSelfTest s
             return result;
         }
 
-        // A wrong answer in the self-test is not caused by the file. But if ClamAV stopped answering, this file can be
-        // the cause, so it counts like a connection that is lost during a scan. Otherwise it could be repeated forever.
-        return selfTest.HasFailed
-            ? ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable)
+        // A wrong answer in the self-test is not caused by the file, and there was enough space during its scan. But if ClamAV
+        // stopped answering, this file can be the cause, so it counts like a connection that is lost during a scan. Otherwise
+        // it could be repeated forever.
+        return selfTest.HasFailed || selfTest.LacksSpace
+            ? CreateUntested()
             : ClamAvScanResult.Failed(ScanFailureCode.ScannerUnavailable, isRetryable: true);
     }
+
+    private ClamAvScanResult CreateUntested() =>
+        ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable) with { LackedSpace = selfTest.LacksSpace };
 
     private async Task<bool> CheckClientAsync(CancellationToken cancellationToken)
     {

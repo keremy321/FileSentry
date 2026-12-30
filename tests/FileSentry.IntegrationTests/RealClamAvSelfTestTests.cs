@@ -103,8 +103,7 @@ public sealed class RealClamAvSelfTestTests(
             // The default of ClamAV, as with a Compose file from before v1.2.2.
             ($"sed -i '/^DisableCache /d' {Settings}", "cache"),
             ($"echo 'ScanPDF no' >> {Settings}", "pdf"),
-            ("rm /tmp/signatures/filesentry.*", "cab"),
-            ("rm /tmp/signatures/filesentry.cdb", "iso")
+            ("rm /tmp/signatures/filesentry.*", "cab")
         })
         {
             await StopClamAvAsync();
@@ -124,6 +123,46 @@ public sealed class RealClamAvSelfTestTests(
             Assert.Equal(1, await _context.CountScanAttemptsAsync(eicar.Id));
             Assert.False(selfTest.HasFailed);
         }
+    }
+
+    // Without one of our files, ClamAV skips content without a report. WrongAnswer_StopsAllFiles_UntilATestPasses shows for
+    // each check that no file becomes Clean then.
+    [Fact]
+    public async Task EachMissingFileOfFileSentry_FailsAtLeastOneCheck()
+    {
+        ClamAvClient client = CreateClient();
+        var failed = new Dictionary<string, string>();
+        foreach (string file in new[] { "none", "cdb", "ldb", "ftm", "ndb", "cfg" })
+        {
+            await StopClamAvAsync();
+            await StartClamAvAsync(
+                $"cp /tmp/complete/filesentry.* /tmp/signatures/; rm -f /tmp/signatures/filesentry.{file}");
+            var checks = new List<string>();
+            foreach (ClamAvSelfTestCheck check in ClamAvSelfTestCheck.All)
+            {
+                string? answer = await client.ScanSmallContentAsync(check.Content, default);
+                Assert.NotNull(answer);
+                if (!check.IsExpected(answer))
+                {
+                    Assert.Equal("stream: OK", answer);
+                    checks.Add(check.Name);
+                }
+            }
+
+            failed[file] = string.Join(' ', checks);
+        }
+
+        Assert.Equal(
+            new Dictionary<string, string>
+            {
+                ["none"] = "",
+                ["cdb"] = "container",
+                ["ldb"] = "cab chm 7z egg types page",
+                ["ftm"] = "types image",
+                ["ndb"] = "image",
+                ["cfg"] = "page"
+            },
+            failed);
     }
 
     // Nothing connects to ClamAV while it restarts, and the last test is recent. Only the time that ClamAV needs to start
