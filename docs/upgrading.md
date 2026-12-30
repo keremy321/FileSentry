@@ -327,7 +327,7 @@ form. ClamAV must also have its official signatures, `main` and `daily`: with on
 [Space for the temporary files of ClamAV](deployment.md#space-for-the-temporary-files-of-clamav).
 
 **Versions after v1.2.4 test ClamAV.** With an older Compose file, or with your own ClamAV without `AlertExceedsMax`, `DisableCache`, or one of the five files,
-the API starts, but every file waits and none becomes `Clean`. The same happens with a version of ClamAV other than 1.4, because `filesentry.cfg` has no effect there.
+the API starts, but every file waits and none becomes `Clean`. Only ClamAV 1.4 is supported, and files wait with other versions.
 The log then says what is wrong. The test does not notice every wrong setting. See [ClamAV failed its self-test](deployment.md#clamav-failed-its-self-test)
 and, for your own ClamAV, also [Self-tests in the log of ClamAV](deployment.md#self-tests-in-the-log-of-clamav).
 

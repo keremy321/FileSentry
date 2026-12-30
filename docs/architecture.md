@@ -497,7 +497,7 @@ harmless contents with known answers. No file becomes `Clean` without a passed t
 | `container` | A small CAB file is reported. A field in its header has an unusual value, so only the rule for opened archives knows it | `filesentry.cdb` is missing |
 | `types` | Content is reported that begins like an audio file, a type that ClamAV ignores by default | `filesentry.ftm` is missing |
 | `image` | The kind of image is reported that ClamAV cannot scan completely | `filesentry.ndb` is missing |
-| `page` | Content of a web page is reported that only its original text has | `filesentry.cfg` is missing, or ClamAV has another version than 1.4, for which this file has no effect |
+| `page` | Content of a web page is reported that only its original text has | `filesentry.cfg` is missing, or ClamAV is not version 1.4 |
 
 **When it runs.** The worker tests before it claims a file, before a scan, and before a promotion, unless both of these are true:
 
