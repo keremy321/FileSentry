@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Files;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Scanning;
 using FileSentry.Api.Application.Storage;
@@ -88,6 +89,43 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
             auditEvents.Select(auditEvent => auditEvent.EventType));
         Assert.False(File.Exists(Path.Combine(factory.QuarantineRootPath, record.StorageName)));
         Assert.False(File.Exists(Path.Combine(factory.CleanRootPath, record.StorageName)));
+    }
+
+    // An older version accepted the first one, and it still waited for its scan during the upgrade.
+    [Theory]
+    [InlineData(true, ScanAttemptResult.Clean, FileRecordStatus.ScanFailed)]
+    [InlineData(true, ScanAttemptResult.Infected, FileRecordStatus.Infected)]
+    [InlineData(false, ScanAttemptResult.Clean, FileRecordStatus.Clean)]
+    public async Task ProcessNext_WaitingDocument_IsReleasedOnlyIfItWouldBeAcceptedNow(
+        bool isPrepared,
+        ScanAttemptResult scanResult,
+        FileRecordStatus expected)
+    {
+        byte[] content = TestFileContent.Docx();
+        content[8] = isPrepared ? (byte)14 : content[8];
+        Guid fileRecordId = await CreatePendingFileAsync(content);
+        using ProcessorHarness harness = CreateHarness(new QueueClamAvClient(
+            scanResult == ScanAttemptResult.Clean ? ClamAvScanResult.Clean() : ClamAvScanResult.Infected("Eicar-Signature")));
+
+        Assert.True(await harness.Processor.ProcessNextAsync(default));
+
+        (FileRecord record, List<ScanAttempt> attempts) = await LoadRecordAsync(fileRecordId);
+        Assert.Equal(expected, record.Status);
+        // Another scan would not change it.
+        Assert.Null(record.NextScanAttemptAtUtc);
+        Assert.False(harness.Processor.LeftWork);
+        Assert.Equal(
+            expected == FileRecordStatus.ScanFailed ? ScanFailureCode.ScannerSizeLimit : null,
+            record.LastScanFailureCode);
+        Assert.Equal(
+            expected == FileRecordStatus.ScanFailed ? ScanAttemptResult.Failed : scanResult,
+            Assert.Single(attempts).Result);
+        Assert.Equal(
+            expected == FileRecordStatus.Clean,
+            File.Exists(Path.Combine(factory.CleanRootPath, record.StorageName)));
+        Assert.Equal(
+            expected == FileRecordStatus.ScanFailed,
+            File.Exists(Path.Combine(factory.QuarantineRootPath, record.StorageName)));
     }
 
     [Fact]
@@ -319,6 +357,7 @@ public sealed class ScannerWorkflowTests(AuthenticationApiFactory factory)
             scope.ServiceProvider.GetRequiredService<StorageIdentityGate>(),
             scope.ServiceProvider.GetRequiredService<StorageCapacityGuard>(),
             scope.ServiceProvider.GetRequiredService<AuditEventWriter>(),
+            scope.ServiceProvider.GetRequiredService<FileFormatValidator>(),
             Options.Create(workerOptions ?? CreateWorkerOptions()),
             effectiveTimeProvider,
             NullLogger<FileScanWorkflowService>.Instance);

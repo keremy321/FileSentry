@@ -1,4 +1,5 @@
 using FileSentry.Api.Application.Auditing;
+using FileSentry.Api.Application.Files;
 using FileSentry.Api.Application.Quotas;
 using FileSentry.Api.Application.Storage;
 using FileSentry.Api.Domain.Auditing;
@@ -22,6 +23,7 @@ public sealed class FileScanWorkflowService(
     StorageIdentityGate storageIdentity,
     StorageCapacityGuard capacityGuard,
     AuditEventWriter auditWriter,
+    FileFormatValidator formatValidator,
     IOptions<ScannerWorkerOptions> options,
     TimeProvider timeProvider,
     ILogger<FileScanWorkflowService> logger,
@@ -575,6 +577,12 @@ public sealed class FileScanWorkflowService(
                 return DeferUnreadablePromotion(record, attempt, now, quarantine, clean);
             }
 
+            if (original is not null && !await IsStillAcceptedAsync(original, cancellationToken))
+            {
+                RejectDocument(record, attempt, now);
+                return FinalizationOutcome.Finalized;
+            }
+
             if (original is not null
                 && clean is StoredFileStatus.Missing
                     or StoredFileStatus.UnexpectedSize
@@ -638,6 +646,13 @@ public sealed class FileScanWorkflowService(
             if (verified is null)
             {
                 throw new IOException("The promoted file is not the file that was uploaded.");
+            }
+
+            // Otherwise checked above.
+            if (original is null && !await IsStillAcceptedAsync(verified, cancellationToken))
+            {
+                RejectDocument(record, attempt, now);
+                return FinalizationOutcome.Finalized;
             }
 
             await TryRemoveUnneededTemporaryCopyAsync(
@@ -803,6 +818,21 @@ public sealed class FileScanWorkflowService(
             record.Id,
             record.CorrelationId);
         return FinalizationOutcome.Finalized;
+    }
+
+    // An older version can have accepted a waiting DOCX with weaker rules. The check belongs here and not to the scan,
+    // because the scan can have finished before the upgrade.
+    private async Task<bool> IsStillAcceptedAsync(FileStream content, CancellationToken cancellationToken) =>
+        await formatValidator.ValidateAsync(content, cancellationToken)
+            is not { IsZipContainer: true, IsStructurallyValid: false };
+
+    // Every byte stays where it is, like after other failed scans.
+    private void RejectDocument(FileRecord record, ScanAttempt attempt, DateTimeOffset now)
+    {
+        attempt.Result = ScanAttemptResult.Failed;
+        attempt.FailureCode = ScanFailureCode.ScannerSizeLimit;
+        attempt.IsRetryable = false;
+        ApplyFailure(record, attempt, now);
     }
 
     // True for errors that carry an errno. The promotion's own findings, such as other content under

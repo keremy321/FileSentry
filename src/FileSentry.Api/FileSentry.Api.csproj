@@ -5,12 +5,17 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Exported as service.version if metrics are on. Set it to the version of the next release. -->
-    <Version>1.2.2</Version>
+    <Version>1.2.4</Version>
     <UserSecretsId>9a7ce462-fac6-40f0-88ab-624949421059</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="FileSentry.UnitTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The defaults as they were built, to notice what an operator changed in the file. -->
+    <EmbeddedResource Include="appsettings.json" LogicalName="appsettings.json" />
   </ItemGroup>
 
   <ItemGroup>

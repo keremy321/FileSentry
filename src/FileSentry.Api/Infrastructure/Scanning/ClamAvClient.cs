@@ -9,7 +9,10 @@ using Microsoft.Extensions.Options;
 
 namespace FileSentry.Api.Infrastructure.Scanning;
 
-public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClient
+// The application always has a ScanSpaceGuard. Without one, an answer of ClamAV does not depend on the free space.
+public sealed class ClamAvClient(
+    IOptions<ClamAvOptions> options,
+    ScanSpaceGuard? spaceGuard = null) : IClamAvClient
 {
     private const int MaximumResponseLength = 1024;
     private const int MaximumVersionLength = 256;
@@ -69,10 +72,25 @@ public sealed class ClamAvClient(IOptions<ClamAvOptions> options) : IClamAvClien
         Func<bool> mayUseConnection,
         CancellationToken cancellationToken)
     {
+        using ScanSpaceWatch? spaceWatch = spaceGuard?.Watch();
         ClamAvScanResult result = await ScanCoreAsync(content, mayUseConnection, cancellationToken);
         if (cancellationToken.IsCancellationRequested)
         {
             cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        // Infected stays infected: what ClamAV found is there, also if it did not see everything. Other failures stay as
+        // they are, because too little space can have many effects, such as a lost connection.
+        bool isClean = result.Result == ScanAttemptResult.Clean;
+        if (spaceWatch is not null
+            && (isClean || result is { Result: ScanAttemptResult.Failed, IsRetryable: true, CountsAsAttempt: true })
+            && !spaceWatch.HadEnoughSpace())
+        {
+            // The file itself can be the cause, so this counts as an attempt. Otherwise it could block the others forever.
+            ClamAvScanResult failure = isClean
+                ? ClamAvScanResult.Failed(ScanFailureCode.ScannerError, isRetryable: true)
+                : result;
+            result = failure with { LackedSpace = true };
         }
 
         if (result.Result == ScanAttemptResult.Failed)

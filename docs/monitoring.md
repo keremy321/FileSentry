@@ -189,7 +189,9 @@ Do not restart the API before ClamAV is repaired. `docker compose logs api | gre
    [Storage is not verified](#storage-is-not-verified).
 2. Without one, compare `filesentry_backlog_files` over the last hours. If it falls, a burst of uploads is being worked off. If it
    grows, more files arrive than ClamAV can scan.
-3. If only a few files wait, look for errors in `docker compose logs --tail 100 api`.
+3. If `sum(increase(filesentry_scan_space_shortages_total{filesentry_scan_shortage="waiting"}[15m]))` is above 0, ClamAV has too little disk space for
+   its temporary files. [What to do](deployment.md#health-checks-and-monitoring) is described there under "Too little space for ClamAV".
+4. If only a few files wait, look for errors in `docker compose logs --tail 100 api`.
 
 ### FileSentryBacklogNearLimit
 
@@ -207,7 +209,10 @@ Do not restart the API before ClamAV is repaired. `docker compose logs api | gre
 ### FileSentryBacklogUnknown
 
 **Critical.** For more than 5 minutes, the API could not count the waiting files. Usually PostgreSQL does not answer, and then uploads
-and downloads fail too. The three alerts above cannot fire during that time.
+and downloads fail too. The three alerts above cannot fire during that time. `FileSentryUploadsFail` does not see uploads with the
+service key then: they get `503 DATABASE_UNAVAILABLE`, and only [`http.server.request.duration`](metrics.md#uploads-and-storage-space) shows them.
+The log has an error entry with `ErrorCode=DATABASE_UNAVAILABLE` at most every 10 minutes. Other entries are not limited: each request
+with a service key also gets `Invalid service credential.` during that time, even with the right key.
 
 1. `docker compose ps postgresql` and `docker compose logs --tail 50 postgresql`. A full disk is a common cause.
 2. If PostgreSQL works, look for `The backlog for the metrics could not be read` in the log of the API. It names the error.
@@ -218,9 +223,12 @@ and downloads fail too. The three alerts above cannot fire during that time.
 
 1. `sum by (error_type) (filesentry_scan_attempts_total{filesentry_scan_outcome="failed"})` shows the reasons, and
    `docker compose logs --since 2h api` the single files.
-2. `scanner_unavailable` and `timeout`: ClamAV is overloaded or has too little memory. `storage_error` and `file_missing`: check the disk
+2. For `scanner_error`, `scanner_unavailable`, `timeout`, and other errors of ClamAV, first look at `filesentry_scan_space_shortages_total` with
+   `during_scan`. If it increased too, the disk space for the temporary files of ClamAV was too low during the scan, or could not be measured often enough.
+   [What to do](deployment.md#health-checks-and-monitoring) is described there under "Too little space for ClamAV".
+3. Otherwise, the reason says where to look. `scanner_error`: `docker compose logs clamav`. `scanner_unavailable` and `timeout`: ClamAV is overloaded or has too little memory. `storage_error` and `file_missing`: check the disk
    and the last maintenance report. `scanner_size_limit`: the files themselves exceed a limit of ClamAV, for example because they become larger than 400 MB when they are unpacked, they contain a CAB, CHM, 7z, EGG, or ISO file, or they are PDF files with more than 65,000 objects.
-3. Repair the cause before the files are uploaded again.
+4. Repair the cause before the files are uploaded again.
 
 ### FileSentrySignaturesOld
 

@@ -20,7 +20,8 @@ storage, a durable background scanner, Docker Compose, and GitHub Actions.
   ingestion.
 - Only `.pdf`, `.png`, `.jpg`, `.jpeg`, and `.docx` are accepted. Server-side
   signatures must match the extension, and DOCX must be a valid Word Open XML
-  package rather than an arbitrary ZIP.
+  package rather than an arbitrary ZIP, and pass a check of its structure, see
+  [Architecture](docs/architecture.md#clamav).
 - Internal storage names are generated. Client filenames are sanitized display
   metadata and never become filesystem paths.
 - Files remain outside the web root in temporary, quarantine, or clean storage.
@@ -134,8 +135,8 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm migr
 ```
 
 The API process does not migrate opportunistically. Temp, quarantine, clean,
-PostgreSQL, and ClamAV signature data use separate named volumes. Upload storage is
-mounted only into the API/migration containers, never into ClamAV.
+PostgreSQL, ClamAV signature data, and the temporary files of ClamAV use separate named volumes.
+Upload storage is mounted only into the API/migration containers, never into ClamAV.
 
 ### 4. Stop the stack
 
@@ -163,6 +164,31 @@ Invalid database, JWT, service-authentication, scanner, storage, quota, or rate-
 configuration causes startup to fail clearly. Service authentication is disabled
 by default outside Compose and requires a non-empty GUID, a controlled service
 name, and a key of at least 32 bytes when enabled.
+
+### Mode
+
+Everything in this README describes the mode Full. It is the default, so an installation needs no setting for it.
+
+> **The second mode, Lite, is planned for v1.3.0 and cannot be used yet.** It starts, but it has no route that scans a file. See the
+> [architecture](docs/architecture.md#lite-mode-planned).
+
+The environment variable is `FileSentry__Mode`, with two underscores. A variable with another name, such as `FileSentry_Mode`, has no
+effect. The value must be exactly `Full` or `Lite`. Anything else, such as `lite` or an empty value, stops the start. If the mode is set
+more than once, for example in a file and in the environment, all values must agree.
+
+A setting that belongs only to the other mode stops the start too, also if it is empty. The message names the setting, but not its value.
+
+- Only Full has `ConnectionStrings`, `Jwt`, `Storage`, `StorageQuota`, `StorageCapacity`, `StorageMaintenance`, `ScanBacklog`,
+  `ScannerWorker`, `AuthenticationRateLimit`, `UploadRateLimit`, and `UploadLimits`, and the commands `--migrate`, `--accept-storage`,
+  and `--check-documents`.
+  The Compose file in this repository sets many of them, so it starts only Full.
+- Only Lite has the section `FileSentry:Lite`. It has no settings yet.
+- Both modes accept the other settings, such as `ClamAV` and `ServiceAuthentication`. Lite does not use or check most of them yet, so it
+  also starts with wrong values.
+
+The defaults in the `appsettings.json` of the image do not count. Set single values with environment variables or in an
+`appsettings.Production.json`, and do not replace `appsettings.json`. In a replaced file, every value that differs from the defaults of
+the running version counts, so an older copy can stop Lite after an upgrade.
 
 ## Health checks
 
@@ -221,6 +247,11 @@ administrative capabilities. `/api/v1/auth/me` remains JWT-only. If a request
 contains both a Bearer header and `X-Api-Key`, the Bearer credential is authoritative
 and an invalid JWT cannot fall back to the service key.
 
+The key is checked together with the service ID in PostgreSQL. While that is not possible, every request that needs
+the key gets `503` with `DATABASE_UNAVAILABLE`, whether the key is right or wrong. All requests with a wrong key share
+one check of the database, and its result is used for one second. So they can notice the start and the end of an outage
+a little later. See [File access endpoints](#file-access-endpoints).
+
 The migration service creates a reserved passwordless Identity row for the stable
 service ID. Rotating `FILESENTRY_SERVICE_API_KEY` and recreating the API preserves
 ownership as long as `FILESENTRY_SERVICE_ID` is unchanged. The key is external
@@ -267,8 +298,14 @@ answer. So a file that crashes ClamAV ends as `ScanFailed` after three attempts,
 scanned. Files that already ended as `ScanFailed` are not scanned again. See
 [During a ClamAV outage](docs/deployment.md#during-a-clamav-outage).
 
-FileSentry also tests at least about once per minute with a few samples whether ClamAV finds and reports what it should. Without a passed
-[self-test](docs/architecture.md#self-test-of-clamav), files wait in the same way, and none becomes `Clean`.
+FileSentry also tests with a few samples whether ClamAV finds and reports what it should: before a file is scanned, if the
+last test is not recent, and every 5 minutes without files. Without a passed [self-test](docs/architecture.md#self-test-of-clamav),
+files wait in the same way, and none becomes `Clean`.
+
+With too little disk space for its temporary files, ClamAV can answer `OK` without a complete scan. So the API
+measures this space: with too little, files wait in the same way, and an answer counts only if there was enough
+during the whole scan. See
+[Space for the temporary files of ClamAV](docs/deployment.md#space-for-the-temporary-files-of-clamav).
 
 ### Storage quotas
 
@@ -604,6 +641,10 @@ A non-clean download returns `409` with code `FILE_NOT_CLEAN`. Missing and
 cross-owner IDs return the same `404 FILE_NOT_FOUND` response. Errors use
 `application/problem+json` with a stable `code` extension.
 
+While PostgreSQL does not answer, all these requests, registration, and login return `503` with
+`DATABASE_UNAVAILABLE` and `Retry-After: 30`, and nothing can be downloaded. Uploads with the service key return the same.
+Uploads with a user login return `500` with `UPLOAD_FAILED`, or `503` with `STORAGE_NOT_VERIFIED`.
+
 #### Paging
 
 `GET /api/v1/files` returns every file unless the request has a `limit` or `cursor`
@@ -752,12 +793,13 @@ EICAR test value is assembled inside tests rather than committed as a standalone
 sample.
 
 `scripts/test-stack-failures.sh` breaks a complete stack in a disposable Compose project while files are uploaded,
-scanned, and released: a full disk, PostgreSQL and ClamAV stopped for longer than all retries, a reload of the
+scanned, and released: a full disk, for the storage and for the temporary files of ClamAV,
+PostgreSQL and ClamAV stopped for longer than all retries, a reload of the
 signatures, a full scan backlog, an API that is killed, read-only clean storage, and a collector that is stopped, slow,
 or answers garbage. After each failure it downloads every accepted file and compares the SHA-256, checks that nothing
 else can be downloaded, and requires that storage maintenance reports nothing unexplained and that the metrics showed
 the failure and its end. It starts with a proof that these checks notice a problem. The script needs Bash, Docker,
-curl, jq, and Python 3, and takes about 20 minutes. It accepts the names of single scenarios.
+curl, jq, and Python 3, and takes about 25 minutes. It accepts the names of single scenarios.
 
 ## Continuous integration
 
@@ -770,7 +812,7 @@ workflow uses `pull_request_target` or repository secrets.
 
 | Workflow | What it enforces |
 |---|---|
-| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. The job `Clean install` follows the documented installation on an empty Compose project, with a real scan. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
+| `ci.yml` | Exact SDK from `global.json` (also checked against the Dockerfile), restore, Compose validation, Release build, API image build, the complete Testcontainers suite on the pre-pulled Compose images (an image without an exact tag and digest fails), client pack, and formatting. The job `Clean install` follows the documented installation on an empty Compose project, with a real scan. All of this also runs every week, because the tests check the current signatures of ClamAV. A new type rule of ClamAV can make them fail without a change in this repository. Pull requests then wait until the Compose file is updated. A separate job fails on any vulnerable direct or transitive NuGet package, any audit problem, a non-nuget.org audit source, or a missing solution project. |
 | `security.yml` | Gitleaks over full history including merge diffs (any finding fails, and a scan that covers no commits fails); Trivy configuration scan (any misconfiguration fails, and the Dockerfile must be covered); Trivy API-image scan (fixable HIGH/CRITICAL vulnerabilities or any embedded secret fails, and OS and application dependency coverage is required). Runs weekly as well. |
 | `codeql.yml` | CodeQL C# `security-extended` analysis built with the pinned SDK, on pushes, pull requests, and weekly. |
 | `release-candidate.yml` | A dry run of the container release for pull requests that change the release files: tests of the release scripts, one image build, scan, SBOM, and a publication to a local registry. The owner can also start it by hand to publish a release candidate. |

@@ -39,8 +39,9 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
             FilePath.Of($"{SignatureDirectory}/collision-test.hsb"))
         .WithPortBinding(ClamAvPort, assignRandomHostPort: true)
         .WithCreateParameterModifier(BindPortsToLoopback)
+        // The check of the port in Testcontainers can find a closed download instead of ClamAV. This one needs a real answer.
         .WithWaitStrategy(Wait.ForUnixContainer()
-            .UntilInternalTcpPortIsAvailable(ClamAvPort))
+            .UntilCommandIsCompleted("clamdcheck.sh"))
         .Build();
 
     public string ContainerId => _container.Id;
@@ -58,6 +59,27 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     // The file is a "cvd" after a full download and a "cld" after an incremental update.
     public async Task<string> ReadDailySignatureHeaderAsync() =>
         (await _container.ExecAsync(["sh", "-c", "head -c 100 /var/lib/clamav/daily.c?d"])).Stdout;
+
+    // The rules by which ClamAV recognizes a type, from its installed signatures and from the Compose file.
+    public async Task<(string[][] Official, string[][] Own)> ReadTypeRulesAsync() =>
+        (await ReadOfficialAsync("daily.ftm"), await ReadLinesAsync($"cat {SignatureDirectory}/filesentry.ftm"));
+
+    // The settings that ClamAV sends with its signatures.
+    public Task<string[][]> ReadOfficialSettingsAsync() => ReadOfficialAsync("daily.cfg");
+
+    private Task<string[][]> ReadOfficialAsync(string name) =>
+        ReadLinesAsync($"cd /tmp; sigtool --unpack {SignatureDirectory}/daily.c?d > /dev/null; cat {name}");
+
+    private async Task<string[][]> ReadLinesAsync(string command)
+    {
+        ExecResult result = await _container.ExecAsync(["sh", "-ec", command]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        return result.Stdout
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith('#'))
+            .Select(line => line.Split(':'))
+            .ToArray();
+    }
 
     public Task InitializeAsync() => _container.StartAsync();
 
@@ -84,11 +106,21 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
             .Where(parts => parts.Length == 2 && parts[0].StartsWith("CLAMD_CONF_", StringComparison.Ordinal))
             .ToDictionary(parts => parts[0], parts => parts[1].Trim('"'));
 
-    // The start script is the only block of text in the file. It ends at the first line that is indented less, which
-    // must be its name. Without a name, a command such as "clamscan" would be lost.
+    // The start script is the only block of text in the file. In front of it are the shell and its options, on which every
+    // stop of the script depends. It ends at the first line that is indented less, which must be its name. Without a name,
+    // a command such as "clamscan" would be lost.
     public static string[] ReadEntrypointOfDefaultDeployment()
     {
-        string[] rest = ReadComposeFile().SkipWhile(line => line != "      - |").Skip(1).ToArray();
+        const string item = "      - ";
+        string[] file = ReadComposeFile().ToArray();
+        int scriptIndex = Array.IndexOf(file, item + "|");
+        string[] shell = file[..scriptIndex]
+            .Reverse()
+            .TakeWhile(line => line != "    entrypoint:")
+            .Select(line => line[item.Length..])
+            .Reverse()
+            .ToArray();
+        string[] rest = file[(scriptIndex + 1)..];
         string[] script = rest
             .TakeWhile(line => line.StartsWith("        ", StringComparison.Ordinal))
             .Select(line => line.Trim().Replace("$$", "$", StringComparison.Ordinal))
@@ -96,7 +128,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
 
         Assert.Equal("exec /init \"$@\"", script[^1]);
         Assert.StartsWith("      - clamav ", rest[script.Length], StringComparison.Ordinal);
-        return ["/bin/sh", "-ec", string.Join('\n', script), "clamav"];
+        return [.. shell, string.Join('\n', script), "clamav"];
     }
 
     private static IEnumerable<string> ReadComposeFile() => ReadRepositoryFile("deploy", "docker-compose.yml");

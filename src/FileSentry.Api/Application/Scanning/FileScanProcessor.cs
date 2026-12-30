@@ -17,7 +17,8 @@ public sealed class FileScanProcessor(
     IOptions<ClamAvOptions> clamAvOptions,
     ILogger<FileScanProcessor> logger,
     ScanMetrics? metrics = null,
-    WorkerHealth? health = null)
+    WorkerHealth? health = null,
+    ScanSpaceGuard? spaceGuard = null)
 {
     // True if the last claimed file is not finished: another attempt is planned, its result or its
     // promotion waits, or its infected bytes remain. GetNextDueTimeAsync did not know about it yet.
@@ -39,6 +40,18 @@ public sealed class FileScanProcessor(
         // must not be left out.
         if (!await CanClaimAsync(cancellationToken) || !storageIdentity.IsVerified())
         {
+            return false;
+        }
+
+        if (spaceGuard?.HasSpaceToStart() == false)
+        {
+            // The files keep their status and use up no attempt. The worker looks again after its polling interval.
+            if (await workflow.HasClaimableFileAsync(cancellationToken))
+            {
+                spaceGuard.WarnThatFilesWait();
+                metrics?.RecordSpaceShortage(duringScan: false);
+            }
+
             return false;
         }
 
@@ -93,6 +106,12 @@ public sealed class FileScanProcessor(
                 if (result.CountsAsAttempt)
                 {
                     availability.ReportConnected();
+                }
+
+                if (result.LackedSpace)
+                {
+                    spaceGuard?.WarnAboutScan();
+                    metrics?.RecordSpaceShortage(duringScan: true);
                 }
 
                 if (result is
