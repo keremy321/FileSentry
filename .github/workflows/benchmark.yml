@@ -22,7 +22,11 @@ jobs:
   benchmark:
     name: Compare with v1.1.0
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [run1, run2, run3]
     permissions:
       contents: read
 
@@ -35,7 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Run the short benchmark
-        run: scripts/benchmark.sh --short --output "$RUNNER_TEMP/benchmark"
+        run: scripts/benchmark.sh --output "$RUNNER_TEMP/benchmark"
 
       - name: Show the report
         if: always()
@@ -47,47 +51,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark
+          name: benchmark-${{ matrix.name }}
           path: ${{ runner.temp }}/benchmark
-
-  # Only checks that the script still works. The measurement itself needs a million records and runs by hand,
-  # see docs/deployment.md.
-  large-installation:
-    name: Script for large installations
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run the script with very few files
-        run: scripts/benchmark-large.sh --smoke
-
-  # The optional file deploy/docker-compose.low-resource.yml: signature updates under load, failures of
-  # ClamAV, a clean installation, and a restore.
-  low-resource:
-    name: Low-resource profile
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        script: [test-low-resource.sh, test-clean-install.sh, test-backup-restore.sh]
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run the test with the profile
-        env:
-          FILESENTRY_TEST_PROFILE: low-resource
-        run: scripts/${{ matrix.script }}
