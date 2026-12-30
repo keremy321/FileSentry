@@ -16,7 +16,7 @@ public sealed class ClamAvAvailability(
     public static readonly TimeSpan IdleCheckInterval = TimeSpan.FromSeconds(50);
 
     // ClamAV itself needs longer than this to load its signatures, so files wait little longer than
-    // necessary after it is back. A check is one small connection.
+    // necessary after it is back. A check is one small connection, and sometimes also the self-test.
     public static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromSeconds(15);
 
     // Long enough to store the result of a file and to claim the next one.
@@ -55,9 +55,16 @@ public sealed class ClamAvAvailability(
         }
     }
 
-    public async Task<bool> CheckAsync(CancellationToken cancellationToken)
+    // Before a file is claimed.
+    public async Task<bool> CheckAsync(CancellationToken cancellationToken) =>
+        RecordCheck(await client.PingAsync(cancellationToken));
+
+    // The regular check, which needs fewer self-tests.
+    public async Task<bool> CheckWhileIdleAsync(CancellationToken cancellationToken) =>
+        RecordCheck(await client.PingWhileIdleAsync(cancellationToken));
+
+    private bool RecordCheck(bool isAvailable)
     {
-        bool isAvailable = await client.PingAsync(cancellationToken);
         _failedChecks = isAvailable ? 0 : _failedChecks + 1;
         Record(isAvailable);
         return isAvailable;
@@ -104,13 +111,13 @@ public sealed class ClamAvAvailability(
         if (!isAvailable)
         {
             LogLevel level = warningFilter.GetLevel("clamav-unavailable", LogLevel.Warning, LogLevel.Debug);
-            logger.Log(level, "ClamAV does not answer. Files wait in quarantine until it answers again.");
+            logger.Log(level, "ClamAV does not answer, or it did not pass its self-test. Files wait in quarantine until it works again.");
             _outageWasLogged |= level == LogLevel.Warning;
         }
         else if (_outageWasLogged)
         {
             // Only after a logged warning, so it is limited in the same way.
-            logger.LogInformation("ClamAV answers again. Waiting files are scanned now.");
+            logger.LogInformation("ClamAV works again. Waiting files are scanned now.");
             _outageWasLogged = false;
         }
     }

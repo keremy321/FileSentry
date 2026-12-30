@@ -322,9 +322,14 @@ contains the stricter check of DOCX files and the check of the free disk space. 
 
 If you run your own ClamAV, set the same values there and put these five files from `/var/lib/clamav` of our container into its signature
 directory. Use ClamAV 1.4: `filesentry.cfg` has no effect in other versions, and ClamAV then still searches web pages only in a simplified
-form. ClamAV must also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Choose
-your own `MaxScanSize` a little below 400 MB, and do not tell it to anybody. Also give the API access to the `TemporaryDirectory` of your ClamAV, see
+form. ClamAV must also have its official signatures, `main` and `daily`: with only our files it would start and find no malware. Leave
+`MaxRecursion` at 17, the default of ClamAV. Choose your own `MaxScanSize` a little below 400 MB, and do not tell it to anybody. Also give the API access to the `TemporaryDirectory` of your ClamAV, see
 [Space for the temporary files of ClamAV](deployment.md#space-for-the-temporary-files-of-clamav).
+
+**Versions after v1.2.4 test ClamAV.** With an older Compose file, or with your own ClamAV without `AlertExceedsMax`, `DisableCache`, or one of the five files,
+the API starts, but every file waits and none becomes `Clean`. Only ClamAV 1.4 is supported, and files wait with other versions.
+The log then says what is wrong. The test does not notice every wrong setting. See [ClamAV failed its self-test](deployment.md#clamav-failed-its-self-test)
+and, for your own ClamAV, also [Self-tests in the log of ClamAV](deployment.md#self-tests-in-the-log-of-clamav).
 
 There should be no reason to go back to v1.2.1, v1.2.2, or v1.2.3, because their problems are then back. If you do it anyway, start it with the
 same volumes. An older version does not use `clamav-temp`, and the volume can stay. Before you go back to v1.2.0, run the following commands,

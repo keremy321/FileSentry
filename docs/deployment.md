@@ -232,7 +232,7 @@ curl --fail http://127.0.0.1:8080/health/ready
 | Endpoint | Meaning |
 |---|---|
 | `/health/live` | The process answers. Docker uses it for the container status. Docker does not restart an unhealthy container by itself |
-| `/health/ready` | PostgreSQL and ClamAV answer too. Otherwise the status is `503` |
+| `/health/ready` | PostgreSQL and ClamAV answer too, and ClamAV did not fail its last [self-test](architecture.md#self-test-of-clamav). Otherwise the status is `503`. All requests share one check, which starts at most once per second and ends after 5 seconds |
 
 `Healthy` does not mean that everything is fine. The optional [monitoring with Prometheus](monitoring.md) watches the points
 below and shows an alert with instructions, except for the certificate and the backup. It needs two more containers and
@@ -323,11 +323,12 @@ Docker 28 or newer. The name of each alert is in brackets. Without it, monitor t
 While ClamAV is stopped, restarts, or loads signatures without answering:
 
 - `/health/ready` returns `503`. The API logs `ClamAV does not answer`, at most every 10 minutes, and
-  `ClamAV answers again` afterwards.
+  `ClamAV works again` afterwards.
 - Files keep the status `PendingScan` and stay in quarantine. They use up no scan attempt, however long
   the outage is, and count for the quota and the limit of waiting files. Owners can delete them. Uploads
   are accepted until the limit is reached.
-- Files that were already scanned are still moved to clean storage and can be downloaded.
+- Files that were already scanned, but not yet moved to clean storage, wait too. They are not scanned again. After the outage they can
+  need up to a minute longer than other files.
 - Once ClamAV answers, the API continues by itself, normally within 15 seconds, and every waiting file
   gets its real result. Do not restart the API or upload the files again.
 
@@ -338,6 +339,46 @@ and upload them again.
 If ClamAV does not come back, look at `docker compose ps` and `docker compose logs clamav`. After a crash
 of its daemon, for example with too little memory, the container can keep running as `unhealthy`. Docker
 does not restart it then, so do it yourself with `docker compose restart clamav`.
+
+### ClamAV failed its self-test
+
+The API logs `ClamAV failed its self-test at the check ...`, and `/health/ready` returns `503`. ClamAV answers, but it would call files
+clean that it did not scan completely, or it finds nothing. Each file after a pause leads to a new test. Without uploads, the API tests every 5 minutes, so it
+can take that long until wrong settings show. No file becomes `Clean` until this is repaired. Files wait like during an outage.
+
+**Do not restart the API before ClamAV is repaired.** A restart forgets the failure. Files that were scanned shortly before it could then become `Clean`
+without a new scan. They would also be missing in the time that the log names.
+
+1. The log names the check and what is wrong. The usual cause is a new image with an old Compose file, or an override file or another ClamAV
+   without the settings of FileSentry. Compare the `clamav` service with `deploy/docker-compose.yml` of your version.
+2. Run `docker compose up --detach --force-recreate clamav`. This also writes the signatures of FileSentry again. If the check `malware`
+   failed, look for errors in `docker compose logs clamav` first.
+3. The API logs `ClamAV passed its self-test again`, normally within 15 seconds after ClamAV is ready, and scans the waiting files.
+4. The error also says since when ClamAV has not passed. Files that became `Clean` in that time may not have been scanned completely.
+   [Check files from older versions](upgrading.md#check-files-from-older-versions) shows how to scan stored files again.
+
+`ClamAV did not answer its self-test with a result` is only a warning. It is normal while ClamAV starts or loads signatures.
+
+`ClamAV answers too slowly for the self-test` means that ClamAV works, but two checks in a row took more than 2 seconds. One such warning is harmless,
+because the API tests again. If ClamAV stays that slow, files wait without an end. Give the `clamav` service more processor time: raise its `cpus` limit if you set
+one, or stop other work on the server.
+
+`The self-test of ClamAV does not count` means that ClamAV had too little [space for its temporary files](#space-for-the-temporary-files-of-clamav). Nothing is known to be wrong
+with its settings and signatures. Files wait until there is enough space, and nothing else has to be done.
+
+### Self-tests in the log of ClamAV
+
+Each passed self-test writes 13 lines with `FOUND` to the log of ClamAV. No upload is infected then. The API tests every 5 minutes while it
+is idle, which makes about 3,700 lines per day. Files add more, normally at most 13 lines for each scan and
+each move to clean storage. The limits of the Compose file keep this log at 100 MB. These are the names:
+
+- `Eicar-Test-Signature`
+- `Heuristics.Limits.Exceeded.MaxRecursion`
+- `Heuristics.Limits.Exceeded.` with `Cab`, `Chm`, `SevenZip`, `Egg`, `Iso`, or `Image`, and then `.UNOFFICIAL`
+
+Ignore them if you watch this log, for example with another monitoring program. If you run your own ClamAV with `VirusEvent`, it also runs that command
+for each of these lines. Remove `VirusEvent`, or let the command ignore these names. An upload can cause the same names. The API logs and stores the
+results of all uploads, so use those instead.
 
 ### Metrics
 

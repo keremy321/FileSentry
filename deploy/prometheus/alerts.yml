@@ -45,6 +45,16 @@ groups:
           description: Look at "docker compose ps clamav". Docker does not restart an unhealthy container, so run "docker compose restart clamav".
           runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryclamavunavailable
 
+      - alert: FileSentryClamAvSelfTestFailed
+        # Never 0 because of an outage. A missing value means unknown.
+        expr: min by (job) (filesentry_clamav_self_test) == 0
+        labels:
+          severity: critical
+        annotations:
+          summary: ClamAV gives wrong answers, so no file becomes clean.
+          description: Look at "docker compose logs api | grep 'failed its self-test'". It names the reason and since when.
+          runbook_url: https://github.com/keremy321/FileSentry/blob/main/docs/monitoring.md#filesentryclamavselftestfailed
+
       - alert: FileSentryFilesWaitTooLong
         expr: max by (job) (filesentry_backlog_oldest_age_seconds) > 1800
         for: 5m

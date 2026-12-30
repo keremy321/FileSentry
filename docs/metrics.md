@@ -108,7 +108,8 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
 | `filesentry.scan.time_to_result` | Histogram, `s` | - | 1 | How long do users wait for a result? |
 | `filesentry.promotion.deferrals` | Counter, `{deferral}` | `filesentry.promotion.reason` | 7 | Why do clean files wait? |
 | `filesentry.scan.space.shortages` | Counter, `{shortage}` | `filesentry.scan.shortage` | 2 | Does ClamAV have enough space for its temporary files? |
-| `filesentry.scanner.available` | Gauge, `{state}` | - | 1 | Does ClamAV answer the worker (`1`), or do files wait for it (`0`)? |
+| `filesentry.scanner.available` | Gauge, `{state}` | - | 1 | Does ClamAV work for the worker (`1`), or do files wait for it (`0`)? |
+| `filesentry.clamav.self_test` | Gauge, `{state}` | - | 1 | Did ClamAV pass its self-test (`1`), or did it give a wrong answer (`0`)? |
 | `filesentry.worker.stalled` | Gauge, `{state}` | `filesentry.worker` | 2 | Is a worker stuck (`1`)? |
 | `filesentry.worker.progress.age` | Gauge, `s` | `filesentry.worker` | 2 | When did a worker last make progress? |
 
@@ -155,7 +156,12 @@ Issue [#76](https://github.com/keremy321/FileSentry/issues/76), with the waiting
   check. The worker also checks while it is idle, at least once a minute. The value is missing before the first check, if
   the last check is older than two minutes, or if the scanner is disabled. It is also missing during a single step of more than
   two minutes, for example a very slow scan: ClamAV has then answered nothing for that time, so neither `1` nor `0` would be
-  known. An alert should therefore look for `0` and not for a missing value. A stuck scanner has its own metric.
+  known. An alert should therefore look for `0` and not for a missing value. A stuck scanner has its own metric. The value is also `0`
+  while ClamAV answers but does not pass its [self-test](architecture.md#self-test-of-clamav).
+- `filesentry.clamav.self_test` stays `0` after a wrong answer until a test passes. The value is missing before the first test, while ClamAV
+  does not answer, or if the last pass is older than 10 minutes. The worker tests every 5 minutes while it is idle, so the value stays `1` in between, also
+  if one test gets no answer. Without uploads, it can take up to 5 minutes until wrong settings show. So `0` always means a wrong setting or missing signatures, and never an outage. A test
+  without enough disk space for ClamAV does not change the value. `filesentry.scan.space.shortages` shows that.
 - `filesentry.worker`: `scanner`, `maintenance`. A disabled worker has no series.
 
 ### When a worker is stuck

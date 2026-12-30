@@ -311,10 +311,9 @@ only in part. Compose therefore changes this:
   `429` ends without an error, so the start script checks that the official `main` and `daily` signatures exist. Otherwise the container
   ends, and Docker starts it again. It also ends if it cannot write one of our files, because ClamAV would skip content again without it.
   The API has its own check: if ClamAV answers that it has no daily signatures, the scan worker treats it like a ClamAV that does not
-  answer, and an `OK` is no result. Files then wait without using up an attempt. This is also the only protection for another ClamAV
-  installation, and it has three gaps. Readiness stays `200`. The API cannot see that only the `main` signatures are missing, because ClamAV
-  names just the version of the daily ones. And if ClamAV does not answer the question for its version, or refuses it, an `OK` still counts,
-  and the API only logs a warning.
+  answer, and an `OK` is no result. Files then wait without using up an attempt, and readiness is `503`. The [self-test](#self-test-of-clamav)
+  notices if ClamAV does not use one of our files. One gap remains, also with another ClamAV installation: the API cannot see that only the
+  `main` signatures are missing, because ClamAV names just the version of the daily ones.
 
 **DOCX files.** A DOCX is a ZIP file, and a ZIP file describes every part twice: in front of its data, and in a list at the end. Not all
 programs use the same description, so if they differ, ClamAV can scan something else than what a user opens. `ZipStructure` therefore accepts a
@@ -343,7 +342,8 @@ same check for the stored files, see [Check files from older versions](upgrading
 script text. With 400 MB, a large script took about three times as long, more than the scan timeout.
 
 The number of files in an archive (10,000) and the depth (17) keep the values of ClamAV and are reported too. The API
-cannot see these settings, so another ClamAV needs the same ones and the same signatures. `IncompleteScanTests` reads them from the
+cannot read these settings, so another ClamAV needs the same ones and the same signatures. The [self-test](#self-test-of-clamav)
+notices some wrong settings and missing signatures, but not all. `IncompleteScanTests` reads them from the
 Compose file and checks them with a real ClamAV. The [threat model](threat-model.md) lists what remains.
 
 ### Disk space for ClamAV
@@ -396,7 +396,7 @@ stateDiagram-v2
     Scanning --> Clean
     Scanning --> Infected
     Scanning --> ScanFailed
-    Scanning --> PendingScan: connection failed before any content was sent
+    Scanning --> PendingScan: connection failed before any content was sent, or ClamAV failed its self-test
     ScanFailed --> PendingScan: retryable and attempts remain
     PendingScan --> Deleted
     Scanning --> Deleted
@@ -458,8 +458,8 @@ repeated forever. `ClamAvAvailability` holds what the worker of this process kno
   the next 500 milliseconds. After a failed scan, without this answer, or later, the worker sends `PING` again.
 - **During an outage** the check is repeated after 1, 2, 4, 8, and then every 15 seconds. ClamAV itself
   usually needs longer to load its signatures, so files wait little longer than necessary, and a check is
-  only one small connection. The rest of the worker continues: files that were already scanned are
-  promoted, infected bytes are removed, and stale claims are recovered.
+  only one small connection. The rest of the worker continues: infected bytes are removed, and stale claims are
+  recovered. Files that were already scanned are promoted only if the [self-test](#self-test-of-clamav) still counts.
 - **While idle** the worker checks every 50 seconds and not at every poll. Result and time of the last
   check are kept in memory, so others can read them without a new check. They decide nothing outside the
   worker, and readiness still makes its own check.
@@ -480,6 +480,92 @@ repeated forever. `ClamAvAvailability` holds what the worker of this process kno
 
 With `ConcurrentDatabaseReload no`, ClamAV accepts connections during a signature reload but does not
 answer. That is an outage like any other.
+
+## Self-test of ClamAV
+
+A ClamAV with a wrong setting answers `OK` for files that it scanned only in part. So `ClamAvSelfTest` sends it a few small and
+harmless contents with known answers. No file becomes `Clean` without a passed test. It is a set of samples and no proof that ClamAV is set up correctly.
+
+| Check | Expected answer | Notices |
+|---|---|---|
+| `malware` | The EICAR test text is found | A ClamAV that does not find even this well-known text. Missing daily signatures show in the answer to `VERSION`, not here |
+| `pdf` | The EICAR test text in a compressed part of a PDF file is found | `ScanPDF` is off |
+| `limits` | 20 archives inside each other are reported | `AlertExceedsMax` is off, or `MaxRecursion` is 20 or more |
+| `harmless` | 10 archives inside each other are `OK` | A ClamAV that reports everything |
+| `cache` | The same 10 archives inside 10 more are reported | `DisableCache` is off. ClamAV then skips the part that it knows and does not reach its limit |
+| `cab`, `chm`, `7z`, `egg`, `iso` | The first bytes of such an archive, or a very small one, are reported | `filesentry.ldb` is missing. `iso` fails only if `filesentry.cdb` is missing too |
+| `container` | A small CAB file is reported. A field in its header has an unusual value, so only the rule for opened archives knows it | `filesentry.cdb` is missing |
+| `types` | Content is reported that begins like an audio file, a type that ClamAV ignores by default | `filesentry.ftm` is missing |
+| `image` | The kind of image is reported that ClamAV cannot scan completely | `filesentry.ndb` is missing |
+| `page` | Content of a web page is reported that only its original text has | `filesentry.cfg` is missing, or ClamAV is not version 1.4 |
+
+**When it runs.** The worker tests before it claims a file, before a scan, and before a promotion, unless both of these are true:
+
+- the last pass is at most one minute old;
+- ClamAV answered at most 2 seconds ago. A `PING`, a scan with a version after it, and a passed test count, from the time of the request. ClamAV loads its
+  signatures before it accepts connections. On our server, a start with all signatures took at least 8.5 seconds. A faster computer or fewer signatures make it
+  shorter, so the limit has a wide margin. A restart in between therefore leads to a new test. The same limit applies until the connection of the scan is made, and between two checks of one test.
+
+So small files that follow each other share a test. The first file after a pause of more than 2 seconds needs a new one, and a scan that takes longer than
+2 seconds leads to one before the promotion of its file.
+
+If a file arrives just when the regular `PING` is due, it is claimed first. ClamAV is then tested before anything is sent, and the file is given back if
+the test does not pass.
+
+While no file waits, the worker still sends a `PING` every 50 seconds, but it tests only every 5 minutes. These tests protect no file. They only show wrong
+settings in the log, in readiness, and in the metric, so without uploads that can take up to 5 minutes. The answer to such a `PING` does not count for the
+2 seconds above. At the start, and at the first answered `PING` after an outage, the worker tests at once.
+
+Nothing else starts a test, and any number of callers share one that is running. After a missed test, the worker tries again with the delays of an outage,
+at most 15 seconds.
+
+**States.** They are in memory, so each process has its own, and a new process starts without a pass.
+
+| State | Reached by | Effect |
+|---|---|---|
+| No pass | Start, a lost connection, more than 2 seconds without an answer, or a pass older than one minute | A test must pass first. Until then no file is scanned or promoted, and none stays claimed. A running scan may use a pass of up to 10 minutes |
+| Passed | All checks passed, on a connection that was not lost in between | Files are scanned and can become `Clean` |
+| Not answered | A check had no result: no answer, an error, two checks in a row that took more than 2 seconds, or no end after 30 seconds. Also if ClamAV answers, but names no daily signatures. Normal while ClamAV starts or loads signatures | Like an outage. A warning in the log. Readiness `503`, but after an earlier pass from the last 10 minutes only if the next test is not answered either. Missing daily signatures show at once. The worker repeats the test after about a second. If it was a test before a promotion, that can take up to 50 seconds |
+| Failed | A check had a wrong result | Like an outage, and also an error in the log and the metric `filesentry.clamav.self_test` = `0`. Only a passed test ends this state |
+| Too little space | Before a test, less than 512 MiB or 20,000 files were free for the [temporary files of ClamAV](#disk-space-for-clamav), or during it less than the margin of a scan | Files wait, as they do without this test. The log and the metric `filesentry.scan.space.shortages` name the space. Readiness and the metric of the self-test do not change because of it |
+
+**Disk space.** ClamAV can also give a wrong answer in the self-test if it cannot write its temporary files. So the test uses the same measurement as a
+scan: it does not start with too little space, and one measurement runs from its first to its last request. If the space was too low at any time, the test
+says nothing, also after a wrong or a missing answer. It is no pass, and no failure either. A failure from before stays. When the space is back, the next look of
+the worker tests again. A scan measures for itself. A test that is not needed measures nothing.
+
+**What stops a file from becoming `Clean`:**
+
+- No pass before the scan: the file is not claimed, or the claim is given back. It stays in quarantine and uses up no attempt.
+- A test failed or was not answered during the scan, or the connection was lost: the result `OK` does not count, even if ClamAV has passed again by then.
+- After the scan, ClamAV names another version than in the test. It can have loaded new signatures, or be another ClamAV. The test is then repeated
+  before the result counts. If it does not answer the question for its version, that shows nothing about the scan, and the pass from before the scan counts.
+  But this is no answer for the 2 seconds above.
+- When the result is stored, the worker looks at the test again, also for a file that was scanned long ago and waited for its promotion. Without a pass
+  the promotion waits. This test ends before the row of the file is locked, so a ClamAV that hangs does not hold up a deletion. If a test failed since the scan began, the file is scanned again. If its original cannot be read, it waits. If the size of
+  the file in quarantine changed, which FileSentry itself never does, it waits until the API restarts. If an interrupted
+  promotion has already removed the original, the file ends as `ScanFailed` and must be uploaded again.
+
+If the last test had a wrong result, the attempt does not count, because the file is not the cause. If ClamAV only stopped answering after its `OK`, the attempt
+counts, because the file can be the cause. Malware that ClamAV found is recorded in every state.
+
+**Limits of the self-test:**
+
+- It checks only what the table lists. In tests with a real ClamAV it did not notice these: `ScanOLE2 no`, `ScanHTML no`, `ScanPE no`, `HeuristicAlerts no`,
+  `MaxFiles 0`, a slightly higher `MaxRecursion` such as 18, `MaxFileSize 25M`, and a missing `main.cvd`. The same is true for all other settings and signatures, among them
+  `PCREMaxFileSize`, `MaxHTMLNormalize`, `MaxScanSize`, and the signature for PDF files with many objects. One check for each of our files shows that ClamAV uses the file, not that every line in it is right. So another ClamAV needs all settings of the Compose file.
+- Content that exceeds a size limit takes several seconds. Only `IncompleteScanTests` checks these limits in CI, with the settings of the Compose file.
+- A ClamAV that starts in less than 2 seconds, for example with very few signatures, could be restarted without a new test before the next file.
+- A ClamAV that is very slow never passes, although every answer is right, and files wait without an end. This happened with about 12% of a processor
+  core. The log then says `ClamAV answers too slowly for the self-test`. ClamAV needs more processor time.
+- `ClamAV:Host` must be exactly one ClamAV. If several share the name, the test can reach another one than the scan.
+- After a restart of the API, it does not know of an earlier failure. A file that was scanned before and waits for its promotion then needs only a new pass.
+  So repair ClamAV before you restart the API.
+
+**Cost.** One test sends 44 KB in 14 scans. On our server, 20 tests in a row took 0.6 seconds each in the median and at most 0.7 seconds. `RealClamAvSelfTestTests`
+fails if the median is above one second. A single file after a pause of more than 2 seconds waits for a test: the time from its insert until `Clean` rose
+from 257 to 710 ms (median of 8). Ten files of 10 MiB led to 7 tests and took 3.5% longer (one run). Both were measured before the last four checks, which add about
+0.1 seconds to a test.
 
 ## Ingestion and storage coordination
 

@@ -206,7 +206,8 @@ promotions_wait() {
 # to $work_dir/watcher.
 watch_storage() { watch_process api dotnet "$@"; }
 
-# Usage: watch_process <service> <name of the process> <pattern> <command>. The same for another process.
+# Usage: watch_process <service> <name of the process> <pattern> <command> [condition]. The same for another process. The
+# condition is a command that must succeed too.
 watch_process() {
   local keeper container
   keeper="$("${compose[@]}" ps --quiet keeper)"
@@ -219,7 +220,7 @@ watch_process() {
         read -r name < "$directory/comm" && [ "$name" = '"$2"' ] && process="${directory#/proc/}"
       done 2> /dev/null
       echo "watching process ${process:?}"
-      until set -- /storage/'"$3"' && [ -e "$1" ]; do :; done
+      until set -- /storage/'"$3"' && [ -e "$1" ] && '"${5:-:}"'; do :; done
       kill -STOP "$process"
       '"$4" > "$work_dir/watcher" 2>&1 &
   watcher_pid=$!
@@ -611,14 +612,36 @@ run_full_disk_scans() {
   remount scan nr_inodes=500000
   check_everything
 
+  # The first temporary file after a pause belongs to the self-test, which comes before the claim of the file.
+  log "Filling the disk during the self-test of ClamAV."
+  since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+  # shellcheck disable=SC2016
+  watch_process clamav clamd 'scan/*-scantemp.*' '
+    dd if=/dev/zero of=/storage/scan/ballast bs=1M 2>&1 | grep "No space left"
+    kill -CONT "$process"'
+  send small
+  wait_for_watcher 'No space left'
+  wait_for_metric 30 "$(scan_shortages waiting) >= 1"
+  is_logged api "$since" 'The self-test of ClamAV does not count' || fail "The disk did not get full during the self-test."
+  ! is_logged api "$since" 'ClamAV failed its self-test' || fail "The full disk looks like a wrong ClamAV."
+  api_is_ready || fail "The full disk for ClamAV stopped the API."
+  check_waiting_files
+  has_attempts '= 0' || fail "The full disk used a scan attempt."
+  empty scan
+  wait_for 120 "Files still wait for a result." nothing_waits
+  has_attempts '= 1' || fail "The file was not scanned once."
+  check_everything
+
   # The web page is a part of a DOCX, and ClamAV has already unpacked it when it writes the first file for it.
   for kind in pdf page; do
     log "Filling the disk while ClamAV scans: $kind."
     since="$(date --utc +%Y-%m-%dT%H:%M:%S.%NZ)"
+    # The API tests ClamAV before the scan, with contents of at most 39 KB. The disk must get full only during the scan of the
+    # upload, which is larger.
     # shellcheck disable=SC2016
     watch_process clamav clamd "scan/*-scantemp.*$([[ "$kind" == pdf ]] || echo /html-tmp.\*)" '
       dd if=/dev/zero of=/storage/scan/ballast bs=1M 2>&1 | grep "No space left"
-      kill -CONT "$process"'
+      kill -CONT "$process"' 'find /storage/scan -maxdepth 1 -name "clamav-*.tmp" -size +60k | grep -q .'
     send "$kind"
     id="$(cut --fields=4 "$uploads" | tail --lines=1)"
     wait_for_watcher 'No space left'

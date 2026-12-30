@@ -442,7 +442,9 @@ builder.Services.AddSingleton<StorageCapacityGuard>();
 builder.Services.AddSingleton<UnchargedStorageMeasurement>();
 builder.Services.AddSingleton<ScanBacklogGuard>();
 builder.Services.AddSingleton<ScanSpaceGuard>();
-builder.Services.AddSingleton<IClamAvClient, ClamAvClient>();
+builder.Services.AddSingleton<ClamAvClient>();
+builder.Services.AddSingleton<ClamAvSelfTest>();
+builder.Services.AddSingleton<IClamAvClient, SelfTestedClamAvClient>();
 builder.Services.AddSingleton<ClamAvAvailability>();
 builder.Services.AddSingleton<ScanWakeUpSignal>();
 builder.Services.AddSingleton<WorkerHealth>();
@@ -471,7 +473,6 @@ builder.Services.AddScoped<StorageMaintenanceRunner>();
 builder.Services.AddSingleton<StorageMaintenanceMetrics>();
 builder.Services.AddSingleton<StorageMaintenanceState>();
 builder.Services.AddSingleton<FileSentryMeter>();
-builder.Services.AddSingleton<ClamAvClient>();
 builder.Services.AddSingleton<SignatureMonitor>();
 if (exportsMetrics)
 {
@@ -483,6 +484,7 @@ if (exportsMetrics)
     builder.Services.AddScoped<UploadMeasurement>();
     builder.Services.AddSingleton<UploadMetrics>();
     builder.Services.AddSingleton<ScanMetrics>();
+    builder.Services.AddSingleton<ClamAvSelfTestMetrics>();
     builder.Services.AddSingleton<StorageSpaceSampler>();
     builder.Services.AddHostedService(services => services.GetRequiredService<StorageSpaceSampler>());
 }
@@ -495,11 +497,13 @@ builder.Services.AddHostedService<FileScannerBackgroundService>();
 builder.Services.AddHostedService<StorageMaintenanceBackgroundService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<SignatureMonitor>());
 
+builder.Services.AddSingleton<SharedReadiness>();
 builder.Services
     .AddHealthChecks()
-    .AddCheck("self", () => HealthCheckResult.Healthy(), ["live", "ready"])
-    .AddDbContextCheck<FileSentryDbContext>("postgresql", tags: ["ready"])
-    .AddCheck<ClamAvHealthCheck>("clamav", tags: ["ready"]);
+    .AddCheck("self", () => HealthCheckResult.Healthy(), ["live", SharedReadiness.Tag])
+    .AddDbContextCheck<FileSentryDbContext>("postgresql", tags: [SharedReadiness.Tag])
+    .AddCheck<ClamAvHealthCheck>("clamav", tags: [SharedReadiness.Tag])
+    .AddCheck<ClamAvSelfTestHealthCheck>("clamav-self-test", tags: [SharedReadiness.Tag]);
 
 var app = builder.Build();
 var trustedProxies = new TrustedProxyOptions(app.Configuration);
@@ -519,6 +523,8 @@ _ = app.Services.GetRequiredService<IOptions<StorageMaintenanceOptions>>().Value
 _ = app.Services.GetRequiredService<IOptions<ScannerWorkerOptions>>().Value;
 _ = app.Services.GetRequiredService<IOptions<TelemetryOptions>>().Value;
 _ = app.Services.GetRequiredService<StoragePathProvider>();
+// FileScanWorkflowService would work without it, but not check ClamAV before a file becomes Clean.
+_ = app.Services.GetRequiredService<ClamAvSelfTest>();
 
 if (args.Contains(DatabaseMigrationRunner.CommandArgument, StringComparer.Ordinal))
 {
@@ -558,6 +564,7 @@ if (exportsMetrics)
     // Nothing else needs them before the first scan, so they are created here.
     _ = app.Services.GetRequiredService<SampledMetrics>();
     _ = app.Services.GetRequiredService<ScanMetrics>();
+    _ = app.Services.GetRequiredService<ClamAvSelfTestMetrics>();
 }
 
 if (app.Environment.IsDevelopment())
@@ -611,10 +618,16 @@ app.MapHealthChecks("/health/live", new HealthCheckOptions
 {
     Predicate = registration => registration.Tags.Contains("live")
 }).AllowAnonymous();
-app.MapHealthChecks("/health/ready", new HealthCheckOptions
-{
-    Predicate = registration => registration.Tags.Contains("ready")
-}).AllowAnonymous();
+// Like MapHealthChecks, but with the shared result.
+app.Map(
+        "/health/ready",
+        ((IEndpointRouteBuilder)app).CreateApplicationBuilder()
+            .UseMiddleware<HealthCheckMiddleware>(
+                Options.Create(new HealthCheckOptions()),
+                app.Services.GetRequiredService<SharedReadiness>())
+            .Build())
+    .WithDisplayName("Health checks")
+    .AllowAnonymous();
 
 app.Run();
 

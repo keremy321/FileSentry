@@ -18,7 +18,8 @@ public sealed class FileScanProcessor(
     ILogger<FileScanProcessor> logger,
     ScanMetrics? metrics = null,
     WorkerHealth? health = null,
-    ScanSpaceGuard? spaceGuard = null)
+    ScanSpaceGuard? spaceGuard = null,
+    ClamAvSelfTest? selfTest = null)
 {
     // True if the last claimed file is not finished: another attempt is planned, its result or its
     // promotion waits, or its infected bytes remain. GetNextDueTimeAsync did not know about it yet.
@@ -43,13 +44,14 @@ public sealed class FileScanProcessor(
             return false;
         }
 
-        if (spaceGuard?.HasSpaceToStart() == false)
+        // The self-test may just have found out the same, also if the space was too low only for a moment. The check above
+        // repeats it at every look, so this is never an old result.
+        if (selfTest?.LacksSpace == true || spaceGuard?.HasSpaceToStart() == false)
         {
             // The files keep their status and use up no attempt. The worker looks again after its polling interval.
             if (await workflow.HasClaimableFileAsync(cancellationToken))
             {
-                spaceGuard.WarnThatFilesWait();
-                metrics?.RecordSpaceShortage(duringScan: false);
+                ReportThatFilesWaitForSpace();
             }
 
             return false;
@@ -108,7 +110,7 @@ public sealed class FileScanProcessor(
                     availability.ReportConnected();
                 }
 
-                if (result.LackedSpace)
+                if (result is { LackedSpace: true, CountsAsAttempt: true })
                 {
                     spaceGuard?.WarnAboutScan();
                     metrics?.RecordSpaceShortage(duringScan: true);
@@ -165,7 +167,16 @@ public sealed class FileScanProcessor(
 
         if (result is { Result: ScanAttemptResult.Failed, CountsAsAttempt: false })
         {
-            availability.ReportConnectionFailed();
+            if (result.LackedSpace)
+            {
+                // The space got too low only after the checks above.
+                ReportThatFilesWaitForSpace();
+            }
+            else
+            {
+                availability.ReportConnectionFailed();
+            }
+
             await workflow.ReleaseClaimAsync(job, result.FailureCode);
             return false;
         }
@@ -174,6 +185,12 @@ public sealed class FileScanProcessor(
         LeftWork = !await workflow.CompleteAndFinalizeAsync(job, result, cancellationToken)
             || workflow.FinalizedFileNeedsWork;
         return true;
+    }
+
+    private void ReportThatFilesWaitForSpace()
+    {
+        spaceGuard?.WarnThatFilesWait();
+        metrics?.RecordSpaceShortage(duringScan: false);
     }
 
     // ClamAV must have answered directly before a file is claimed: to a check, or after the scan of the
@@ -186,14 +203,15 @@ public sealed class FileScanProcessor(
             return true;
         }
 
-        if (availability.NextCheckIn > TimeSpan.Zero
-            && (availability.LastCheck is not { IsAvailable: true }
-                || !await workflow.HasClaimableFileAsync(cancellationToken)))
+        if (availability.NextCheckIn == TimeSpan.Zero)
         {
-            return false;
+            // If a file waits, the scan still tests ClamAV before it sends anything.
+            return await availability.CheckWhileIdleAsync(cancellationToken);
         }
 
-        return await availability.CheckAsync(cancellationToken);
+        return availability.LastCheck is { IsAvailable: true }
+            && await workflow.HasClaimableFileAsync(cancellationToken)
+            && await availability.CheckAsync(cancellationToken);
     }
 
     // An unreadable or unsafe file is retried within the bounded scan attempts, because the cause

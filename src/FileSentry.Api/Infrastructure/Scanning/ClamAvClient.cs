@@ -27,14 +27,18 @@ public sealed class ClamAvClient(
     private static readonly byte[] PingCommand = Encoding.ASCII.GetBytes("zPING\0");
 
     // True if ClamAV answers and does not say that it has no signatures.
-    public async Task<bool> PingAsync(CancellationToken cancellationToken)
+    public async Task<bool> PingAsync(CancellationToken cancellationToken) =>
+        await CheckAsync(cancellationToken) is { Answers: true, ReportsMissingSignatures: false };
+
+    // The version is only requested if ClamAV answers.
+    public async Task<(bool Answers, bool ReportsMissingSignatures)> CheckAsync(CancellationToken cancellationToken)
     {
         string? response = await TrySendCommandAsync(
             PingCommand,
             MaximumPingLength,
             cancellationToken);
-        return string.Equals(response, "PONG", StringComparison.Ordinal)
-            && !ReportsMissingSignatures(await GetVersionAsync(cancellationToken));
+        bool answers = string.Equals(response, "PONG", StringComparison.Ordinal);
+        return (answers, answers && ReportsMissingSignatures(await GetVersionAsync(cancellationToken)));
     }
 
     // The answer to VERSION as ClamAV sent it, or null if no complete one arrives in time. It is not
@@ -42,12 +46,34 @@ public sealed class ClamAvClient(
     public Task<string?> GetVersionAsync(CancellationToken cancellationToken) =>
         TrySendCommandAsync(VersionCommand, MaximumVersionLength, cancellationToken);
 
+    // For the self-test: the answer as ClamAV sent it, or null if no complete one arrives in time. The content must
+    // fit into one chunk.
+    public Task<string?> ScanSmallContentAsync(byte[] content, CancellationToken cancellationToken)
+    {
+        byte[] length = new byte[sizeof(uint)];
+        BinaryPrimitives.WriteUInt32BigEndian(length, (uint)content.Length);
+        return TrySendCommandAsync(
+            [.. InStreamCommand, .. length, .. content, .. new byte[sizeof(uint)]],
+            MaximumResponseLength,
+            cancellationToken);
+    }
+
+    // True if ClamAV scanned the content and gave a verdict, and false for an error.
+    public static bool IsVerdict(string? answer) =>
+        ParseResponse(answer) is { Result: not ScanAttemptResult.Failed }
+            or { FailureCode: ScanFailureCode.ScannerSizeLimit };
+
+    public Task<ClamAvScanResult> ScanAsync(Stream content, CancellationToken cancellationToken) =>
+        ScanAsync(content, () => true, cancellationToken);
+
+    // Asks once after the connection was made. If the answer is false, ClamAV gets no content and was not reached.
     public async Task<ClamAvScanResult> ScanAsync(
         Stream content,
+        Func<bool> mayUseConnection,
         CancellationToken cancellationToken)
     {
         using ScanSpaceWatch? spaceWatch = spaceGuard?.Watch();
-        ClamAvScanResult result = await ScanCoreAsync(content, cancellationToken);
+        ClamAvScanResult result = await ScanCoreAsync(content, mayUseConnection, cancellationToken);
         if (cancellationToken.IsCancellationRequested)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -91,7 +117,7 @@ public sealed class ClamAvClient(
     }
 
     // Without its daily signatures ClamAV answers only "ClamAV 1.4.7", and also calls malware harmless.
-    private static bool ReportsMissingSignatures(string? version)
+    public static bool ReportsMissingSignatures(string? version)
     {
         string[] parts = version?.Split('/') ?? [];
         return parts.Length != 0
@@ -103,6 +129,7 @@ public sealed class ClamAvClient(
 
     private async Task<ClamAvScanResult> ScanCoreAsync(
         Stream content,
+        Func<bool> mayUseConnection,
         CancellationToken cancellationToken)
     {
         ClamAvOptions configuredOptions = options.Value;
@@ -130,6 +157,11 @@ public sealed class ClamAvClient(
                 configuredOptions.Host,
                 configuredOptions.Port,
                 linkedSource.Token);
+            if (!mayUseConnection())
+            {
+                return ClamAvScanResult.NotReached(ScanFailureCode.ScannerUnavailable);
+            }
+
             await using NetworkStream networkStream = tcpClient.GetStream();
             await networkStream.WriteAsync(InStreamCommand, linkedSource.Token);
 

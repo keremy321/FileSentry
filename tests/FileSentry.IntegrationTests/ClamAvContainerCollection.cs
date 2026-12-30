@@ -100,7 +100,7 @@ public sealed class ClamAvContainerFixture : IAsyncLifetime
     }
 
     // The tests of the limits are about the settings that are delivered, so they come from that file.
-    private static Dictionary<string, string> ReadLimitsOfDefaultDeployment() =>
+    public static Dictionary<string, string> ReadLimitsOfDefaultDeployment() =>
         ReadComposeFile()
             .Select(line => line.Split(':', 2, StringSplitOptions.TrimEntries))
             .Where(parts => parts.Length == 2 && parts[0].StartsWith("CLAMD_CONF_", StringComparison.Ordinal))
