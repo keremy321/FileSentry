@@ -339,6 +339,42 @@ releases a file, because an older version can have accepted a file that still wa
 `ScannerSizeLimit`, without a retry. An error of the disk is not an answer: the release then waits. The command `--check-documents` uses the
 same check for the stored files, see [Check files from older versions](upgrading.md#check-files-from-older-versions). It only reads.
 
+**Signature updates with less memory.** With the optional file `deploy/docker-compose.low-resource.yml`, one script
+replaces the two processes of the image that update and scan. ClamAV never has two sets of signatures in memory:
+neither `freshclam`, nor `clamscan`, nor a second ClamAV tests the new set while the old ClamAV runs.
+
+- The start script of the default deployment runs first and unchanged, and passes the script on to `/init` of the
+  image as a command. So the check for the official signatures, our own signatures, and all settings are the same, and
+  are not repeated in the file. Every ClamAV process gets its own `MaxScanSize`.
+- An update copies all files, also our own rules. The script takes the checksums of all files called `filesentry.*`
+  right after the start script has written them, and every set must match them before ClamAV starts with it. So a rule
+  file that is added later is checked too, without a change of the script. The names of its own files begin with `update.`.
+- `/var/lib/clamav` always has the current set, as in the default deployment. An update works with a copy in
+  `update.next`, because `freshclam` changes some files in place. `freshclam` also ends without an error when a
+  server allows no download, so its report must confirm `main` and `daily`. Its file `freshclam.dat`, which remembers
+  such a server, is kept in every case.
+- ClamAV opens its port as soon as it has loaded any signatures, before anyone could test them. So it listens only on
+  a local socket, and port 3310 belongs to `nc`, which starts after the test and ends before the next stop. While the
+  port is closed, the API [waits](#waiting-for-clamav). `nc` accepts connections more slowly than ClamAV: from 3
+  at the same instant, some wait a second, and of 8, a few get no answer. The API scans one file at a time, but every
+  request to `/health/ready` also opens a connection, and it needs no login. In a test with very many of them, single
+  scans lost an attempt. That never means "clean", but a file that loses all attempts becomes `ScanFailed`. So
+  `/health/ready` must not be reachable from outside, as the [checklist](deployment.md#checklist) says.
+- Before the test, the versions are written to `update.failed`, and the file is removed after the update. So a set
+  that stops the whole container is not tried again either.
+- After the test, one rename from `update.next` to `update.tested` makes the new set valid. Then its files
+  replace the current ones one by one. The directory stays complete until all are in place and flushed to the disk, so
+  a start after a stop repeats this. Before the rename, the old set is valid, and a start removes the rest.
+  `SignatureUpdateTests` stops the script before every single step, and lets every single step fail, also with broken
+  new signatures. If the default deployment has updated the set in the meantime, `update.tested` is ignored.
+- ClamAV uses the same [volume for temporary files](#disk-space-for-clamav) as in the default deployment, so the API
+  watches the right disk. Before every start of ClamAV, also during an update, the script deletes what the stopped one
+  left there, with the same lock: never while another container uses the volume, for example for `clamscan`.
+- A scan that is still running 30 seconds after the update wants to stop ClamAV loses its connection. The API never
+  counts this as `Clean`: the scan is a failed attempt and is repeated.
+- If the old set does not pass the test either, the container ends. It never runs a ClamAV that did not find the test
+  text.
+
 `MaxScriptNormalize` (20 MB) is not raised on purpose. ClamAV still scans a larger script, but not with the signatures for simplified
 script text. With 400 MB, a large script took about three times as long, more than the scan timeout.
 
@@ -383,7 +419,7 @@ or a wait, has therefore passed the check. The exception is a result that v1.2.3
 [upgrade guide](upgrading.md#check-files-from-older-versions) covers it.
 
 The start script of the container deletes what a crash left in the volume: only files with the two kinds of names that ClamAV uses, and only when the
-service starts, not for a command such as `clamscan`. Every container holds a shared lock on the directory until it ends, also one with `clamscan`. A start
+service starts, not for a command such as `clamscan`. (The optional file for less memory does it in its own script.) Every container holds a shared lock on the directory until it ends, also one with `clamscan`. A start
 deletes files only if it gets the exclusive lock, so never while another container uses them. The API does not watch such a command. So the script itself checks ten
 times per second, and stops `clamscan` as soon as less than 1 GiB or 20,000 inodes are free, or if it cannot create, write, and delete a small file.
 
@@ -479,7 +515,8 @@ repeated forever. `ClamAvAvailability` holds what the worker of this process kno
   scanning or giving back the same claim twice.
 
 With `ConcurrentDatabaseReload no`, ClamAV accepts connections during a signature reload but does not
-answer. That is an outage like any other.
+answer. That is an outage like any other. During an update with the low-resource file, connections are refused
+instead. The running scan ends first, so it does not lose its attempt.
 
 ## Ingestion and storage coordination
 

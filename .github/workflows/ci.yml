@@ -154,7 +154,7 @@ jobs:
           persist-credentials: false
 
       - name: Lint shell scripts
-        run: shellcheck --external-sources --source-path=scripts scripts/*.sh scripts/lib/*.sh
+        run: shellcheck --external-sources --source-path=scripts scripts/*.sh scripts/lib/*.sh tests/FileSentry.IntegrationTests/*.sh
 
       - name: Test a clean installation
         run: scripts/test-clean-install.sh

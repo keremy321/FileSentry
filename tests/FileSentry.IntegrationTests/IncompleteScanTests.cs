@@ -712,15 +712,18 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
             ? string.Join('\n', wrong)
             : "The rules or settings of the Compose file may need an update, or a scan failed. Run this test locally for details.");
 
-    private static void AssertNotCompleted(ClamAvScanResult result)
+    internal static void AssertNotCompleted(ClamAvScanResult result)
     {
         Assert.True(result.Result == ScanAttemptResult.Failed, result.ToString());
         Assert.Equal(ScanFailureCode.ScannerSizeLimit, result.FailureCode);
         Assert.False(result.IsRetryable);
     }
 
+    private Task<ClamAvScanResult> ScanAsync(string format, int fillerMiB, byte[] content) =>
+        ScanUploadAsync(CreateUpload(format, fillerMiB, content));
+
     // Puts the filler and then the content into one unpacked part of a valid file.
-    private async Task<ClamAvScanResult> ScanAsync(string format, int fillerMiB, byte[] content)
+    internal static byte[] CreateUpload(string format, int fillerMiB, byte[] content)
     {
         using var file = new MemoryStream();
         switch (format)
@@ -770,7 +773,7 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
                 break;
         }
 
-        return await ScanUploadAsync(file.ToArray());
+        return file.ToArray();
     }
 
     private async Task<ClamAvScanResult> ScanUploadAsync(byte[] content)
@@ -808,7 +811,7 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
         }
     }
 
-    private static byte[] CreateZip(params (string Name, byte[] Content)[] files)
+    internal static byte[] CreateZip(params (string Name, byte[] Content)[] files)
     {
         using var output = new MemoryStream();
         WriteZip(output, CompressionLevel.NoCompression, files);
@@ -895,7 +898,7 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
     }
 
     // Every file is in a folder of its own, compressed in independent blocks of 32 KiB.
-    private static byte[] CreateCabinet(params (string Name, int FillerMiB, byte[] Content)[] files)
+    internal static byte[] CreateCabinet(params (string Name, int FillerMiB, byte[] Content)[] files)
     {
         using var folders = new MemoryStream();
         using var entries = new MemoryStream();
@@ -975,7 +978,7 @@ public sealed class IncompleteScanTests(ClamAvContainerFixture fixture)
     }
 
     // Never as one string, so that this file is not detected itself.
-    private static byte[] AssembleEicarBytes() => Encoding.ASCII.GetBytes(string.Concat(
+    internal static byte[] AssembleEicarBytes() => Encoding.ASCII.GetBytes(string.Concat(
         "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
         "EICAR-STANDARD-ANTIVIRUS-TEST-FILE",
         "!$H+H*"));

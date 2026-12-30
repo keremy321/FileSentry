@@ -1,19 +1,218 @@
-# Optional, for servers with less memory. Lowers the highest memory use of all containers from about
-# 2,100 MiB to 1,800 MiB. Add this file after docker-compose.yml. docs/deployment.md, "Servers with less
-# memory", says what becomes slower and what the server still needs.
+# Optional, for servers with less memory. ClamAV normally needs twice its memory for a short time when new
+# signatures arrive. With this file it never does, but files wait while it changes the signatures, normally once a
+# day and for less than a minute. Add this file after docker-compose.yml. docs/deployment.md, "Servers with less
+# memory", says what the server still needs.
 services:
   clamav:
     environment:
-      # Normally ClamAV keeps the old signatures in memory while it loads new ones, and scans with them.
-      # Now it removes them first, so files wait during that time.
+      # Only for "clamdscan --reload" by hand: ClamAV then removes the old signatures before it loads them again.
       CLAMD_CONF_ConcurrentDatabaseReload: "no"
-      # ClamAV first waits until its unused threads have ended. The default is 30 seconds.
+      # It first waits until its unused threads have ended. The default is 30 seconds.
       CLAMD_CONF_IdleTimeout: "5"
-    # After a failed load, ClamAV has no signatures. It then answers every scan with an error, also after the
-    # next update, and reports this version number. The check ends the container, and Docker starts it again.
+      # Otherwise ClamAV itself would load changed signatures, without the test below.
+      CLAMD_CONF_SelfCheck: "0"
+    # The start script of docker-compose.yml runs first and unchanged. Its last step, the script of the image, then
+    # runs this command instead of ClamAV and freshclam. It gets new signatures into a second directory while ClamAV
+    # scans, stops ClamAV, and starts it with them.
+    # /var/lib/clamav always has a complete set for the default deployment, so this file can be removed at any time.
+    command:
+      - sh
+      - -euc
+      - |
+        current=/var/lib/clamav
+        next=$$current/update.next     # a new set. Worthless after a stop
+        tested=$$current/update.tested # the same directory after its test. Replaces the current set
+        failed=$$current/update.failed # the versions that did not pass the test
+        temporary=$$current/update.tmp
+        # Our own rules, which the start script has just written. Every set must have the same ones. Only they are called
+        # "filesentry", so a rule file that is added there later is checked too.
+        rules="$$(cd "$$current" && sha256sum filesentry.*)"
+
+        # The shell ignores "-e" in a function that is called with "if" or "||". So in the functions, a command that must
+        # not fail needs its own "|| return".
+        end() { echo "ClamAV ends: $$1" >&2; exit 1; }
+
+        # Waits for a process, and ends the container if ClamAV or its port stops in the meantime.
+        wait_for() {
+          while kill -0 "$$1" 2> /dev/null; do
+            kill -0 "$$clamd" && kill -0 "$$port" || end 'one of its processes stopped.'
+            sleep 2
+          done
+        }
+
+        # The official signatures in a directory, for example "main 63", "daily 28223", and "bytecode 339".
+        versions() {
+          for name in main daily bytecode; do
+            for file in "$$1/$$name".c[vl]d; do
+              [ ! -s "$$file" ] || echo "$$name $$(head -c 100 "$$file" | cut -d : -f 3)"
+            done
+          done
+        }
+
+        has_official_signatures() {
+          for name in main daily; do versions "$$1" | grep -q "^$$name [0-9][0-9]*$$" || return 1; done
+        }
+
+        # The highest one, because after a stop there can be two files with different extensions.
+        daily_version() { versions "$$1" | sed -n 's/^daily //p' | sort -n | tail -n 1; }
+
+        scan() { timeout 60 clamdscan --config-file=/tmp/clamd.conf --stream --no-summary -; }
+
+        # Deletes what a stopped ClamAV has left in the volume for its temporary files. The start script does this only
+        # without a command. It has opened the volume as number 9 and locked it, also for this script. While another
+        # container uses it, for example for "clamscan", nothing is deleted. The failed attempt then ends our lock too.
+        clean_up() {
+          if flock -n 9; then
+            find /var/lib/clamav-temp -mindepth 1 -maxdepth 1 '(' -name 'clamav-*.tmp' -o -name '*-scantemp.*' ')' -exec rm -rf '{}' +
+          fi
+          flock -s 9 || true
+        }
+
+        # Starts ClamAV with the set in a directory and tests it. The API cannot reach this ClamAV yet.
+        start() {
+          has_official_signatures "$$1" || return 1
+          (cd "$$1" && echo "$$rules" | sha256sum -c -s) || { echo "A rule file of FileSentry is missing or changed in $$1." >&2; return 1; }
+          # With an old link, the test would be about another set.
+          ln -sfn "$$1" /tmp/signatures && [ "$$(readlink /tmp/signatures)" = "$$1" ] || return 1
+          # The limit has the same range as in docker-compose.yml, and is different after every start too.
+          random="$$(od -An -N3 -tu4 /dev/urandom)" || return 1
+          sed -e '/^TCPSocket /d' -e '/^MaxScanSize /d' /etc/clamav/clamd.conf > /tmp/clamd.conf || return 1
+          printf '%s\n' "MaxScanSize $$((400 * 1024 * 1024 - 1 - random % (1024 * 1024)))" \
+            'DatabaseDirectory /tmp/signatures' >> /tmp/clamd.conf || return 1
+          rm -f /tmp/clamd.sock || return 1
+          clean_up
+          clamd --foreground --config-file=/tmp/clamd.conf &
+          clamd=$$!
+          deadline=$$(($$(date +%s) + CLAMD_STARTUP_TIMEOUT))
+          until [ -S /tmp/clamd.sock ]; do
+            kill -0 "$$clamd" 2> /dev/null && [ "$$(date +%s)" -lt "$$deadline" ] || return 1
+            sleep 0.5
+          done
+          # The EICAR test text, in parts, so that no virus scanner reports this file.
+          printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE' '!$$H+H*' \
+            | scan | grep -q ' FOUND$$' || return 1
+          echo harmless | scan | grep -q ': OK$$'
+        }
+
+        # ClamAV opens its port as soon as it has loaded any signatures. So it gets none, and nc passes the
+        # connections on after the test, with one process for each.
+        connection='nc local:/tmp/clamd.sock'
+        open_port() { nc -lk -p 3310 -e $$connection & port=$$!; }
+
+        # Running scans may end first. After 30 seconds the API has given them up.
+        stop() {
+          kill -9 "$$port"
+          deadline=$$(($$(date +%s) + 30))
+          while pgrep -xf "$$connection" > /dev/null && [ "$$(date +%s)" -lt "$$deadline" ]; do sleep 0.2; done
+          kill -9 "$$clamd"
+          pkill -9 -xf "$$connection" || true
+          wait "$$port" "$$clamd" 2> /dev/null || true
+        }
+
+        # Replaces one file at once, so there is always a complete old or new one.
+        replace() { sync "$$temporary" && mv "$$temporary" "$$current/$$1"; }
+
+        # Replaces the current set. The tested one stays complete until the end, so a later start can repeat this.
+        use_tested() {
+          for file in "$$tested"/*.c[vl]d; do
+            name="$${file##*/}"
+            ln -f "$$file" "$$temporary" && replace "$$name" || return 1
+            case "$$name" in # the same signatures can have two names
+              *.cvd) rm -f "$$current/$${name%.cvd}.cld" ;;
+              *) rm -f "$$current/$${name%.cld}.cvd" ;;
+            esac || return 1
+          done
+          ln -sfn "$$current" /tmp/signatures || return 1 # for a reload by hand
+          sync -f "$$current" && mv "$$tested" "$$next" && rm -rf "$$next" "$$temporary"
+        }
+
+        update() {
+          # Copies, because freshclam also changes files in place, and the current set must stay as it is.
+          install -d -o clamav -g clamav "$$next" || return
+          for file in "$$current"/*; do
+            [ ! -f "$$file" ] || cp -p "$$file" "$$next/" || return
+          done
+          # The test of freshclam would load a second set into memory while ClamAV still runs.
+          sed -e '/^TestDatabases /d' -e '/^NotifyClamd /d' -e '$$ a\TestDatabases no' \
+            /etc/clamav/freshclam.conf > /tmp/freshclam.conf || return
+          rm -f /tmp/freshclam.log || return
+          freshclam --stdout --config-file=/tmp/freshclam.conf --datadir="$$next" 2>&1 | tee /tmp/freshclam.log &
+          wait_for "$$!"
+          # This file remembers how long a server wants no more downloads, so it is kept in every case.
+          if [ -s "$$next/freshclam.dat" ]; then
+            cp -p "$$next/freshclam.dat" "$$temporary" && replace freshclam.dat || return
+          fi
+          # freshclam can end without an error although it got nothing, or only one of them.
+          for name in main daily; do
+            grep -Eq "(^| )$$name\.c[vl]d (updated|database is up-to-date) " /tmp/freshclam.log || return
+          done
+          new="$$(versions "$$next")"
+          if [ "$$new" = "$$(versions "$$current")" ]; then return; fi
+          if [ "$$new" = "$$(cat "$$failed" 2> /dev/null)" ]; then
+            echo 'The new signatures did not pass their test before. ClamAV waits for newer ones.'
+            return
+          fi
+
+          # Before the test, so that signatures that stop the whole container are not tried again either.
+          echo "$$new" > "$$failed" && sync -f "$$current" || return
+          since="$$(date +%s)"
+          stop
+          if start "$$next"; then
+            open_port
+            echo "ClamAV uses new signatures:" $$new
+            mv "$$next" "$$tested" && sync -f "$$current" && use_tested && rm -f "$$failed" \
+              || end 'the new signatures cannot be stored.'
+          else
+            echo "These new signatures did not pass their test, so ClamAV starts with the old ones again:" $$new >&2
+            { kill -9 "$$clamd" && wait "$$clamd"; } 2> /dev/null || true
+            rm -rf "$$next" # first, because the disk could be full
+            start "$$current" || end 'the old signatures do not pass the test either.'
+            open_port
+          fi
+          echo "There were no scans for $$(($$(date +%s) - since)) seconds."
+        }
+
+        trap 'exit 0' TERM
+        checks="$${FRESHCLAM_CHECKS:-1}"
+        case "$$checks" in
+          [1-9] | [1-4][0-9] | 50) ;;
+          *) end 'FRESHCLAM_CHECKS must be a number from 1 to 50.' ;;
+        esac
+        rm -rf "$$next" "$$temporary" "$$current"/tmp.*
+        if [ -d "$$tested" ]; then
+          # Without this file, the default deployment can have updated the current set in the meantime. A tested set
+          # always has both official files, so another one is damaged. If only the current set is damaged, it is replaced.
+          if ! has_official_signatures "$$tested" \
+            || { has_official_signatures "$$current" \
+              && [ "$$(daily_version "$$tested")" -lt "$$(daily_version "$$current")" ]; }; then
+            rm -f "$$failed"
+            mv "$$tested" "$$next"
+            rm -rf "$$next"
+          else
+            use_tested || end 'the new signatures cannot be stored.'
+          fi
+        fi
+        start "$$current" || end 'its signatures do not pass the test. The lines above give the reason.'
+        open_port
+        while true; do
+          update || echo 'The update of the signatures failed. ClamAV keeps the ones it has.' >&2
+          rm -rf "$$next"
+          sleep "$$((86400 / checks))" &
+          wait_for "$$!"
+          # With updates without a pause, the servers of ClamAV would block this one. 143 is a normal "kill".
+          wait "$$!" || [ "$$?" = 143 ] || {
+            echo 'The pause failed. ClamAV scans, but gets no new signatures until it is restarted.' >&2
+            wait_for "$$clamd"
+            end 'one of its processes stopped.'
+          }
+        done
+      - clamav
+    # After a failed reload by hand, ClamAV has no signatures. It then answers every scan with an error, and reports
+    # this version number. The check ends the container, and Docker starts it again.
     healthcheck:
       test:
         - CMD-SHELL
         - clamdcheck.sh && case "$$(echo VERSION | nc -w 5 localhost 3310)" in */4294967295/*) kill 1; exit 1 ;; esac
       interval: 10s
+      retries: 9 # an update needs up to a minute
       start_period: 10m # the first start downloads the signatures

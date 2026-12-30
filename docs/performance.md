@@ -414,38 +414,43 @@ Issue #89 asked whether the complete stack can stay below 2 GiB without weaker p
 `deploy/docker-compose.low-resource.yml`. The [deployment guide](deployment.md#servers-with-less-memory) describes what
 becomes worse.
 
-**The peak is not only the reload.** Before new signatures are used, `freshclam` loads them into its own memory to test
-them, while ClamAV still has the old ones. So the measurement must include real updates. `scripts/test-low-resource.sh`
-does this with uploads during the whole time, among them documents that become 100 MB when ClamAV unpacks them:
+**The peak of the default deployment is not only the reload.** Before new signatures are used, `freshclam` loads them
+into its own memory to test them, while ClamAV still has the old ones. With the profile, ClamAV stops first, and the
+new ClamAV is tested before the API can reach it. `scripts/test-low-resource.sh` measures real updates with uploads
+during the whole time, among them documents that become 100 MB when ClamAV unpacks them:
 
-| Highest memory of all containers (MiB) | Default, 3 rounds | Profile, 6 rounds |
+| | Default, 3 rounds | Profile, 2 rounds |
 |---|---|---|
-| Reload | 2,058 to 2,093 | 1,119 to 1,148 |
-| Daily update | 2,080 to 2,101 | 1,756 to 1,792 |
-| Complete update | 2,086 to 2,100 | 1,766 to 1,785 |
-| Time from the start until the signatures are in use | 11 to 21 s | 13 to 32 s |
-| Longest time from an upload to its result | 21 s | 47 s |
+| Highest memory of all containers, reload by hand (MiB) | 2,058 to 2,093 | 1,121 and 1,163 |
+| Highest memory of all containers, daily update (MiB) | 2,080 to 2,101 | 1,146 and 1,163 |
+| Highest memory of all containers, complete update (MiB) | 2,086 to 2,100 | 1,155 and 1,167 |
+| Highest memory of ClamAV alone (MiB) | not recorded | 964 to 971 |
+| The same with the file cache (MiB) | not recorded | 1,007 to 1,209 |
+| Longest time without an answer of ClamAV, update | not recorded | 7.7 to 9.4 s |
+| Longest time without an answer of ClamAV, reload by hand | not recorded | 16.5 and 17.8 s |
+| Time from the start until the signatures are in use | 11 to 21 s | 12 to 18 s |
+| Longest time from an upload to its result | 21 s | 44 s |
 
 These are GitHub machines: [the default](https://github.com/keremy321/FileSentry/actions/runs/51754209487) and
-the profile in [four](https://github.com/keremy321/FileSentry/actions/runs/51759125132),
-[one](https://github.com/keremy321/FileSentry/actions/runs/51759128376), and
-[one more round](https://github.com/keremy321/FileSentry/actions/runs/51762346536). In the first run, the job with the profile
-failed: it had no `IdleTimeout` yet, and the script had a mistake that is corrected. Memory is measured as
-[in the benchmark](#how-it-is-measured), so the file cache is not included. All files were scanned at the first attempt.
-These values are from before v1.2.2. Since then the documents in this test need about twice as long to scan, so the longest time to a
-result can be higher. The memory of ClamAV did not change with v1.2.3: 950 MiB after the start and at most 981 MiB during the scans of a
-comparison, with the settings of v1.2.2 and of v1.2.3.
+[the profile](https://github.com/keremy321/FileSentry/actions/runs/52725000014). Memory is measured as [in the
+benchmark](#how-it-is-measured), so the file cache is not included, except in the row that says so. All files were
+scanned at the first attempt.
 
-- "Reload" loads the same signatures again. "Daily update" downloads, tests, and loads the daily file. "Complete
-  update" does it with all files.
-- With the profile, the highest point is the test by `freshclam`, not the reload. This test stays, because it
-  protects against broken signatures.
-- The goal has a margin of about 250 MiB. ClamAV needs more memory when the number of signatures grows, so the weekly test
-  fails when the stack reaches 2 GiB.
+The values of the default are from before v1.2.2, and the ones of the profile have the rules of v1.2.4. Since v1.2.2 the
+documents in this test need about twice as long to scan, so the longest time to a result can also be higher with the
+default. The memory of ClamAV did not change with v1.2.3: 950 MiB after the start and at most 981 MiB during the scans
+of a comparison, with the settings of v1.2.2 and of v1.2.3.
+
+- "Daily update" downloads and loads the daily file. "Complete update" does it with all files. A reload by hand is
+  `clamdscan --reload`.
+- A file can wait longer than ClamAV is away, because the API asks a ClamAV that does not answer only every 15 seconds
+  after a while.
+- The test fails if ClamAV needs more than 1,050 MiB, if it does not answer for more than 60 seconds, or if the stack
+  reaches 2 GiB. ClamAV needs more memory when the number of signatures grows.
 - Real daily updates often download only the changes. The test uses the complete daily file, because the ClamAV
-  servers allow only few downloads. ClamAV tests and loads the same signatures in both cases.
-- On the slower machine [above](#results), before `IdleTimeout` was added, the peak was 1,804 MiB. The time until the signatures were in
-  use was up to 84 seconds, and a file waited up to 4 minutes for its result. The machine also did other work. These logs are not published.
+  servers allow only few downloads. ClamAV loads the same signatures in both cases. The memory that `freshclam` needs
+  to apply the changes was not measured.
+- Until v1.2.4 the profile still tested new signatures with `freshclam`, and the stack needed up to 1,792 MiB.
 
 Each memory setting alone, one full run of the benchmark
 [on GitHub machines](https://github.com/keremy321/FileSentry/actions/runs/51749281700), the same version on both sides:
@@ -458,18 +463,22 @@ Each memory setting alone, one full run of the benchmark
 | PostgreSQL with 32 MB `shared_buffers`, 60 connections, 2 MB `work_mem` | 5 to 7 MiB less, below 1% of the stack | Left out. Fewer connections could also reject requests |
 | Memory limits | Not needed for the goal. ClamAV grows with every signature update, so a limit becomes too low one day | Left out |
 
-All four settings together had a peak of 1,112 MiB during a reload, so the others add nothing to the first one.
+All four settings together had a peak of 1,112 MiB during a reload, so the others add nothing to the first one. An
+update does not use this setting any more. It only matters for a reload by hand.
 
-The profile also sets ClamAV `IdleTimeout 5` instead of 30. It saves no memory. Without a second copy of the signatures, ClamAV waits before a
-reload until its unused threads have ended. The setting shortened a reload under load from 38 to 39 seconds to 13 to 21 seconds.
+The profile also sets ClamAV `IdleTimeout 5` instead of 30, for a reload by hand too. ClamAV first waits until its unused
+threads have ended. [Without this setting](https://github.com/keremy321/FileSentry/actions/runs/52167701076), it did not
+answer for 41 seconds.
 
 **When something goes wrong,** no file is released. The same script checks this:
 
 - ClamAV is stopped for lack of memory: files wait. After ClamAV is started again, they are scanned, and an infected file
   is still found.
-- ClamAV cannot load new signatures: it then has none, answers every scan with an error, and does not recover with the next
-  update. The health check of the profile notices this within about 10 seconds and ends the container, and Docker starts it again.
+- ClamAV cannot load signatures after a reload by hand: it then has none, and answers every scan with an error. The
+  health check of the profile notices this within about 10 seconds and ends the container, and Docker starts it again.
   ClamAV does not start with broken signatures, so files wait. After the repair they are scanned.
+
+`SignatureUpdateTests` checks updates that go wrong: ClamAV then continues with the old signatures.
 
 A smaller base image for the API would save download size, but no memory. It has no shell, and the backup and
 restore commands need one. So this is only an idea for later.
@@ -492,8 +501,9 @@ So read the whole report, also the rows without a budget, and compare several ru
 a small difference.
 
 - The numbers are only valid for comparisons on one machine. Never compare two reports from different machines.
-- Loading an update is measured with `clamdscan --reload`. A real update also tests the new signatures in a separate
-  process before that, which needs memory too. The test of the [low-resource profile](#low-resource-profile) measures this.
+- Loading an update is measured with `clamdscan --reload`. In the default deployment, a real update also tests the new
+  signatures in a separate process before that, which needs memory too. `scripts/test-low-resource.sh --default`
+  [measures this](#low-resource-profile).
 - Random files are the simplest case for ClamAV. Large documents and archives with much content need more time.
 - There are only a few thousand files, and the database is almost empty. `scripts/benchmark-large.sh` measures
   [large installations](deployment.md#large-installations).

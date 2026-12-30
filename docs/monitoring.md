@@ -228,7 +228,7 @@ with a service key also gets `Invalid service credential.` during that time, eve
 malware. Without the daily signatures, files wait.
 
 1. `docker compose exec clamav freshclam --version` prints the version and the date.
-2. Look for errors in `docker compose logs clamav | grep -i -E 'error|warning|update'`. ClamAV needs outgoing internet access. Its
+2. Look for errors in `docker compose logs clamav | grep -i -E 'error|warning|update|signatures|ClamAV ends|no scans'`. ClamAV needs outgoing internet access. Its
    servers also block addresses that download too often.
 3. `docker compose restart clamav` tries it again.
 
