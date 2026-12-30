@@ -78,6 +78,7 @@ public sealed class ModeStartTests(PublishedApi api) : IClassFixture<PublishedAp
     [InlineData("--migrate")]
     [InlineData("--migrate=true")]
     [InlineData("--accept-storage " + Value)]
+    [InlineData("--check-documents")]
     public Task Lite_WithACommandOfFull_DoesNotStart(string arguments) => AssertStopsAsync(
         "belongs only to the mode Full", new() { ["FileSentry__Mode"] = "Lite" }, arguments);
 
@@ -133,6 +134,8 @@ public sealed class ModeStartTests(PublishedApi api) : IClassFixture<PublishedAp
             ["ASPNETCORE_ENVIRONMENT"] = "Development",
             ["ASPNETCORE_HTTPS_PORT"] = "443",
             ["ClamAV__Host"] = "127.0.0.1",
+            // Nothing scans yet, so nothing measures this directory either.
+            ["ClamAV__TemporaryDirectory"] = "/does-not-exist",
             ["ClamAV__Port"] = ((IPEndPoint)clamAv.LocalEndpoint).Port.ToString(),
             ["ServiceAuthentication__Enabled"] = "true",
             ["ServiceAuthentication__ServiceId"] = Guid.NewGuid().ToString(),
@@ -143,7 +146,7 @@ public sealed class ModeStartTests(PublishedApi api) : IClassFixture<PublishedAp
         using var client = new HttpClient(handler) { BaseAddress = GetAddress(run) };
 
         string[] paths = [.. ClamAvContainerFixture.ReadRepositoryFile(
-                "tests", "FileSentry.IntegrationTests", "Baselines", "v1.2.1", "routes.txt")
+                "tests", "FileSentry.IntegrationTests", "Baselines", "v1.2.4", "routes.txt")
             .Where(line => line.Contains(" /"))
             .Select(line => line.Split(' ')[1].Replace("{fileId:guid}", Guid.NewGuid().ToString()))
             .Append("/openapi/v1.json")

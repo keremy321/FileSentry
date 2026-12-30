@@ -6,6 +6,7 @@ ClamAV:Port (Int32) = 3310
 ClamAV:ScanTimeoutSeconds (Int32) = 30
 ClamAV:SignatureWarningDays (Int32) = 7
 ClamAV:StreamChunkSizeBytes (Int32) = 65536
+ClamAV:TemporaryDirectory (String) = empty
 ClamAV:TimeoutSeconds (Int32) = 5
 Jwt:AccessTokenLifetimeMinutes (Int32) = 15
 Jwt:Audience (String) = FileSentry.Client

@@ -179,7 +179,8 @@ more than once, for example in a file and in the environment, all values must ag
 A setting that belongs only to the other mode stops the start too, also if it is empty. The message names the setting, but not its value.
 
 - Only Full has `ConnectionStrings`, `Jwt`, `Storage`, `StorageQuota`, `StorageCapacity`, `StorageMaintenance`, `ScanBacklog`,
-  `ScannerWorker`, `AuthenticationRateLimit`, `UploadRateLimit`, and `UploadLimits`, and the commands `--migrate` and `--accept-storage`.
+  `ScannerWorker`, `AuthenticationRateLimit`, `UploadRateLimit`, and `UploadLimits`, and the commands `--migrate`, `--accept-storage`,
+  and `--check-documents`.
   The Compose file in this repository sets many of them, so it starts only Full.
 - Only Lite has the section `FileSentry:Lite`. It has no settings yet.
 - Both modes accept the other settings, such as `ClamAV` and `ServiceAuthentication`. Lite does not use or check most of them yet, so it

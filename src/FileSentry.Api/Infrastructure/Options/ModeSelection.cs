@@ -36,8 +36,12 @@ public static class ModeSelection
     // As WebApplication.CreateBuilder reads them.
     private static readonly string[] VariablePrefixes = ["ASPNETCORE_", "DOTNET_"];
 
-    private static readonly string[] FullCommands =
-        [DatabaseMigrationRunner.CommandArgument, StorageAcceptCommand.CommandArgument];
+    internal static readonly string[] FullCommands =
+    [
+        DatabaseMigrationRunner.CommandArgument,
+        StorageAcceptCommand.CommandArgument,
+        DocumentCheckCommand.CommandArgument
+    ];
 
     public static FileSentryMode Choose(IConfigurationRoot configuration, string[] args, IDictionary environment)
     {

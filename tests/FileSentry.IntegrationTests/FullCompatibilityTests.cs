@@ -25,9 +25,9 @@ using Microsoft.Extensions.Options;
 
 namespace FileSentry.IntegrationTests;
 
-// Compares Full with v1.2.1. The files in Baselines/v1.2.1 were created by running this class with the
-// source code of the tag v1.2.1, and it passes there without a change. A failure lists the different lines.
-// Change a baseline only if the owner wants Full to differ from v1.2.1, and then only these lines.
+// Compares Full with v1.2.4, the last release before the modes. The files in Baselines/v1.2.4 were created by
+// running this class with the source code of the tag v1.2.4, and it passes there without a change. A failure lists
+// the different lines. Change a baseline only if the owner wants Full to differ, and then only these lines.
 [Collection(AuthenticationApiCollection.Name)]
 public sealed partial class FullCompatibilityTests(AuthenticationApiFactory factory)
 {
@@ -35,7 +35,7 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
     private const string Password = "Baseline-Password-1!";
 
     [Fact]
-    public async Task Routes_AreTheSameAsInV121()
+    public async Task Routes_AreTheSameAsBefore()
     {
         IServiceProvider services = factory.Services;
         var lines = new List<string>();
@@ -65,13 +65,13 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
         long? bodyLimit = services.GetRequiredService<IOptions<KestrelServerOptions>>().Value.Limits.MaxRequestBodySize;
         lines.Add($"request size limit by default: {bodyLimit?.ToString(CultureInfo.InvariantCulture) ?? "none"}");
 
-        AssertSameAsV121("routes.txt", lines.Order(StringComparer.Ordinal));
+        AssertUnchanged("routes.txt", lines.Order(StringComparer.Ordinal));
     }
 
     // The names, types, and defaults of all settings, as an installation without any own setting gets them.
     // StartupValidationTests and JwtStartupTests cover the values that are refused.
     [Fact]
-    public void Settings_AreTheSameAsInV121()
+    public void Settings_AreTheSameAsBefore()
     {
         IConfigurationRoot defaults = new ConfigurationBuilder()
             .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"))
@@ -101,11 +101,11 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
             }
         }
 
-        AssertSameAsV121("settings.txt", lines.Order(StringComparer.Ordinal));
+        AssertUnchanged("settings.txt", lines.Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public async Task Answers_AreTheSameAsInV121()
+    public async Task Answers_AreTheSameAsBefore()
     {
         string email = $"baseline-{Guid.NewGuid():N}@example.test";
         string wrongKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
@@ -197,7 +197,7 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
         await SendAsync("user", HttpMethod.Delete, $"/api/v1/files/{fileId}");
         await SendAsync("user", HttpMethod.Get, "/api/v1/files/usage");
 
-        AssertSameAsV121("answers.txt", lines);
+        AssertUnchanged("answers.txt", lines);
 
         async Task<string> SendAsync(string caller, HttpMethod method, string path, HttpContent? content = null)
         {
@@ -306,16 +306,16 @@ public sealed partial class FullCompatibilityTests(AuthenticationApiFactory fact
             .Select(item => item.GetType().Name)
             .DefaultIfEmpty("none"));
 
-    private static void AssertSameAsV121(string file, IEnumerable<string> actualLines)
+    private static void AssertUnchanged(string file, IEnumerable<string> actualLines)
     {
         string[] expected = [.. ClamAvContainerFixture.ReadRepositoryFile(
-            "tests", "FileSentry.IntegrationTests", "Baselines", "v1.2.1", file)];
+            "tests", "FileSentry.IntegrationTests", "Baselines", "v1.2.4", file)];
         string[] actual = [.. actualLines];
         if (!expected.SequenceEqual(actual, StringComparer.Ordinal))
         {
             Assert.Fail($"""
-                Full differs from v1.2.1 in {file}.
-                Only in v1.2.1:
+                Full differs from v1.2.4 in {file}.
+                Only in v1.2.4:
                 {string.Join('\n', expected.Except(actual))}
                 Only now:
                 {string.Join('\n', actual.Except(expected))}

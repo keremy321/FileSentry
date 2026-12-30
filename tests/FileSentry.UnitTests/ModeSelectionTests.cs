@@ -45,6 +45,7 @@ public sealed class ModeSelectionTests
         typeof(FileScanProcessor),
         typeof(StoragePathProvider),
         typeof(JwtTokenService),
+        typeof(SharedDatabaseCheck),
         typeof(ServiceIdentityProvisioner),
         typeof(UnchargedStorageMeasurement),
         typeof(WorkerHealth),
@@ -179,6 +180,15 @@ public sealed class ModeSelectionTests
         Assert.Empty(ModeSelection.FullSections.Intersect(SharedSections, StringComparer.OrdinalIgnoreCase));
     }
 
+    // Otherwise Lite would ignore a new command and start normally.
+    [Fact]
+    public void EveryCommandIsAssignedToAMode() => Assert.Equal(
+        typeof(ModeSelection).Assembly.GetTypes()
+            .Select(type => type.GetField("CommandArgument")?.GetRawConstantValue())
+            .OfType<string>()
+            .Order(),
+        ModeSelection.FullCommands.Order());
+
     [Fact]
     public void DefaultsFile_CountsOnlyWhereTheOperatorChangedIt()
     {
@@ -238,6 +248,8 @@ public sealed class ModeSelectionTests
             .Distinct()];
         Assert.Contains(typeof(Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService), types);
         Assert.DoesNotContain(types, IsOnlyForFull);
+        // The client also works without the guard, but then a lack of space for the files of ClamAV is not noticed.
+        Assert.Equal(types.Contains(typeof(ClamAvClient)), types.Contains(typeof(ScanSpaceGuard)));
 
         static bool IsOnlyForFull(Type type)
         {
@@ -364,6 +376,7 @@ public sealed class ModeSelectionTests
     [Theory]
     [InlineData("--migrate")]
     [InlineData("--accept-storage")]
+    [InlineData("--check-documents")]
     public void CommandsOfFull_StopLite(string command)
     {
         foreach (string arguments in new[]

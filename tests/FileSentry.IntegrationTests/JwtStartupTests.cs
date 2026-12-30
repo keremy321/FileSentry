@@ -6,7 +6,7 @@ using Microsoft.Extensions.Options;
 
 namespace FileSentry.IntegrationTests;
 
-// The limits of the settings for user logins. They are the same as in v1.2.1.
+// The limits of the settings for user logins. They are the same as in v1.2.4.
 [Collection(AuthenticationApiCollection.Name)]
 public sealed class JwtStartupTests(AuthenticationApiFactory factory)
 {
