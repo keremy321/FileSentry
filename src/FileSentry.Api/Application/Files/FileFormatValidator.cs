@@ -24,6 +24,23 @@ public sealed class FileFormatValidator
     private static readonly byte[] JpegEndMarker = [0xFF, 0xD9];
     private static readonly byte[] ZipHeader = [0x50, 0x4B, 0x03, 0x04];
 
+    // Throws the error for the client if the content is not a valid file of the type that its name promises.
+    public async Task<SupportedFileFormat> ValidateUploadAsync(
+        FileStream stream,
+        SupportedFileFormat expectedFormat,
+        CancellationToken cancellationToken) =>
+        GetValidFormat(expectedFormat, await ValidateAsync(stream, cancellationToken));
+
+    public static string GetMediaType(SupportedFileFormat format) => format switch
+    {
+        SupportedFileFormat.Pdf => "application/pdf",
+        SupportedFileFormat.Png => "image/png",
+        SupportedFileFormat.Jpeg => "image/jpeg",
+        SupportedFileFormat.Docx =>
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => throw new ArgumentOutOfRangeException(nameof(format))
+    };
+
     // Reads the open file, whatever has its name by now, and leaves it open at any position. An error of the disk is
     // thrown as an IOException, because it says nothing about the file.
     public async Task<FileFormatValidationResult> ValidateAsync(
@@ -69,6 +86,40 @@ public sealed class FileFormatValidator
         }
 
         return new FileFormatValidationResult(null, false);
+    }
+
+    private static SupportedFileFormat GetValidFormat(
+        SupportedFileFormat expectedFormat,
+        FileFormatValidationResult validation)
+    {
+        if (!validation.IsStructurallyValid)
+        {
+            if (expectedFormat == SupportedFileFormat.Docx && validation.IsZipContainer)
+            {
+                throw new FileIngestionException(
+                    StatusCodes.Status400BadRequest,
+                    "INVALID_DOCX",
+                    "Invalid DOCX package",
+                    "The uploaded ZIP content is not a valid Word Open XML document.");
+            }
+
+            throw new FileIngestionException(
+                StatusCodes.Status400BadRequest,
+                "INVALID_FILE_SIGNATURE",
+                "Invalid file signature",
+                "The uploaded bytes do not form a supported valid file.");
+        }
+
+        if (validation.DetectedFormat != expectedFormat)
+        {
+            throw new FileIngestionException(
+                StatusCodes.Status400BadRequest,
+                "FILE_TYPE_MISMATCH",
+                "File type mismatch",
+                "The filename extension does not match the server-detected file type.");
+        }
+
+        return expectedFormat;
     }
 
     private static async Task<bool> HasPdfEndMarkerAsync(

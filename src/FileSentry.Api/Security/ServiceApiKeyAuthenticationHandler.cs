@@ -1,7 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Encodings.Web;
 using FileSentry.Api.Infrastructure.Options;
 using FileSentry.Api.Infrastructure.Storage;
@@ -45,8 +43,7 @@ public sealed class ServiceApiKeyAuthenticationHandler(
             return AuthenticateResult.NoResult();
         }
 
-        string? suppliedKey = suppliedValues.Count == 1 ? suppliedValues[0] : null;
-        if (!IsValidCredential(suppliedKey, configuredOptions.ApiKey))
+        if (!ServiceApiKey.IsValid(suppliedValues, configuredOptions.ApiKey))
         {
             _isWrongKey = true;
             return AuthenticateResult.Fail(FailureMessage);
@@ -104,26 +101,5 @@ public sealed class ServiceApiKeyAuthenticationHandler(
         }
 
         await base.HandleChallengeAsync(properties);
-    }
-
-    private static bool IsValidCredential(string? suppliedKey, string configuredKey)
-    {
-        if (suppliedKey is null
-            || suppliedKey.Length > ServiceAuthenticationOptions.MaximumApiKeyLength)
-        {
-            return false;
-        }
-
-        byte[] suppliedHash = SHA256.HashData(Encoding.UTF8.GetBytes(suppliedKey));
-        byte[] configuredHash = SHA256.HashData(Encoding.UTF8.GetBytes(configuredKey));
-        try
-        {
-            return CryptographicOperations.FixedTimeEquals(suppliedHash, configuredHash);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(suppliedHash);
-            CryptographicOperations.ZeroMemory(configuredHash);
-        }
     }
 }
