@@ -126,7 +126,8 @@ after a crash. A clean-scanned file waits without using an attempt after a stora
 concern all of storage, even if only this file is affected. Missing hard links still fail. This is
 deliberate; the table in `docs/architecture.md` ("Storage that cannot be used") decides. While ClamAV
 does not answer a `PING`, no file is claimed. If the connection for a scan fails before any content was sent,
-the attempt is given back. Every other failed scan uses an attempt. See "Waiting for ClamAV" there.
+the attempt is given back. With too little free space for the temporary files of ClamAV, no file is claimed either. Every
+other failed scan uses an attempt. See "Waiting for ClamAV" and "Disk space for ClamAV" there.
 Uploads, planned retries, and recovery times wake the worker. Otherwise it looks for work every 10 seconds. See "When the
 worker looks for work" there. `WorkerWatchdog` logs a warning if a worker makes no progress, also without telemetry.
 It never restarts a worker and does not change the health endpoints.
@@ -281,7 +282,8 @@ configured stable passwordless service owner before starting the API.
 1. Client request data is untrusted.
 2. Only generated paths under trusted roots are valid.
 3. Quarantine content remains untrusted even after format validation.
-4. Only an exact conclusive scanner clean result permits promotion.
+4. Only an exact conclusive scanner clean result permits promotion. It counts only if the API
+   measured enough free space for the temporary files of ClamAV during the whole scan.
 5. Authentication and per-object ownership are separate checks.
 6. Dependency failures must leave content unavailable.
 7. Audit and structured logging fields exclude bytes, filenames in free-form logs,
@@ -343,8 +345,8 @@ configured stable passwordless service owner before starting the API.
 
 ## Current verified state
 
-The latest release is v1.2.3 of 2026-12-29, built from commit `3950065`. It fixes a security problem with content that ClamAV did not check; see its
-[release notes](../release-notes/v1.2.3.md). [v1.2.2](../release-notes/v1.2.2.md) fixed one with different files that have the same MD5, and [v1.2.1](../release-notes/v1.2.1.md) fixed one with files that ClamAV scanned only in part. v1.2.0 was built from `22f5710`, and issue #90 records its checks. New in v1.2.0: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
+The latest release is v1.2.4 of 2026-12-30, built from commit `3ce3463`. It fixes a security problem with a full disk during a scan; see its
+[release notes](../release-notes/v1.2.4.md). [v1.2.3](../release-notes/v1.2.3.md) fixed one with content that ClamAV did not check, [v1.2.2](../release-notes/v1.2.2.md) fixed one with different files that have the same MD5, and [v1.2.1](../release-notes/v1.2.1.md) fixed one with files that ClamAV scanned only in part. v1.2.0 was built from `22f5710`, and issue #90 records its checks. New in v1.2.0: metrics over OTLP and the monitoring example, the backlog limit, waiting while ClamAV or storage cannot be used, the
 storage identity, a worker that uploads wake, a time limit for maintenance runs, fair cleanup of temp files, the low-resource
 profile, the benchmark with its budgets, the test of the upgrade from v1.1.0, the failure tests, and a measurement with 1 million files.
 [`docs/release-notes/v1.2.0.md`](../release-notes/v1.2.0.md) describes the differences. The v1.0 MVP, the v1.1 deployment and SDK work, the storage-quota and
@@ -362,7 +364,7 @@ workflows. `main` is protected by a ruleset requiring the six CI and security ch
 code-scanning results. Another ruleset stops `v*` tags from being moved or deleted. For what
 comes next, see `docs/ai/CURRENT_TASK.md`.
 
-`scripts/test-stack-failures.sh` breaks a complete stack in 11 ways while it works, and then checks every accepted file, the
+`scripts/test-stack-failures.sh` breaks a complete stack in 12 ways while it works, and then checks every accepted file, the
 downloads, maintenance, and the metrics. It first proves that its checks notice a problem.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The
