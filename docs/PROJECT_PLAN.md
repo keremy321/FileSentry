@@ -3,9 +3,9 @@
 FileSentry is a secure file-ingestion and malware-scanning API built with ASP.NET
 Core, PostgreSQL, ClamAV, and Docker.
 
-**Status:** v1.2.3 was released on 2026-12-29, with a container image on GHCR; see its
-[release notes](release-notes/v1.2.3.md). The C# client on nuget.org is still the preview from v1.1.0. v1.2.4 comes
-next. Work on v1.3.0 has started.
+**Status:** v1.2.4 was released on 2026-12-30, with a container image on GHCR; see its
+[release notes](release-notes/v1.2.4.md). The C# client on nuget.org is still the preview from v1.1.0. Work on v1.3.0 has
+started.
 
 **Architecture:** .NET 10 modular monolith with a database-backed scanner worker.
 
@@ -176,6 +176,11 @@ through owner-protected endpoints.
 - while PostgreSQL cannot be reached, requests with a service key and requests of users get `503 DATABASE_UNAVAILABLE` (#118). Uploads of users
   keep their own error codes.
 
+### v1.2.4
+
+- a security fix: the API measures the disk space for the temporary files of ClamAV during every scan. If it was too low, the file does not become
+  `Clean`. Files wait until there is enough space again. Some gaps remain, see the [threat model](threat-model.md).
+
 ## Architecture and trust boundaries
 
 The API and background worker are one deployable process. PostgreSQL is authoritative
@@ -269,7 +274,7 @@ grows.
 - v1.2.1, [described above](#v121), a security fix in pull request #132.
 - v1.2.2, [described above](#v122), a security fix in pull request #150.
 - v1.2.3, [described above](#v123), a security fix in pull request #154.
-- v1.2.4, in progress: no `Clean` result if ClamAV has no space for its temporary files, in issue #156. It is released before v1.3.0.
+- v1.2.4, [described above](#v124), a security fix in pull request #158.
 - v1.3.0, in progress: an optional Lite mode that scans one file per request and stores nothing, signature updates with less memory, and a
   self-test of ClamAV, in the issues #133 to #144. Issue #144 has the rules and the order.
 - Deferred, without a date: limits of very large installations (#122 to #125), and tracing (#91), if operation shows a need for it.
@@ -294,8 +299,8 @@ grows.
 
 ## Definition of Done
 
-These requirements were met for v1.0.0, v1.1.0, v1.2.0, v1.2.1, v1.2.2, and v1.2.3. The issues #34 and #90 record the checks
-of v1.1.0 and v1.2.0. The pull requests #132, #150, and #154 and the release pages record those of v1.2.1, v1.2.2, and v1.2.3. An item is not complete merely because an implementation or document claims it is.
+These requirements were met for v1.0.0, v1.1.0, v1.2.0, v1.2.1, v1.2.2, v1.2.3, and v1.2.4. The issues #34 and #90 record the checks
+of v1.1.0 and v1.2.0. The pull requests #132, #150, #154, and #158 and the release pages record those of v1.2.1 to v1.2.4. An item is not complete merely because an implementation or document claims it is.
 
 - [x] Core acceptance criteria pass.
 - [x] Release build succeeds without warnings selected as errors.
