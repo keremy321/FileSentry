@@ -4,7 +4,7 @@ using FileSentry.Api.Application.Files;
 
 namespace FileSentry.UnitTests;
 
-// The part of an upload that does not depend on the mode. The integration tests cover it together with Full.
+// The part of an upload that does not depend on the mode. The integration tests cover the rest together with Full.
 public sealed class UploadReceiverTests : IDisposable
 {
     private const string Boundary = "test-boundary";
@@ -18,35 +18,54 @@ public sealed class UploadReceiverTests : IDisposable
     [Fact]
     public async Task File_CanGoToAPrivateFileWithoutAName()
     {
-        FileStream? file = null;
-        ReceivedFile received = await ReceiveAsync(
-            new MemoryStream(Body("cv.pdf", Pdf)),
-            async (content, token) =>
-            {
-                string path = Path.Combine(_directory, "upload");
-                file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete);
-                File.Delete(path);
-                return await UploadReceiver.CopyContentAsync(content, file, token);
-            });
+        await using FileStream file = OpenFileWithoutAName();
 
-        await using (file)
-        {
-            Assert.Empty(Directory.GetFileSystemEntries(_directory));
-            Assert.Equal(
-                new ReceivedFile(
-                    "cv.pdf",
-                    SupportedFileFormat.Pdf,
-                    "application/pdf",
-                    new ReceivedContent(Pdf.Length, Convert.ToHexString(SHA256.HashData(Pdf)).ToLowerInvariant())),
-                received);
-            Assert.Equal(
+        ReceivedFile received = await ReceiveAsync(
+            new MemoryStream(Body(FilePart("cv.pdf", Pdf))),
+            (content, token) => UploadReceiver.CopyContentAsync(content, file, token));
+
+        Assert.Empty(Directory.GetFileSystemEntries(_directory));
+        Assert.Equal(
+            new ReceivedFile(
+                "cv.pdf",
                 SupportedFileFormat.Pdf,
-                await new FileFormatValidator().ValidateUploadAsync(file!, received.ExpectedFormat, default));
-            file!.Position = 0;
-            byte[] stored = new byte[Pdf.Length];
-            await file.ReadExactlyAsync(stored);
-            Assert.Equal(Pdf, stored);
-            Assert.Equal(Pdf.Length, file.Length);
+                "application/pdf",
+                new ReceivedContent(Pdf.Length, Convert.ToHexString(SHA256.HashData(Pdf)).ToLowerInvariant())),
+            received);
+        Assert.Equal(
+            SupportedFileFormat.Pdf,
+            await new FileFormatValidator().ValidateUploadAsync(file, received.ExpectedFormat, default));
+        file.Position = 0;
+        byte[] stored = new byte[Pdf.Length];
+        await file.ReadExactlyAsync(stored);
+        Assert.Equal(Pdf, stored);
+        Assert.Equal(Pdf.Length, file.Length);
+    }
+
+    [Fact]
+    public async Task ErrorAfterTheFile_ClosesThePrivateFile()
+    {
+        FileStream? opened = null;
+        long storedBytes = 0;
+
+        await AssertRefusedAsync(400, "MULTIPLE_FILES", ReceiveAndCloseAsync());
+
+        Assert.Equal(Pdf.Length, storedBytes);
+        Assert.True(opened!.SafeFileHandle.IsClosed);
+        Assert.Empty(Directory.GetFileSystemEntries(_directory));
+
+        async Task ReceiveAndCloseAsync()
+        {
+            await using FileStream file = OpenFileWithoutAName();
+            opened = file;
+            await ReceiveAsync(
+                new MemoryStream(Body(FilePart("cv.pdf", Pdf), FilePart("second.pdf", Pdf))),
+                async (content, token) =>
+                {
+                    ReceivedContent received = await UploadReceiver.CopyContentAsync(content, file, token);
+                    storedBytes = received.SizeBytes;
+                    return received;
+                });
         }
     }
 
@@ -59,7 +78,7 @@ public sealed class UploadReceiverTests : IDisposable
         bool stored = false;
 
         await AssertRefusedAsync(status, code, UploadReceiver.ReceiveAsync(
-            new MemoryStream(Body(name, Pdf)),
+            new MemoryStream(Body(FilePart(name, Pdf))),
             contentType,
             (content, token) =>
             {
@@ -73,10 +92,39 @@ public sealed class UploadReceiverTests : IDisposable
         Assert.False(stored);
     }
 
+    // The value at each limit is accepted, so nothing but the limit refuses the next one.
+    [Theory]
+    [InlineData(128, 8, 16 * 1024, true)]
+    [InlineData(129, 8, 16 * 1024, false)]
+    [InlineData(128, 9, 16 * 1024, false)]
+    [InlineData(128, 8, (16 * 1024) + 1, false)]
+    public async Task Form_HasLimits(int boundaryLength, int parts, int fieldBytes, bool accepted)
+    {
+        string boundary = new('b', boundaryLength);
+        byte[] field = Part("form-data; name=\"field\"", new byte[fieldBytes], boundary);
+        byte[][] all = [FilePart("cv.pdf", Pdf, boundary), .. Enumerable.Repeat(field, parts - 1)];
+        Task<ReceivedFile> receive = UploadReceiver.ReceiveAsync(
+            new MemoryStream([.. all.SelectMany(part => part), .. End(boundary)]),
+            $"multipart/form-data; boundary={boundary}",
+            StoreNowhereAsync,
+            TimeSpan.FromMinutes(1),
+            _clock,
+            default);
+
+        if (accepted)
+        {
+            Assert.Equal(Pdf.Length, (await receive).Content.SizeBytes);
+        }
+        else
+        {
+            await AssertRefusedAsync(400, "INVALID_MULTIPART", receive);
+        }
+    }
+
     [Fact]
     public async Task TooLargeFile_StopsWhileTheBodyArrives()
     {
-        var body = new EndlessBody(Head("cv.pdf"));
+        var body = new EndlessBody(FilePart("cv.pdf", []));
 
         await AssertRefusedAsync(413, "FILE_TOO_LARGE", ReceiveAsync(body, StoreNowhereAsync));
 
@@ -95,7 +143,7 @@ public sealed class UploadReceiverTests : IDisposable
 
         _clock.Advance(TimeSpan.FromSeconds(1));
 
-        await AssertRefusedAsync(408, "UPLOAD_TIMEOUT", receive);
+        await AssertRefusedAsync(408, "UPLOAD_TIMEOUT", receive.WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
     [Fact]
@@ -106,7 +154,27 @@ public sealed class UploadReceiverTests : IDisposable
 
         await request.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => receive);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => receive.WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
+    // Only the time limit alone gives a 408. The read ends after both have happened, or without any of them.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CanceledRead_IsATimeoutOnlyBecauseOfTheTimeLimit(bool requestAndTimeEnded)
+    {
+        using var request = new CancellationTokenSource();
+        var body = new HeldBody();
+        Task<ReceivedFile> receive = ReceiveAsync(body, StoreNowhereAsync, request.Token);
+        if (requestAndTimeEnded)
+        {
+            await request.CancelAsync();
+            _clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        body.CancelRead();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => receive.WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
     [Theory]
@@ -140,11 +208,23 @@ public sealed class UploadReceiverTests : IDisposable
         Assert.Equal((status, code), (exception.StatusCode, exception.Code));
     }
 
-    private static byte[] Head(string name) => Encoding.ASCII.GetBytes(
-        $"--{Boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/pdf\r\n\r\n");
+    private FileStream OpenFileWithoutAName()
+    {
+        string path = Path.Combine(_directory, "upload");
+        var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete);
+        File.Delete(path);
+        return file;
+    }
 
-    private static byte[] Body(string name, byte[] content) =>
-        [.. Head(name), .. content, .. Encoding.ASCII.GetBytes($"\r\n--{Boundary}--\r\n")];
+    private static byte[] FilePart(string name, byte[] content, string boundary = Boundary) => Part(
+        $"form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/pdf", content, boundary);
+
+    private static byte[] Part(string disposition, byte[] content, string boundary) =>
+        [.. Encoding.ASCII.GetBytes($"\r\n--{boundary}\r\nContent-Disposition: {disposition}\r\n\r\n"), .. content];
+
+    private static byte[] End(string boundary) => Encoding.ASCII.GetBytes($"\r\n--{boundary}--\r\n");
+
+    private static byte[] Body(params byte[][] parts) => [.. parts.SelectMany(part => part), .. End(Boundary)];
 
     // Never ends, so only a limit that applies during the transfer can stop it.
     private sealed class EndlessBody(byte[] head) : TestBody
@@ -178,6 +258,18 @@ public sealed class UploadReceiverTests : IDisposable
             await Task.Delay(Timeout.Infinite, cancellationToken);
             return 0;
         }
+    }
+
+    // Ignores its token, so the test decides when the read ends.
+    private sealed class HeldBody : TestBody
+    {
+        private readonly TaskCompletionSource<int> _read = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void CancelRead() => _read.SetCanceled();
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default) => new(_read.Task);
     }
 
     private abstract class TestBody : Stream

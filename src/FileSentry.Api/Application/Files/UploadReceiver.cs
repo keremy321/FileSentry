@@ -30,6 +30,7 @@ public static class UploadReceiver
     // Bounds the total time a body may take, because a client that keeps sending slowly would
     // otherwise hold its reserved space for as long as it likes. The timeout exists only while
     // the body is read, so it can never cancel what follows, such as a database transaction.
+    // Pass new CancelableBodyStream(Request.BodyReader) and not Request.Body, otherwise the client may not get the 408.
     //
     // storeContent is called at most once, and only for a file with an allowed name. It opens the destination
     // and fills it with CopyContentAsync, which has the size limit and the hash.

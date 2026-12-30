@@ -26,6 +26,18 @@ public sealed class ServiceApiKeyTests
         Assert.False(ServiceApiKey.IsValid(new StringValues([Key, Key]), Key));
     }
 
+    // Otherwise a mode that forgets to check its settings would be open for everyone.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(31, false)]
+    [InlineData(32, true)]
+    public void ConfiguredKey_NeedsAtLeast32Bytes(int length, bool expected)
+    {
+        string key = new('k', length);
+
+        Assert.Equal(expected, ServiceApiKey.IsValid(key, key));
+    }
+
     [Fact]
     public void KeyOverTheLengthLimit_IsRefusedWithoutAComparison()
     {
