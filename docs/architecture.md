@@ -493,7 +493,7 @@ harmless contents with known answers. No file becomes `Clean` without a passed t
 | `limits` | 20 archives inside each other are reported | `AlertExceedsMax` is off, or `MaxRecursion` is 20 or more |
 | `harmless` | 10 archives inside each other are `OK` | A ClamAV that reports everything |
 | `cache` | The same 10 archives inside 10 more are reported | `DisableCache` is off. ClamAV then skips the part that it knows and does not reach its limit |
-| `cab`, `chm`, `7z`, `egg`, `iso` | The first bytes of such an archive, or a very small one, are reported | `filesentry.ldb` is missing |
+| `cab`, `chm`, `7z`, `egg`, `iso` | The first bytes of such an archive, or a very small one, are reported | `filesentry.ldb` is missing. `iso` fails only if `filesentry.cdb` is missing too |
 | `container` | A small CAB file is reported. A field in its header has an unusual value, so only the rule for opened archives knows it | `filesentry.cdb` is missing |
 | `types` | Content is reported that begins like an audio file, a type that ClamAV ignores by default | `filesentry.ftm` is missing |
 | `image` | The kind of image is reported that ClamAV cannot scan completely | `filesentry.ndb` is missing |
