@@ -179,7 +179,7 @@ through owner-protected endpoints.
 ### v1.2.4
 
 - a security fix: the API measures the disk space for the temporary files of ClamAV during every scan. If it was too low, the file does not become
-  `Clean`. Files wait until there is enough space again. Some gaps remain, see the [threat model](threat-model.md).
+  `Clean`. Without enough space before a scan, files wait. Some gaps remain, see the [threat model](threat-model.md).
 
 ## Architecture and trust boundaries
 

@@ -127,7 +127,7 @@ concern all of storage, even if only this file is affected. Missing hard links s
 deliberate; the table in `docs/architecture.md` ("Storage that cannot be used") decides. While ClamAV
 does not answer a `PING`, no file is claimed. If the connection for a scan fails before any content was sent,
 the attempt is given back. With too little free space for the temporary files of ClamAV, no file is claimed either. Every
-other failed scan uses an attempt. See "Waiting for ClamAV" there.
+other failed scan uses an attempt. See "Waiting for ClamAV" and "Disk space for ClamAV" there.
 Uploads, planned retries, and recovery times wake the worker. Otherwise it looks for work every 10 seconds. See "When the
 worker looks for work" there. `WorkerWatchdog` logs a warning if a worker makes no progress, also without telemetry.
 It never restarts a worker and does not change the health endpoints.
@@ -282,8 +282,8 @@ configured stable passwordless service owner before starting the API.
 1. Client request data is untrusted.
 2. Only generated paths under trusted roots are valid.
 3. Quarantine content remains untrusted even after format validation.
-4. Only an exact conclusive scanner clean result permits promotion. It counts only if there
-   was enough free space for the temporary files of ClamAV during the whole scan.
+4. Only an exact conclusive scanner clean result permits promotion. It counts only if the API
+   measured enough free space for the temporary files of ClamAV during the whole scan.
 5. Authentication and per-object ownership are separate checks.
 6. Dependency failures must leave content unavailable.
 7. Audit and structured logging fields exclude bytes, filenames in free-form logs,
@@ -364,7 +364,7 @@ workflows. `main` is protected by a ruleset requiring the six CI and security ch
 code-scanning results. Another ruleset stops `v*` tags from being moved or deleted. For what
 comes next, see `docs/ai/CURRENT_TASK.md`.
 
-`scripts/test-stack-failures.sh` breaks a complete stack in 11 ways while it works, and then checks every accepted file, the
+`scripts/test-stack-failures.sh` breaks a complete stack in 12 ways while it works, and then checks every accepted file, the
 downloads, maintenance, and the metrics. It first proves that its checks notice a problem.
 
 Integration tests use disposable PostgreSQL 17 and real ClamAV Testcontainers. The

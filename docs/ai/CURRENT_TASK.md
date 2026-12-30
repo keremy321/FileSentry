@@ -47,11 +47,13 @@ file does not repeat them.
 ## Decisions from v1.2.4 that still apply
 
 - An `OK` of ClamAV counts only if there was enough space for its temporary files during the whole scan (`ScanSpaceGuard`). Every new way to scan a
-  file must use this check, also in Lite. With too little space, files wait and use up no attempt.
+  file must use this check, also in Lite. Without enough space before a scan, files wait in Full and use up no attempt. If the space
+  runs out during a scan, the attempt counts, because the file itself can be the reason.
+- An installation needs both the new Compose file and the new image.
 - The limits belong together: uploads stop at 1 GiB of free space by default, scans start with at least 512 MiB, and 256 MiB must always stay free.
 - The check sees missing space, not failed writes. `docs/deployment.md` and the threat model name what remains.
 - Two values are often close to their budget: 4 large uploads at once (the published image had +1.9, +23.5, +5.6, +26.7, and +33.3%, median +23.5%,
-  budget +30%) and the memory of PostgreSQL (median +4.0 MiB, budget +5 MiB). Single runs can be over it.
+  budget +30%) and the memory of PostgreSQL with large files (median +4.0 MiB, budget +5 MiB). Single runs can be over it.
 
 ## Decisions from v1.2.3 that still apply
 
